@@ -89,6 +89,96 @@ def init_db() -> None:
                 UNIQUE(code, trade_date, period)
             );
 
+            CREATE TABLE IF NOT EXISTS chart_drawings (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                market TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                drawing_id TEXT NOT NULL,
+                drawing_json TEXT,
+                PRIMARY KEY (user_id, market, symbol, drawing_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS generated_indicators (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                indicator_id TEXT NOT NULL,
+                definition_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (user_id, indicator_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS workspace_alerts (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                symbol TEXT NOT NULL,
+                market TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                name TEXT NOT NULL,
+                condition_json TEXT NOT NULL,
+                message TEXT NOT NULL,
+                webhook_host TEXT,
+                webhook_url_enc TEXT,
+                webhook_secret_enc TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                armed_at INTEGER NOT NULL,
+                evaluated_through INTEGER NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT,
+                last_triggered_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_alerts_user ON workspace_alerts(user_id);
+            CREATE INDEX IF NOT EXISTS idx_workspace_alerts_enabled ON workspace_alerts(enabled, market, symbol, timeframe);
+
+            CREATE TABLE IF NOT EXISTS workspace_alert_events (
+                id TEXT PRIMARY KEY,
+                alert_id TEXT NOT NULL REFERENCES workspace_alerts(id) ON DELETE CASCADE,
+                bar_timestamp INTEGER NOT NULL,
+                timestamp INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                next_at INTEGER,
+                lease TEXT,
+                error TEXT,
+                UNIQUE(alert_id, bar_timestamp)
+            );
+            CREATE INDEX IF NOT EXISTS idx_workspace_alert_events_due ON workspace_alert_events(status, next_at);
+
+            CREATE TABLE IF NOT EXISTS trade_orders (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                broker TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                request_json TEXT NOT NULL,
+                order_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(user_id, broker, client_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_trade_orders_active ON trade_orders(broker,status);
+            CREATE INDEX IF NOT EXISTS idx_trade_orders_owner ON trade_orders(user_id,broker,created_at);
+
+            CREATE TABLE IF NOT EXISTS paper_trade_balances (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                currency TEXT NOT NULL,
+                cash REAL NOT NULL,
+                PRIMARY KEY (user_id,currency)
+            );
+            CREATE TABLE IF NOT EXISTS paper_trade_positions (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                market TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                quantity REAL NOT NULL,
+                average_price REAL NOT NULL,
+                mark REAL NOT NULL,
+                PRIMARY KEY (user_id,market,symbol)
+            );
+            CREATE TABLE IF NOT EXISTS paper_trade_observations (
+                market TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                closed_at INTEGER NOT NULL,
+                PRIMARY KEY (market,symbol)
+            );
+
             CREATE TABLE IF NOT EXISTS stock_list (
                 code TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -797,6 +887,9 @@ def init_db() -> None:
                 conn.commit()
             except Exception:
                 pass
+
+        _ensure_column(conn, "stock_list", "quote_at", "TEXT")
+        _ensure_column(conn, "stock_list", "quote_source", "TEXT")
 
         try:
             cols = [r[1] for r in conn.execute("PRAGMA table_info(daily_kline)").fetchall()]

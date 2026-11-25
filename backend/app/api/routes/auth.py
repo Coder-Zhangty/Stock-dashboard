@@ -91,8 +91,8 @@ def _set_session_cookie(response: Response, token: str) -> None:
         key=settings.session_cookie_name,
         value=token,
         httponly=True,
-        secure=False,
-        samesite="lax",
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
         max_age=SESSION_TTL_DAYS * 86400,
         path="/",
     )
@@ -135,7 +135,13 @@ def logout(request: Request, response: Response) -> dict:
     if token:
         with get_connection() as conn:
             conn.execute("DELETE FROM user_sessions WHERE refresh_token_hash = ?", (token,))
-    response.delete_cookie(key=settings.session_cookie_name, path="/")
+    response.delete_cookie(
+        key=settings.session_cookie_name,
+        path="/",
+        secure=settings.session_cookie_secure,
+        samesite=settings.session_cookie_samesite,
+        httponly=True,
+    )
     return {"success": True}
 
 

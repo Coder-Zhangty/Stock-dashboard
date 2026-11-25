@@ -1,135 +1,101 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import { fetchBatchQuotes } from '../services/api'
+import type { StockQuote } from '../types'
+import { chooseNewerQuote } from '../lib/quoteSnapshot'
 
-interface QuoteData {
-  latest_price: number
-  prev_close: number
-  change_pct: number
-  change_amount: number
-  open: number
-  high: number
-  low: number
-  volume: number
-  amount: number
-  turnover: number
-}
+type QuoteMap = Record<string, Partial<StockQuote>>
 
-type QuoteMap = Record<string, QuoteData>
+export function useRealtimeQuotes(codes: string[]) {
+  const keys = [...new Set(codes)].sort().join(',')
+  const [result, setResult] = useState<{ keys: string; quotes: QuoteMap; connected: boolean }>()
 
-interface UseRealtimeQuotesOptions {
-  pollInterval?: number
-}
-
-export function useRealtimeQuotes(
-  codes: string[],
-  options: UseRealtimeQuotesOptions = {},
-) {
-  const { pollInterval = 3000 } = options
-  const [quotes, setQuotes] = useState<QuoteMap>({})
-  const [connected, setConnected] = useState(false)
-  const wsRef = useRef<WebSocket | null>(null)
-  const subscribedRef = useRef<Set<string>>(new Set())
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  const fetchHttp = useCallback(async (c: string[]) => {
-    if (!c.length) return
-    try {
-      const data = await fetchBatchQuotes(c)
-      setQuotes((prev) => ({ ...prev, ...data }))
-    } catch {
-      // HTTP fallback failed, silently ignore
-    }
-  }, [])
-
-  // WebSocket connection
   useEffect(() => {
-    if (!codes.length) return
+    if (!keys) return
+    const symbols = keys.split(',')
+    const requested = new Set(symbols)
+    let active = true
+    let socket: WebSocket | undefined
+    let reconnect: ReturnType<typeof setTimeout>
+    let poll: ReturnType<typeof setTimeout>
+    const pushedAt = new Map<string, number>()
+    let pushCount = 0
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${protocol}//${window.location.host}/api/ws/quotes`
+    const update = (updates: QuoteMap, connected: boolean, missing: string[] = []) => {
+      if (!active) return
+      setResult((previous) => {
+        const quotes = { ...(previous?.keys === keys ? previous.quotes : {}) }
+        for (const [code, quote] of Object.entries(updates)) quotes[code] = chooseNewerQuote(quotes[code], quote)
+        for (const code of missing) {
+          if (quotes[code]) quotes[code] = { ...quotes[code], stale: true }
+        }
+        return { keys, connected, quotes }
+      })
+    }
 
-    let ws: WebSocket | null = null
-    let reconnectTimer: ReturnType<typeof setTimeout>
+    const fallback = async () => {
+      // A live socket alone does not mean the upstream is supplying data.
+      const now = Date.now()
+      const pending = symbols.filter((symbol) => now - (pushedAt.get(symbol) ?? 0) > 10000)
+      if (pending.length) {
+        const lastPush = pushCount
+        let quotes: QuoteMap = {}
+        try {
+          quotes = await fetchBatchQuotes(pending)
+        } catch {
+          // Keep the previous price and show it as cached until a source recovers.
+        }
+        const updates: QuoteMap = {}
+        const missing = []
+        for (const symbol of pending) {
+          if (lastPush !== pushCount && (pushedAt.get(symbol) ?? 0) >= now) continue
+          if (quotes[symbol]) updates[symbol] = quotes[symbol]
+          else missing.push(symbol)
+        }
+        update(updates, symbols.some((symbol) => Date.now() - (pushedAt.get(symbol) ?? 0) <= 10000), missing)
+      }
+      if (active) poll = setTimeout(fallback, 5000)
+    }
 
     const connect = () => {
+      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
       try {
-        ws = new WebSocket(url)
-        wsRef.current = ws
-
-        ws.onopen = () => {
-          setConnected(true)
-          // Subscribe to current codes
-          if (codes.length > 0) {
-            ws!.send(JSON.stringify({ type: 'subscribe', codes }))
-            subscribedRef.current = new Set(codes)
-          }
-        }
-
-        ws.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data)
-            if (msg.type === 'quote_update' && msg.code && msg.quote) {
-              setQuotes((prev) => ({ ...prev, [msg.code]: msg.quote }))
-            }
-          } catch {
-            // ignore parse errors
-          }
-        }
-
-        ws.onclose = () => {
-          setConnected(false)
-          wsRef.current = null
-          // Reconnect after 3s
-          reconnectTimer = setTimeout(connect, 3000)
-        }
-
-        ws.onerror = () => {
-          ws?.close()
-        }
+        socket = new WebSocket(`${scheme}//${location.host}/api/ws/quotes`)
       } catch {
-        // WebSocket not supported, fall back to polling
-        wsRef.current = null
+        return
+      }
+      socket.onopen = () => socket?.send(JSON.stringify({ type: 'subscribe', codes: symbols.slice(0, 100) }))
+      socket.onmessage = ({ data }) => {
+        try {
+          const message = JSON.parse(data)
+          if (message.type === 'quote_update' && requested.has(message.code) && message.quote) {
+            pushCount++
+            pushedAt.set(message.code, Date.now())
+            update({ [message.code]: message.quote }, true)
+          }
+        } catch {
+          // Ignore malformed messages and keep the polling fallback available.
+        }
+      }
+      socket.onerror = () => socket?.close()
+      socket.onclose = () => {
+        pushedAt.clear()
+        update({}, false)
+        reconnect = setTimeout(connect, 5000)
       }
     }
 
-    connect()
-
-    // HTTP polling fallback (always runs as supplement, plus handles ws failure)
-    pollTimerRef.current = setInterval(() => {
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        fetchHttp(codes)
-      }
-    }, pollInterval)
-
+    if (typeof WebSocket !== 'undefined') connect()
+    void fallback()
     return () => {
-      clearTimeout(reconnectTimer)
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current)
-      if (ws) {
-        ws.onclose = null
-        ws.close()
-      }
-      wsRef.current = null
-    }
-  }, [codes.join(','), fetchHttp, pollInterval])
-
-  const subscribe = useCallback((newCodes: string[]) => {
-    const ws = wsRef.current
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      const toAdd = newCodes.filter((c) => !subscribedRef.current.has(c))
-      if (toAdd.length > 0) {
-        ws.send(JSON.stringify({ type: 'subscribe', codes: toAdd }))
-        toAdd.forEach((c) => subscribedRef.current.add(c))
+      active = false
+      clearTimeout(reconnect)
+      clearTimeout(poll)
+      if (socket) {
+        socket.onclose = null
+        socket.close()
       }
     }
-  }, [])
+  }, [keys])
 
-  const unsubscribe = useCallback((oldCodes: string[]) => {
-    const ws = wsRef.current
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'unsubscribe', codes: oldCodes }))
-      oldCodes.forEach((c) => subscribedRef.current.delete(c))
-    }
-  }, [])
-
-  return { quotes, connected, subscribe, unsubscribe, fetchHttp }
+  return result?.keys === keys ? result : { quotes: {}, connected: false }
 }

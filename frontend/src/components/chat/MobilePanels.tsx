@@ -19,6 +19,7 @@ import type { AuthSession } from '../../types/auth'
 import type { Conversation, UserPermissionPolicy } from '../../types/chat'
 import type { LibraryItem } from '../../types/library'
 import type { WorkspaceSummary } from '../../types/chat'
+import type { LayoutModePreference } from '../../services/layoutMode'
 import { LanguageSwitcher } from '../common/LanguageSwitcher'
 import { LayoutModeSwitcher } from '../common/LayoutModeSwitcher'
 
@@ -117,7 +118,7 @@ const mobileCopy = {
 
 export type { MobilePanel }
 
-export type MobileText = (typeof mobileCopy)['en-US']
+export type MobileText = Record<keyof (typeof mobileCopy)['en-US'], string>
 
 export function getMobileText(locale: string): MobileText {
   return mobileCopy[locale as keyof typeof mobileCopy] ?? mobileCopy['en-US']
@@ -510,10 +511,10 @@ interface MobileAccountPanelProps {
   workspaceSummary: WorkspaceSummary | null
   permissions: UserPermissionPolicy
   modelGroups: ModelGroup[]
-  layoutPreference: string
+  layoutPreference: LayoutModePreference
   mobileText: MobileText
   formatNumber: (n: number) => string
-  onLayoutPreferenceChange: (pref: string) => void
+  onLayoutPreferenceChange: (pref: LayoutModePreference) => void
   onLogout: () => void
   onOpenAdmin?: () => void
   onOpenSettings: () => void

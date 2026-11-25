@@ -683,17 +683,14 @@ class ProviderRegistryService:
 
     def ensure_seed_data(self) -> None:
         now = self._now()
-        encrypted_key = self.secrets.encrypt(self.settings.api_key) if self.settings.api_key else None
+        configured_provider = {"qwen": "aliyun-bailian"}.get(self.settings.provider, self.settings.provider)
+        active_runtime = configured_provider and configured_provider != "mock" and self.settings.api_key
+        encrypted_key = self.secrets.encrypt(self.settings.api_key) if active_runtime else None
         with get_db() as connection:
             for provider in DEFAULT_PROVIDERS:
-                api_key_encrypted = (
-                    encrypted_key if provider["id"] == "aliyun-bailian" and encrypted_key else None
-                )
-                api_key_masked = (
-                    self.secrets.mask(self.settings.api_key)
-                    if provider["id"] == "aliyun-bailian" and self.settings.api_key
-                    else None
-                )
+                configured = provider["id"] == configured_provider and bool(encrypted_key)
+                api_key_encrypted = encrypted_key if configured else None
+                api_key_masked = self.secrets.mask(self.settings.api_key) if configured else None
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO providers (
@@ -706,12 +703,12 @@ class ProviderRegistryService:
                         provider["id"],
                         provider["name"],
                         provider["type"],
-                        self.settings.base_url if provider["id"] == "aliyun-bailian" else provider["base_url"],
+                        self.settings.base_url if configured else provider["base_url"],
                         api_key_encrypted,
                         api_key_masked,
                         1 if provider["enabled"] else 0,
                         1 if provider["visible_to_users"] else 0,
-                        provider["status"] if provider["id"] == "mock" or self.settings.api_key else "unknown",
+                        provider["status"] if provider["id"] == "mock" or configured else "unknown",
                         provider["description"],
                         now,
                         now,
@@ -795,35 +792,6 @@ class ProviderRegistryService:
                         ),
                     )
 
-            # Activate the AI provider configured via .env settings
-            configured_provider = self.settings.provider
-            if configured_provider and configured_provider != "mock" and encrypted_key:
-                connection.execute(
-                    """
-                    UPDATE providers
-                    SET api_key_encrypted = ?, api_key_masked = ?,
-                        base_url = ?,
-                        enabled = 1, visible_to_users = 1,
-                        status = 'healthy', updated_at = ?
-                    WHERE id = ? AND deleted_at IS NULL
-                    """,
-                    (
-                        encrypted_key,
-                        self.secrets.mask(self.settings.api_key),
-                        self.settings.base_url,
-                        now,
-                        configured_provider,
-                    ),
-                )
-                connection.execute(
-                    """
-                    UPDATE models
-                    SET enabled = 1, visible_to_users = 1, updated_at = ?
-                    WHERE provider_id = ? AND deleted_at IS NULL
-                    """,
-                    (now, configured_provider),
-                )
-
             for model in DEFAULT_MODELS:
                 connection.execute(
                     """
@@ -888,6 +856,34 @@ class ProviderRegistryService:
                             now,
                         ),
                     )
+
+            # Activate the configured runtime after its model rows exist.
+            if encrypted_key:
+                connection.execute(
+                    """
+                    UPDATE providers
+                    SET api_key_encrypted = ?, api_key_masked = ?,
+                        base_url = ?,
+                        enabled = 1, visible_to_users = 1,
+                        status = 'healthy', updated_at = ?
+                    WHERE id = ? AND deleted_at IS NULL
+                    """,
+                    (
+                        encrypted_key,
+                        self.secrets.mask(self.settings.api_key),
+                        self.settings.base_url,
+                        now,
+                        configured_provider,
+                    ),
+                )
+                connection.execute(
+                    """
+                    UPDATE models
+                    SET enabled = 1, visible_to_users = 1, updated_at = ?
+                    WHERE provider_id = ? AND deleted_at IS NULL
+                    """,
+                    (now, configured_provider),
+                )
 
             existing_policy = connection.execute("SELECT id FROM routing_policies WHERE id = 1").fetchone()
             if existing_policy is None:

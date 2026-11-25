@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Bot, Plus, X, ChevronDown, ChevronUp, MessageSquare, Trash2 } from 'lucide-react'
 
 import { useChatContext } from '../../contexts/ChatContext'
@@ -6,28 +6,51 @@ import { ChatWindow } from '../../components/chat/ChatWindow'
 import { Composer } from '../../components/chat/Composer'
 import { EmptyState } from '../../components/chat/EmptyState'
 import ContextIndicator from '../../components/chat/ContextIndicator'
+import { useI18n } from '../../i18n/I18nProvider'
 import type { ChatAttachment, ChatMessage } from '../../types/chat'
 
-export default function FloatingChatOverlay() {
-  const ctx = useChatContext()
-  const { isLoggedIn, isOverlayOpen, setOverlayOpen } = ctx
+const LoginForm = lazy(() => import('./ChatPanel').then(({ LoginForm }) => ({ default: LoginForm })))
+
+export default function FloatingChatOverlay({ open, setOpen, onLogin, authLoading, showTrigger = true, docked = false }: {
+  open: boolean
+  setOpen: (open: boolean) => void
+  onLogin: (input: { email: string; password: string }) => Promise<void>
+  authLoading: boolean
+  showTrigger?: boolean
+  docked?: boolean
+}) {
+  const { isLoggedIn } = useChatContext()
+  const { t } = useI18n()
+  const close = () => setOpen(false)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOverlayOpen) setOverlayOpen(false)
+      if (e.key === 'Escape' && open) setOpen(false)
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [isOverlayOpen, setOverlayOpen])
-
-  if (!isLoggedIn) {
-    return <FAB onClick={() => setOverlayOpen(true)} />
-  }
+  }, [open, setOpen])
 
   return (
     <>
-      <FAB onClick={() => setOverlayOpen(true)} />
-      {isOverlayOpen && <OverlayPanel onClose={() => setOverlayOpen(false)} />}
+      {showTrigger && <FAB onClick={() => setOpen(true)} />}
+      {open && (isLoggedIn ? <OverlayPanel onClose={close} docked={docked} /> : (
+        <div role={docked ? undefined : 'dialog'} aria-label={docked ? undefined : '登录 AI 交易助手'}
+          className={docked ? 'workspace-chat-login' : 'fixed bottom-24 right-4 z-40 h-[340px] w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-border-color bg-bg-card shadow-xl'}>
+          {docked ? (
+            <header className="workspace-sidebar-heading">
+              <h2>{t('workspace.ai')}</h2>
+              <button type="button" className="workspace-tool" onClick={close} aria-label={t('workspace.closePanel')}><X size={16} /></button>
+            </header>
+          ) : (
+            <button onClick={close} aria-label={t('workspace.close')} className="absolute right-2 top-2 z-10 p-1 text-text-secondary hover:text-text-primary">
+              <X size={16} />
+            </button>
+          )}
+          {authLoading ? <p className="workspace-panel-message" role="status">{t('dashboard.market.loading')}</p> :
+            <Suspense fallback={null}><LoginForm onLogin={onLogin} /></Suspense>}
+        </div>
+      ))}
     </>
   )
 }
@@ -36,16 +59,17 @@ function FAB({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className="fixed bottom-6 right-6 z-30 w-[52px] h-[52px] rounded-full bg-accent-blue text-white shadow-lg shadow-accent-blue/25 hover:shadow-accent-blue/40 hover:scale-105 active:scale-95 transition-all flex items-center justify-center"
+      className="fixed bottom-4 right-4 z-30 grid h-11 w-11 place-items-center rounded-xl border border-[#4e80b9] bg-[#25466e] text-[#dbeaff] shadow-lg shadow-black/30 transition-colors hover:bg-[#345d8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-blue"
       title="AI助手"
     >
-      <Bot size={24} />
+      <Bot size={21} />
     </button>
   )
 }
 
-function OverlayPanel({ onClose }: { onClose: () => void }) {
+function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolean }) {
   const ctx = useChatContext()
+  const { t } = useI18n()
   const { isSending, permissions, libraryItems } = ctx
 
   const conversation = ctx.currentConversation
@@ -63,6 +87,7 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
   const panelRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (docked) return
     const onMouseMove = (e: MouseEvent) => {
       if (!resizingRef.current || !panelRef.current) return
       const rect = panelRef.current.getBoundingClientRect()
@@ -93,10 +118,11 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
     document.addEventListener('mousemove', onMouseMove)
     document.addEventListener('mouseup', onMouseUp)
     return () => {
+      onMouseUp()
       document.removeEventListener('mousemove', onMouseMove)
       document.removeEventListener('mouseup', onMouseUp)
     }
-  }, [])
+  }, [docked])
 
   const beginResize = (handle: 'left' | 'top' | 'top-left' | 'top-right') => (e: React.MouseEvent) => {
     e.preventDefault()
@@ -151,8 +177,27 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
     setShowConversations(false)
   }, [ctx.selectConversation])
 
+  const composer = (
+    <Composer
+      centered={!docked && !hasMessages}
+      showCapabilities={!hasMessages}
+      disabled={isSending}
+      canStop={isSending}
+      permissions={permissions}
+      libraryItems={libraryItems}
+      value={draft}
+      onValueChange={setDraft}
+      editingLabel={editingMessage?.content ?? null}
+      onCancelEdit={handleCancelEdit}
+      onStop={ctx.stopStreaming}
+      onUploadFiles={ctx.handleUploadFiles}
+      onSend={handleSend}
+    />
+  )
+
   return (
     <>
+      {!docked && <>
       <div className="fixed inset-0 z-40 bg-black/30 backdrop-blur-sm" onClick={onClose} />
 
       {/* Resize handles — desktop only */}
@@ -197,11 +242,12 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
       >
         <div className="h-3 w-1 rounded-full bg-white/0 group-hover:bg-white/20 transition-colors" />
       </div>
+      </>}
 
       <div
         ref={panelRef}
-        className="chat-panel fixed bottom-0 right-0 z-40 w-full h-[100dvh] md:rounded-t-2xl shadow-2xl border border-[rgb(var(--border))] flex flex-col animate-slide-up overflow-hidden"
-        style={{
+        className={docked ? 'chat-panel workspace-chat-content' : 'chat-panel fixed bottom-0 right-0 z-40 w-full h-[100dvh] md:rounded-t-2xl shadow-2xl border border-[rgb(var(--border))] flex flex-col animate-slide-up overflow-hidden'}
+        style={docked ? undefined : {
           width: `min(${panelWidth}px, 100vw)`,
           height: `min(${panelHeight}px, 100dvh)`,
         }}
@@ -210,20 +256,23 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
         <div className="shrink-0 flex items-center gap-2 px-4 py-2.5 border-b border-[rgb(var(--border))]">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <button
+              type="button"
               onClick={() => setShowConversations(!showConversations)}
+              aria-label={t('workspace.aiHistory')}
+              aria-expanded={showConversations}
               className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]"
             >
               {showConversations ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
             </button>
             <span className="text-xs font-medium text-[rgb(var(--text))] truncate">
-              {conversation?.title ?? 'AI 助手'}
+              {conversation?.title ?? t('workspace.ai')}
             </span>
             <ContextIndicator context={ctx.marketContext} />
           </div>
-          <button onClick={handleNewChat} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]" title="新对话">
+          <button type="button" onClick={handleNewChat} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]" aria-label={t('chat.newChat')} title={t('chat.newChat')}>
             <Plus size={14} />
           </button>
-          <button onClick={onClose} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]">
+          <button onClick={onClose} aria-label={t('workspace.closePanel')} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]">
             <X size={14} />
           </button>
         </div>
@@ -234,15 +283,19 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
             {ctx.conversations.map((conv) => (
               <div
                 key={conv.id}
-                onClick={() => handleSelectConversation(conv.id)}
-                className={`flex items-center gap-2 px-4 py-2 cursor-pointer hover:bg-white/5 text-xs ${
+                className={`flex items-center gap-2 px-4 hover:bg-white/5 text-xs ${
                   conv.id === conversation?.id ? 'bg-[rgb(var(--surface))] text-[rgb(var(--text))]' : 'text-[rgb(var(--muted))]'
                 }`}
               >
-                <MessageSquare size={12} className="shrink-0" />
-                <span className="flex-1 truncate">{conv.title}</span>
+                <button type="button" onClick={() => handleSelectConversation(conv.id)} aria-current={conv.id === conversation?.id || undefined}
+                  className="flex min-w-0 flex-1 items-center gap-2 py-2 text-left">
+                  <MessageSquare size={12} className="shrink-0" aria-hidden="true" />
+                  <span className="truncate">{conv.title}</span>
+                </button>
                 <button
-                  onClick={(e) => { e.stopPropagation(); ctx.deleteConversation(conv.id) }}
+                  type="button"
+                  onClick={() => ctx.deleteConversation(conv.id)}
+                  aria-label={`${t('workspace.aiDeleteChat')}: ${conv.title}`}
                   className="p-0.5 rounded hover:bg-red-500/20 text-[rgb(var(--muted))] hover:text-red-400"
                 >
                   <Trash2 size={12} />
@@ -253,51 +306,26 @@ function OverlayPanel({ onClose }: { onClose: () => void }) {
         )}
 
         {/* Messages area */}
-        {hasMessages ? (
-          <>
-            <div className="flex-1 min-h-0 relative">
-              <div className="absolute inset-0">
-                <ChatWindow conversation={conversation!} isSending={isSending} onEditMessage={handleEditMessage} />
-              </div>
+        {hasMessages && conversation ? (
+          <div className="flex-1 min-h-0 relative">
+            <div className="absolute inset-0">
+              <ChatWindow conversation={conversation} isSending={isSending} onEditMessage={handleEditMessage} />
             </div>
-            <Composer
-              disabled={isSending}
-              canStop={isSending}
-              permissions={permissions}
-              libraryItems={libraryItems}
-              value={draft}
-              onValueChange={setDraft}
-              editingLabel={editingMessage?.content ?? null}
-              onCancelEdit={handleCancelEdit}
-              onStop={ctx.stopStreaming}
-              onUploadFiles={ctx.handleUploadFiles}
-              onSend={handleSend}
-            />
-          </>
+          </div>
+        ) : docked ? (
+          <div className="workspace-chat-empty-scroll">
+            <EmptyState docked symbolLabel={ctx.marketContext.type === 'stock' ? ctx.marketContext.label : undefined}
+              onPromptClick={setDraft} />
+          </div>
         ) : (
           <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 py-6 overflow-y-auto">
             <div className="w-full max-w-[520px]">
               <EmptyState onPromptClick={(text) => setDraft(text)} />
-              <div className="mt-6">
-                <Composer
-                  centered
-                  showCapabilities
-                  disabled={isSending}
-                  canStop={isSending}
-                  permissions={permissions}
-                  libraryItems={libraryItems}
-                  value={draft}
-                  onValueChange={setDraft}
-                  editingLabel={editingMessage?.content ?? null}
-                  onCancelEdit={handleCancelEdit}
-                  onStop={ctx.stopStreaming}
-                  onUploadFiles={ctx.handleUploadFiles}
-                  onSend={handleSend}
-                />
-              </div>
+              <div className="mt-6">{composer}</div>
             </div>
           </div>
         )}
+        {(docked || hasMessages) && <div className={docked ? 'workspace-chat-composer' : 'shrink-0'}>{composer}</div>}
       </div>
     </>
   )

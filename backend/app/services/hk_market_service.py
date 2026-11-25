@@ -7,6 +7,8 @@ from typing import Any
 
 import httpx
 
+from app.services.quote_metadata import east_asia_quote_time
+
 logger = logging.getLogger(__name__)
 
 # ── In-memory TTL cache ──
@@ -53,7 +55,7 @@ POPULAR_HK = [
 async def get_hk_quote(code: str) -> dict[str, Any] | None:
     """Fetch real-time quote for a single HK stock from Tencent."""
     symbol = f"hk{code}"
-    url = f"http://qt.gtimg.cn/q={symbol}"
+    url = f"https://qt.gtimg.cn/q={symbol}"
     try:
         async with httpx.AsyncClient(timeout=10, headers=HK_HEADERS) as client:
             resp = await client.get(url)
@@ -90,6 +92,8 @@ async def get_hk_quote(code: str) -> dict[str, Any] | None:
             "turnover": 0,
             "market": "HK",
             "currency": "HKD",
+            "source": "tencent",
+            "quote_at": east_asia_quote_time(parts[30], "%Y/%m/%d %H:%M:%S"),
             "pe": float(parts[39]) if len(parts) > 39 and parts[39] else 0,
             "pb": float(parts[46]) if len(parts) > 46 and parts[46] else 0,
             "market_cap": float(parts[45]) if len(parts) > 45 and parts[45] else 0,
@@ -107,7 +111,7 @@ async def batch_hk_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
     if not codes:
         return {}
     symbols = [f"hk{c}" for c in codes]
-    url = f"http://qt.gtimg.cn/q={','.join(symbols)}"
+    url = f"https://qt.gtimg.cn/q={','.join(symbols)}"
     try:
         async with httpx.AsyncClient(timeout=10, headers=HK_HEADERS) as client:
             resp = await client.get(url)
@@ -159,6 +163,8 @@ async def _parse_single_hk_line(code: str, text: str) -> dict[str, Any] | None:
             "turnover": 0,
             "market": "HK",
             "currency": "HKD",
+            "source": "tencent",
+            "quote_at": east_asia_quote_time(parts[30], "%Y/%m/%d %H:%M:%S"),
             "pe": float(parts[39]) if len(parts) > 39 and parts[39] else 0,
             "pb": float(parts[46]) if len(parts) > 46 and parts[46] else 0,
             "market_cap": float(parts[45]) if len(parts) > 45 and parts[45] else 0,
@@ -227,22 +233,28 @@ async def get_hk_kline(code: str, period: str = "daily", count: int = 120) -> li
     if cached is not None:
         return cached
 
+    rows = await get_tencent_calendar_kline(f"hk{code}", period, count)
+    if rows:
+        _set_cache(cache_key, rows)
+    return rows
+
+
+async def get_tencent_calendar_kline(ticker: str, period: str, count: int, *, forward: bool = True) -> list[dict[str, Any]]:
     period_map = {"daily": "day", "weekly": "week", "monthly": "month"}
     ktype = period_map.get(period, "day")
-    url = f"http://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=hk{code},{ktype},,,{count},qfq"
+    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     try:
         async with httpx.AsyncClient(timeout=15, headers=HK_HEADERS) as client:
-            resp = await client.get(url)
+            resp = await client.get(url, params={"param": f"{ticker},{ktype},,,{count},{'qfq' if forward else ''}"})
             resp.raise_for_status()
             data = resp.json()
     except Exception as e:
-        logger.warning("HK kline fetch failed for %s: %s", code, e)
+        logger.warning("Tencent kline fetch failed for %s: %s", ticker, e)
         return []
 
     try:
-        stock_key = f"hk{code}"
-        kline_data = data.get("data", {}).get(stock_key, {})
-        key = f"qfq{ktype}" if f"qfq{ktype}" in kline_data else ktype
+        kline_data = data.get("data", {}).get(ticker, {})
+        key = f"qfq{ktype}" if forward and f"qfq{ktype}" in kline_data else ktype
         rows = kline_data.get(key, [])
     except Exception:
         return []
@@ -260,10 +272,10 @@ async def get_hk_kline(code: str, period: str = "daily", count: int = 120) -> li
                 "low": float(row[4]) if row[4] else 0,
                 "volume": float(row[5]) if row[5] else 0,
                 "amount": 0,
+                "adjustment": "forward" if key.startswith("qfq") else "unadjusted",
             })
         except (ValueError, IndexError):
             continue
-    _set_cache(cache_key, results)
     return results
 
 

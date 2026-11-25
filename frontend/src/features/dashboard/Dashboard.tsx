@@ -1,12 +1,12 @@
-import { useSpotList, useNews, useWatchlist, useWatchlistQuotes, useIndices, useNewsSummary, useBreadth, useMarketTurnover, useNorthboundFlow, useHKIndices, useHKSpotList, useUSIndices, useUSSpotList } from '../../hooks/useMarket'
+import { useSpotList, useNews, useWatchlist, useWatchlistQuotes, useIndices, useNewsSummary, useBreadth, useMarketTurnover, useNorthboundFlow, useHKIndices, useUSIndices } from '../../hooks/useMarket'
 import { refreshNews, searchStocks, fetchBatchQuotes } from '../../services/api'
 import StockList from '../../components/StockList'
 import SectorBoard from '../../components/SectorBoard'
 import NewsFeed from '../../components/NewsFeed'
 import { useToast } from '../../components/Toast'
-import { useState, useEffect, useRef, useCallback } from 'react'
-import { RefreshCw, X } from 'lucide-react'
-import type { NewsItem } from '../../types'
+import { useState, useEffect, useRef, useCallback, type CSSProperties } from 'react'
+import { Activity, ChevronLeft, ChevronRight, Columns3, LayoutGrid, Newspaper, RefreshCw, Search, Sparkles, Star, X } from 'lucide-react'
+import type { NewsItem, StockQuote } from '../../types'
 import NewsArticleDrawer from '../../components/NewsArticleDrawer'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useChatContext } from '../../contexts/ChatContext'
@@ -15,28 +15,33 @@ import { IndicesBar } from './components/IndicesBar'
 import { BreadthBar } from './components/BreadthBar'
 import { FilterBar } from './components/FilterBar'
 import { WatchlistTab } from './components/WatchlistTab'
+import ResearchScanner from './components/ResearchScanner'
+import ResearchRadar from './components/ResearchRadar'
+import { toWorkspaceMarket } from './workspacePreferences'
+import type { ScanSelection } from '../../types/research'
 
-function useIsMobile() {
-  const [isMobile, setIsMobile] = useState(false)
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)')
-    const onChange = () => setIsMobile(mq.matches)
-    setIsMobile(mq.matches)
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
-  return isMobile
-}
+const MARKET_TABS = [
+  { key: 'market', icon: Activity },
+  { key: 'watchlist', icon: Star },
+  { key: 'sectors', icon: LayoutGrid },
+  { key: 'scan', icon: Sparkles },
+  { key: 'radar', icon: Activity },
+] as const
 
 interface Props {
-  onSelectStock: (code: string) => void
-  onLogout: () => void
+  onSelectStock: (code: string, market: string) => void
+  onScanSelection: (selection: ScanSelection) => void
+  initialIndicator?: string
 }
 
-export default function Dashboard({ onSelectStock, onLogout }: Props) {
+export default function Dashboard({ onSelectStock, onScanSelection, initialIndicator }: Props) {
   const { t } = useI18n()
-  const isMobile = useIsMobile()
-  const [tab, setTab] = useState<'market' | 'watchlist' | 'sectors'>('market')
+  const [tab, setTab] = useState<(typeof MARKET_TABS)[number]['key']>(initialIndicator ? 'scan' : 'market')
+  const [expandedColumns, setExpandedColumns] = useState(false)
+  const [marketWidth, setMarketWidth] = useState(70)
+  const [newsOpen, setNewsOpen] = useState(false)
+  const [market, setMarket] = useState<Market>('CN')
+  const [searchText, setSearchText] = useState('')
   const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null)
   const [articleDrawerOpen, setArticleDrawerOpen] = useState(false)
   const [sortBy, setSortBy] = useState('')
@@ -77,8 +82,9 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
   if (filterAmplitudeMax) filters.amplitude_max = Number(filterAmplitudeMax)
   if (filterMcapMin) filters.mcap_min = Number(filterMcapMin)
   if (filterMcapMax) filters.mcap_max = Number(filterMcapMax)
-  const { data: marketData, loading: marketLoading, loadingMore, error: marketError, page, total, pageSize, refresh: refreshMarket, loadPage, loadMore } = useSpotList(sortBy, sortOrder, filters)
-  const { data: newsData, loading: newsLoading, loadingMore: newsLoadingMore, refreshing: newsRefreshing, hasMore: newsHasMore, reload: reloadNews, loadMore: loadMoreNews } = useNews()
+  const { data: marketData, loading: marketLoading, loadingMore, error: displayError, page: displayPage, total: displayTotal, pageSize, refresh: handleRefresh, loadPage: handleLoadPage, loadMore: handleLoadMore } =
+    useSpotList(market, sortBy, sortOrder, filters, tab === 'market' && !(market === 'CN' && searchText.trim()))
+  const { data: newsData, loading: newsLoading, loadingMore: newsLoadingMore, refreshing: newsRefreshing, hasMore: newsHasMore, reload: reloadNews, loadMore: loadMoreNews } = useNews(newsOpen)
 
   const handleSort = (column: string) => {
     if (sortBy === column) {
@@ -88,121 +94,71 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
       setSortOrder('desc')
     }
   }
-  const { data: indices, reload: reloadIndices } = useIndices()
-  const { data: breadth, reload: reloadBreadth } = useBreadth()
-  const { data: turnover } = useMarketTurnover()
-  const { data: northbound } = useNorthboundFlow()
+  const { data: indices, reload: reloadIndices } = useIndices(market === 'CN')
+  const { data: breadth, reload: reloadBreadth } = useBreadth(market === 'CN')
+  const { data: turnover } = useMarketTurnover(market === 'CN')
+  const { data: northbound } = useNorthboundFlow(market === 'CN')
   const { data: watchlist, loading: wlLoading, add, remove } = useWatchlist()
-  const { quotes: wlQuotes, loading: wlQuotesLoading } = useWatchlistQuotes(watchlist.map((w) => w.code))
-  const { summary, enabled: summaryEnabled, refreshing: summaryRefreshing, toggling: summaryToggling, toggle: toggleSummary, refresh: refreshSummary } = useNewsSummary()
-  const [searchText, setSearchText] = useState('')
+  const { quotes: wlQuotes, connected: watchlistConnected } = useWatchlistQuotes(tab === 'watchlist' ? watchlist : [])
+  const { summary, enabled: summaryEnabled, refreshing: summaryRefreshing, toggling: summaryToggling, toggle: toggleSummary, refresh: refreshSummary } = useNewsSummary(newsOpen)
   const { toast } = useToast()
   const { setMarketOverviewData, setMarketContext } = useChatContext()
 
-  // Multi-market support
-  const [market, setMarket] = useState<Market>('CN')
-  const { data: hkData, loading: hkLoading, loadingMore: hkLoadingMore, error: hkError, page: hkPage, total: hkTotal, refresh: hkRefresh, loadPage: hkLoadPage, loadMore: hkLoadMore } = useHKSpotList(sortBy, sortOrder)
-  const { data: hkIndices, reload: hkIndicesReload } = useHKIndices()
-  const { data: usData, loading: usLoading, loadingMore: usLoadingMore, error: usError, page: usPage, total: usTotal, refresh: usRefresh, loadPage: usLoadPage, loadMore: usLoadMore } = useUSSpotList(sortBy, sortOrder)
-  const { data: usIndices, reload: usIndicesReload } = useUSIndices()
-
-  // draggable splitter
-  const [leftWidth, setLeftWidth] = useState(480)
-  const dragging = useRef(false)
-
-  const onMouseDown = useCallback(() => { dragging.current = true }, [])
-  useEffect(() => {
-    const onMouseMove = (e: MouseEvent) => {
-      if (!dragging.current) return
-      const w = Math.min(800, Math.max(320, e.clientX))
-      setLeftWidth(w)
-      document.body.style.cursor = 'col-resize'
-      document.body.style.userSelect = 'none'
-    }
-    const onMouseUp = () => {
-      dragging.current = false
-      document.body.style.cursor = ''
-      document.body.style.userSelect = ''
-    }
-    document.addEventListener('mousemove', onMouseMove)
-    document.addEventListener('mouseup', onMouseUp)
-    return () => {
-      document.removeEventListener('mousemove', onMouseMove)
-      document.removeEventListener('mouseup', onMouseUp)
-    }
-  }, [])
+  const { data: hkIndices, reload: hkIndicesReload } = useHKIndices(market === 'HK')
+  const { data: usIndices, reload: usIndicesReload } = useUSIndices(market === 'US')
 
   // backend search
-  const [searchData, setSearchData] = useState<any[] | null>(null)
-  const [searchLoading, setSearchLoading] = useState(false)
+  const [searchResult, setSearchResult] = useState<{ query: string; data: StockQuote[] }>()
+  const searchQuery = market === 'CN' && tab === 'market' ? searchText.trim() : ''
 
   useEffect(() => {
-    const q = searchText.trim()
-    if (!q) {
-      setSearchData(null)
-      return
-    }
+    if (!searchQuery) return
+    let active = true
     const timer = setTimeout(async () => {
-      setSearchLoading(true)
       try {
-        const results = await searchStocks(q)
-        if (results.length === 0) {
-          setSearchData([])
-          setSearchLoading(false)
-          return
-        }
-        const codes = results.map((r: any) => r.code)
-        let quotes: Record<string, any> = {}
-        try {
-          quotes = await fetchBatchQuotes(codes)
-        } catch {
-          // batch quotes failed, use empty defaults
-        }
-        const merged = results.map((r: any) => {
-          const q = quotes[r.code] || {}
-          return {
-            code: r.code,
-            name: r.name,
-            market: r.market,
-            latest_price: q.latest_price ?? 0,
-            prev_close: q.prev_close ?? 0,
-            change_pct: q.change_pct ?? 0,
-            change_amount: q.change_amount ?? 0,
-            open: q.open ?? 0,
-            high: q.high ?? 0,
-            low: q.low ?? 0,
-            volume: q.volume ?? 0,
-            amount: q.amount ?? 0,
-            turnover: q.turnover ?? 0,
-          }
-        })
-        setSearchData(merged)
+        const results = await searchStocks(searchQuery)
+        if (!active) return
+        const quotes: Record<string, Partial<StockQuote>> = results.length
+          ? await fetchBatchQuotes(results.map((item) => item.code)).catch(() => ({}))
+          : {}
+        if (active) setSearchResult({ query: searchQuery, data: results.map((item) => ({
+          latest_price: 0, prev_close: 0, change_pct: 0, change_amount: 0,
+          open: 0, high: 0, low: 0, volume: 0, amount: 0, turnover: 0,
+          turnover_rate: 0, volume_ratio: 0, pe: 0, pe_ttm: 0, pb: 0,
+          amplitude: 0, total_market_cap: 0, circulating_market_cap: 0,
+          ...quotes[item.code], ...item,
+        })) })
       } catch {
-        setSearchData([])
-      } finally {
-        setSearchLoading(false)
+        if (active) setSearchResult({ query: searchQuery, data: [] })
       }
     }, 300)
-    return () => clearTimeout(timer)
-  }, [searchText])
+    return () => { active = false; clearTimeout(timer) }
+  }, [searchQuery])
 
-  const displayData = searchData !== null ? searchData : market === 'HK' ? hkData : market === 'US' ? usData : marketData
-  const displayLoading = searchText.trim() ? searchLoading : market === 'HK' ? hkLoading : market === 'US' ? usLoading : marketLoading
-  const displayLoadingMore = searchText.trim() ? false : market === 'HK' ? hkLoadingMore : market === 'US' ? usLoadingMore : loadingMore
-  const displayError = market === 'HK' ? hkError : market === 'US' ? usError : marketError
-  const displayPage = market === 'HK' ? hkPage : market === 'US' ? usPage : page
-  const displayTotal = market === 'HK' ? hkTotal : market === 'US' ? usTotal : total
-  const handleLoadPage = market === 'HK' ? hkLoadPage : market === 'US' ? usLoadPage : loadPage
-  const handleLoadMore = market === 'HK' ? hkLoadMore : market === 'US' ? usLoadMore : loadMore
-  const handleRefresh = market === 'HK' ? hkRefresh : market === 'US' ? usRefresh : refreshMarket
+  const visibleSearch = searchResult?.query === searchQuery ? searchResult : undefined
+  const displayData = searchQuery ? visibleSearch?.data ?? [] : marketData
+  const displayLoading = searchQuery ? !visibleSearch : marketLoading
+  const displayLoadingMore = !searchQuery && loadingMore
   const currentIndices = market === 'HK' ? hkIndices : market === 'US' ? usIndices : indices
 
   const handleAddToWatchlist = async (code: string, name: string, market: string) => {
-    await add(code, name, market)
-    toast(t('dashboard.watchlist.added').replace('{code}', code).replace('{name}', name), 'success')
+    try {
+      await add(code, name, market)
+      toast(t('dashboard.watchlist.added').replace('{code}', code).replace('{name}', name), 'success')
+    } catch {
+      toast(t('workspace.watchlistError'), 'error')
+    }
   }
 
   const [newsRefreshLoading, setNewsRefreshLoading] = useState(false)
+  const rankOptions = [
+    { key: 'gainers', by: 'change_pct', order: 'desc' },
+    { key: 'losers', by: 'change_pct', order: 'asc' },
+    ...(market === 'CN' ? [
+      { key: 'amount', by: 'amount', order: 'desc' },
+      { key: 'turnover', by: 'turnover', order: 'desc' },
+    ] : []),
+  ]
   const handleRefreshNews = async () => {
     setNewsRefreshLoading(true)
     try {
@@ -216,18 +172,22 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
     }
   }
 
-  const pollRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined)
   const marketScrollRef = useRef<HTMLDivElement>(null)
+  const newsPanel = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (newsOpen && matchMedia('(max-width: 739px)').matches) newsPanel.current?.scrollIntoView({ block: 'start' })
+  }, [newsOpen])
 
   const handleMarketScroll = useCallback(() => {
-    if (searchText.trim()) return
+    if (tab !== 'market' || searchQuery) return
     const el = marketScrollRef.current
     if (!el || displayLoadingMore) return
     const { scrollTop, scrollHeight, clientHeight } = el
     if (scrollHeight - scrollTop - clientHeight < 80) {
       handleLoadMore()
     }
-  }, [handleLoadMore, displayLoadingMore, searchText])
+  }, [tab, handleLoadMore, displayLoadingMore, searchQuery])
 
   // Poll indices and breadth every 60s
   useEffect(() => {
@@ -246,11 +206,12 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
 
   // Poll news every 60s
   useEffect(() => {
+    if (!newsOpen) return
     const id = setInterval(() => {
       reloadNews()
     }, 60000)
     return () => clearInterval(id)
-  }, [reloadNews])
+  }, [newsOpen, reloadNews])
 
   const [summaryInterval, setSummaryInterval] = useState(0) // minutes, 0 = off
 
@@ -272,58 +233,61 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
 
   // Auto-refresh AI summary based on selected interval
   useEffect(() => {
-    if (!summaryEnabled || summaryInterval <= 0) return
+    if (!newsOpen || !summaryEnabled || summaryInterval <= 0) return
     const id = setInterval(() => {
       refreshSummary()
     }, summaryInterval * 60000)
     return () => clearInterval(id)
-  }, [summaryEnabled, summaryInterval, refreshSummary])
+  }, [newsOpen, summaryEnabled, summaryInterval, refreshSummary])
 
   return (
-    <div className="flex flex-col h-full">
-      {/* Market switcher + indices */}
-      <div className="flex items-center gap-3 px-3 py-1.5 border-b border-border-color bg-bg-secondary">
-        <MarketSwitcher current={market} onChange={setMarket} />
-        {market === 'CN' && (
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <IndicesBar indices={indices} />
-            <BreadthBar breadth={breadth} />
-          </div>
-        )}
-        {(market === 'HK' || market === 'US') && (
-          <div className="flex items-center gap-2 flex-1 min-w-0">
-            <IndicesBar indices={currentIndices} />
-          </div>
-        )}
+    <div className="terminal-dashboard">
+      <header className="terminal-overview">
+        <h1>{t('workspace.screener')}</h1>
+        <div className="terminal-screener-controls">
+          <MarketSwitcher current={market} onChange={setMarket} />
+          <button type="button" className="terminal-icon-button" aria-pressed={newsOpen}
+            aria-label={t('dashboard.tab.news')} title={t('dashboard.tab.news')} onClick={() => setNewsOpen(!newsOpen)}>
+            <Newspaper size={17} />
+          </button>
+        </div>
+      </header>
+      <div className="terminal-market-strip">
+        <IndicesBar indices={currentIndices} />
+        {market === 'CN' && <BreadthBar breadth={breadth} />}
       </div>
-      <div className={`flex flex-1 min-h-0 ${isMobile ? 'flex-col' : ''}`}>
-      <div className={`shrink-0 flex flex-col ${isMobile ? 'max-h-[55vh] border-b border-border-color' : 'border-r border-border-color'}`} style={isMobile ? undefined : { width: leftWidth }}>
-        {/* Search bar — A-share only */}
-        {market === 'CN' && (
-        <div className="p-3 border-b border-border-color">
-          <div className="relative">
+      <div className="terminal-columns" data-news={newsOpen} style={{ '--market-width': `${marketWidth}%` } as CSSProperties}>
+      <section className="terminal-panel terminal-market-panel" aria-label={t('terminal.marketPanel')}>
+        <nav className="terminal-tabs" aria-label={t('terminal.marketPanel')}>
+          {MARKET_TABS.map(({ key, icon: Icon }) => (
+            <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
+              <Icon size={16} aria-hidden="true" />
+              {t(key === 'scan' || key === 'radar' ? `research.${key}` : `dashboard.tab.${key}`)}
+              {key === 'watchlist' && <span className="terminal-count">{watchlist.length}</span>}
+            </button>
+          ))}
+        </nav>
+        {market === 'CN' && tab === 'market' && (
+        <div className="terminal-search-row" data-expanded={showFilters}>
+          <div className="terminal-search">
+            <Search size={16} aria-hidden="true" />
             <input
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder={t('dashboard.search.placeholder')}
-              className="w-full bg-bg-primary border border-border-color rounded px-3 py-1.5 text-xs
-                         text-text-primary placeholder-text-secondary focus:outline-none focus:border-accent-blue pr-7"
+              aria-label={t('dashboard.search.placeholder')}
             />
             {searchText && (
               <button
                 onClick={() => setSearchText('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-text-secondary hover:text-text-primary"
+                className="terminal-icon-button terminal-icon-plain"
+                aria-label={t('terminal.clearSearch')}
               >
-                <X size={12} />
+                <X size={15} />
               </button>
             )}
           </div>
-        </div>
-        )}
-
-        {/* Filter bar — A-share only */}
-        {tab === 'market' && market === 'CN' && (
           <FilterBar
             showFilters={showFilters}
             onToggle={() => setShowFilters(!showFilters)}
@@ -373,217 +337,147 @@ export default function Dashboard({ onSelectStock, onLogout }: Props) {
               setFilterMcapMin(''); setFilterMcapMax('')
             }}
           />
+        </div>
         )}
 
-        {/* Tabs */}
-        <div className="flex border-b border-border-color bg-bg-secondary">
-          <button
-            className={`flex-1 py-2 text-xs font-medium ${tab === 'market' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-secondary'}`}
-            onClick={() => setTab('market')}
-          >
-            {t('dashboard.tab.market')}
-          </button>
-          <button
-            className={`flex-1 py-2 text-xs font-medium ${tab === 'watchlist' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-secondary'}`}
-            onClick={() => setTab('watchlist')}
-          >
-            {t('dashboard.tab.watchlist')} ({watchlist.length})
-          </button>
-          <button
-            className={`flex-1 py-2 text-xs font-medium ${tab === 'sectors' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-secondary'}`}
-            onClick={() => setTab('sectors')}
-          >
-            {t('dashboard.tab.sectors')}
-          </button>
-        </div>
-
-        <div
-          className="flex-1 overflow-auto min-h-0"
-          ref={marketScrollRef}
-          onScroll={handleMarketScroll}
-        >
-          {tab === 'market' ? (
-            <>
-              <div className="flex items-center justify-between px-3 py-1">
-                <span className="text-[10px] text-text-secondary">
-                  {displayError ? t('dashboard.market.loadError') : searchText.trim() ? t('dashboard.market.searchResult').replace('{count}', String(displayData.length)) : t('dashboard.market.pageInfo').replace('{page}', String(displayPage)).replace('{total}', String(displayTotal))}
+        {tab === 'market' && (
+            <div className="terminal-table-toolbar">
+              {!searchQuery && (
+                <div className="terminal-rankings">
+                  {rankOptions.map(({ key, by, order }) => (
+                    <button key={key} type="button" aria-pressed={sortBy === by && sortOrder === order}
+                      onClick={() => { setSortBy(by); setSortOrder(order) }}>
+                      {t(`dashboard.ranking.${key}`)}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="terminal-pagination">
+                <span className="terminal-page-info">
+                  {searchQuery ? t('dashboard.market.searchResult').replace('{count}', String(displayData.length)) : displayError ? t('dashboard.market.loadError') : t('dashboard.market.pageInfo').replace('{page}', String(displayPage)).replace('{total}', String(displayTotal))}
                 </span>
-                {!searchText.trim() && (
-                <div className="flex items-center gap-1">
+                <button type="button" className="terminal-icon-button" aria-pressed={expandedColumns} onClick={() => setExpandedColumns(!expandedColumns)}
+                  aria-label={t('terminal.columns')} title={t('terminal.columns')}>
+                  <Columns3 size={16} />
+                </button>
+                {!searchQuery && (
+                  <>
                   <button
                     onClick={() => handleLoadPage(displayPage - 1)}
-                    disabled={displayPage <= 1}
-                    className="text-text-secondary hover:text-text-primary p-0.5 disabled:opacity-30"
+                    disabled={displayLoading || displayPage <= 1}
+                    className="terminal-icon-button terminal-icon-plain" aria-label={t('terminal.previousPage')}
                   >
-                    ‹
+                    <ChevronLeft size={16} />
                   </button>
                   <button
                     onClick={() => handleLoadPage(displayPage + 1)}
-                    disabled={displayPage * pageSize >= displayTotal}
-                    className="text-text-secondary hover:text-text-primary p-0.5 disabled:opacity-30"
+                    disabled={displayLoading || displayPage * pageSize >= displayTotal}
+                    className="terminal-icon-button terminal-icon-plain" aria-label={t('terminal.nextPage')}
                   >
-                    ›
+                    <ChevronRight size={16} />
                   </button>
-                  <button onClick={handleRefresh} className="text-text-secondary hover:text-text-primary p-1" title={t('dashboard.market.refresh')}>
-                    <RefreshCw size={14} />
+                  <button onClick={handleRefresh} disabled={displayLoading} className="terminal-icon-button"
+                    title={t('dashboard.market.refresh')} aria-label={t('dashboard.market.refresh')}>
+                    <RefreshCw size={15} />
                   </button>
-                </div>
+                  </>
                 )}
               </div>
-              {market === 'CN' && !searchText.trim() && (
-              <div className="flex gap-1 px-3 py-1 border-b border-border-color">
-                {[
-                  { label: t('dashboard.ranking.gainers'), by: 'change_pct', order: 'desc' },
-                  { label: t('dashboard.ranking.losers'), by: 'change_pct', order: 'asc' },
-                  { label: t('dashboard.ranking.amount'), by: 'amount', order: 'desc' },
-                  { label: t('dashboard.ranking.turnover'), by: 'turnover', order: 'desc' },
-                ].map((rk) => (
-                  <button
-                    key={rk.label}
-                    onClick={() => { setSortBy(rk.by); setSortOrder(rk.order) }}
-                    className={`px-2 py-0.5 text-[10px] rounded ${
-                      sortBy === rk.by && sortOrder === rk.order
-                        ? 'bg-accent-blue text-white'
-                        : 'text-text-secondary hover:text-text-primary bg-bg-primary'
-                    }`}
-                  >
-                    {rk.label}
-                  </button>
-                ))}
-              </div>
-              )}
-              {(market === 'HK' || market === 'US') && !searchText.trim() && (
-              <div className="flex gap-1 px-3 py-1 border-b border-border-color">
-                {[
-                  { label: t('dashboard.ranking.gainers'), by: 'change_pct', order: 'desc' },
-                  { label: t('dashboard.ranking.losers'), by: 'change_pct', order: 'asc' },
-                ].map((rk) => (
-                  <button
-                    key={rk.label}
-                    onClick={() => { setSortBy(rk.by); setSortOrder(rk.order) }}
-                    className={`px-2 py-0.5 text-[10px] rounded ${
-                      sortBy === rk.by && sortOrder === rk.order
-                        ? 'bg-accent-blue text-white'
-                        : 'text-text-secondary hover:text-text-primary bg-bg-primary'
-                    }`}
-                  >
-                    {rk.label}
-                  </button>
-                ))}
-              </div>
-              )}
-              <StockList data={displayData} loading={displayLoading} loadingMore={displayLoadingMore} onSelect={onSelectStock} onAddWatchlist={handleAddToWatchlist} sortBy={market === 'CN' ? sortBy : 'change_pct'} sortOrder={market === 'CN' ? sortOrder : 'desc'} onSort={handleSort} />
-            </>
+            </div>
+        )}
+        <div className="terminal-market-scroll" ref={marketScrollRef} onScroll={handleMarketScroll}>
+          {tab === 'market' ? (
+            <StockList data={displayData} loading={displayLoading} loadingMore={displayLoadingMore}
+              expandedColumns={expandedColumns} onSelect={(code) => onSelectStock(code, market)}
+              onAddWatchlist={handleAddToWatchlist} sortBy={sortBy} sortOrder={sortOrder} onSort={handleSort} />
           ) : tab === 'watchlist' ? (
             <WatchlistTab
               watchlist={watchlist}
               loading={wlLoading}
               quotes={wlQuotes}
+              connected={watchlistConnected}
               onSelect={onSelectStock}
               onRemove={remove}
             />
+          ) : tab === 'scan' ? (
+            <ResearchScanner initialIndicator={initialIndicator} onSelection={onScanSelection}
+              watchlist={watchlist.map((item) => ({ code: item.code, market: toWorkspaceMarket(item.market) }))} />
+          ) : tab === 'radar' ? (
+            <ResearchRadar onSelect={onSelectStock} />
           ) : (
-            <SectorBoard onSelectStock={onSelectStock} />
+            <SectorBoard onSelectStock={(code) => onSelectStock(code, 'CN')} />
           )}
         </div>
-      </div>
-
-      {/* Drag handle - hidden on mobile */}
-      {!isMobile && (
-        <div
-          onMouseDown={onMouseDown}
-          className="w-1 shrink-0 bg-border-color hover:bg-accent-blue cursor-col-resize transition-colors"
-        />
-      )}
-
-      {/* Right panel with tabs */}
-      <div className={`flex-1 flex flex-col min-w-0 ${isMobile ? 'border-t border-border-color min-h-[40vh]' : ''}`}>
-        <div className="flex border-b border-border-color bg-bg-secondary">
-          <span className="flex-1 py-2 text-xs font-semibold uppercase tracking-wider text-accent-blue text-center">
-            {t('dashboard.tab.news')}
-          </span>
-        </div>
-        <div className="flex-1 min-h-0">
-          <div className="flex flex-col h-full">
-            <div className="p-3 border-b border-border-color bg-bg-secondary flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <button onClick={handleRefreshNews} disabled={newsRefreshLoading} className="text-text-secondary hover:text-text-primary p-1 disabled:opacity-50" title={t('dashboard.news.refresh')}>
-                  <RefreshCw size={14} className={newsRefreshLoading ? 'animate-spin' : ''} />
-                </button>
-                {newsRefreshLoading && <span className="text-[10px] text-text-secondary animate-pulse">{t('dashboard.news.fetchingNews')}</span>}
-              </div>
-            </div>
-            <div className="flex-1 overflow-auto p-1">
-              <div className="mx-2 mb-2 p-3 rounded bg-accent-blue/10 border border-accent-blue/20">
-                  <div className="flex items-center justify-between mb-1.5">
-                    <h3 className="text-[10px] font-semibold text-accent-blue uppercase tracking-wider">{t('dashboard.news.aiSummary')}</h3>
-                    <div className="flex items-center gap-2">
-                      {summaryEnabled && (
-                        <>
-                          <span className="text-[9px] text-white/30 mr-0.5">{t('dashboard.news.autoRefresh')}</span>
-                          <div className="flex items-center gap-0.5">
-                            {[0, 1, 5, 10, 30].map((min) => (
-                              <button
-                                key={min}
-                                onClick={() => setSummaryInterval(min)}
-                                className={`px-1.5 py-0.5 text-[9px] rounded transition ${
-                                  summaryInterval === min
-                                    ? 'bg-accent-blue text-white'
-                                    : 'text-white/40 hover:text-white/70'
-                                }`}
-                              >
-                                {min === 0 ? t('dashboard.news.intervalOff') : t('dashboard.news.intervalMin').replace('{n}', String(min))}
-                              </button>
-                            ))}
-                          </div>
-                          <button
-                            onClick={refreshSummary}
-                            disabled={summaryRefreshing}
-                            className="text-text-secondary hover:text-text-primary p-0.5 disabled:opacity-50"
-                            title={t('dashboard.news.refresh')}
-                          >
-                            <RefreshCw size={12} className={summaryRefreshing ? 'animate-spin' : ''} />
-                          </button>
-                        </>
-                      )}
-                      <button
-                        onClick={toggleSummary}
-                        disabled={summaryToggling}
-                        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors disabled:opacity-50 ${
-                          summaryEnabled ? 'bg-accent-blue' : 'bg-white/10'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                            summaryEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                          }`}
-                        />
-                      </button>
-                    </div>
-                  </div>
-                  {summaryEnabled && summary && (
-                    <div className="text-xs text-text-primary leading-relaxed whitespace-pre-wrap">{summary}</div>
-                  )}
-                  {summaryEnabled && !summary && summaryRefreshing && (
-                    <div className="text-xs text-text-secondary animate-pulse">{t('dashboard.news.generatingSummary')}</div>
-                  )}
-                  {summaryEnabled && !summary && !summaryRefreshing && (
-                    <div className="text-xs text-text-secondary">{t('dashboard.news.noSummary')}</div>
-                  )}
-                </div>
-              <NewsFeed
-                data={newsData}
-                loading={newsLoading}
-                loadingMore={newsLoadingMore}
-                hasMore={newsHasMore}
-                onLoadMore={loadMoreNews}
-                onSelectArticle={(item) => { setSelectedArticle(item); setArticleDrawerOpen(true) }}
-              />
-            </div>
+      </section>
+      {newsOpen && <><div
+        className="terminal-splitter"
+        role="separator"
+        tabIndex={0}
+        aria-orientation="vertical"
+        aria-label={t('terminal.resizePanels')}
+        aria-valuemin={55}
+        aria-valuemax={77}
+        aria-valuenow={marketWidth}
+        onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+        onPointerMove={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
+          const box = event.currentTarget.parentElement?.getBoundingClientRect()
+          if (box && box.width) setMarketWidth(Math.round(Math.min(77, Math.max(55, (event.clientX - box.left) / box.width * 100))))
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+          event.preventDefault()
+          setMarketWidth((width) => Math.min(77, Math.max(55, width + (event.key === 'ArrowLeft' ? -2 : 2))))
+        }}
+      />
+      <aside ref={newsPanel} className="terminal-panel terminal-news-panel" aria-labelledby="terminal-news-title">
+        <header className="terminal-panel-heading">
+          <h2 id="terminal-news-title"><Newspaper size={17} aria-hidden="true" /> {t('dashboard.tab.news')}</h2>
+          <div className="flex items-center gap-1">
+            <button onClick={handleRefreshNews} disabled={newsRefreshLoading || newsRefreshing} className="terminal-icon-button"
+              title={t('dashboard.news.refresh')} aria-label={t('dashboard.news.refresh')}>
+              <RefreshCw size={15} className={newsRefreshLoading || newsRefreshing ? 'animate-spin' : ''} />
+            </button>
+            <button onClick={() => setNewsOpen(false)} className="terminal-icon-button terminal-icon-plain"
+              title={t('workspace.closePanel')} aria-label={t('workspace.closePanel')}><X size={15} /></button>
           </div>
+        </header>
+        <div className="terminal-summary">
+          <div className="terminal-summary-heading">
+            <h3><Sparkles size={16} aria-hidden="true" /> {t('dashboard.news.aiSummary')}</h3>
+            <button type="button" className="terminal-switch" role="switch" aria-checked={!!summaryEnabled}
+              aria-label={t('dashboard.news.aiSummary')} onClick={toggleSummary} disabled={summaryToggling}>
+              <span />
+            </button>
+          </div>
+          {summaryEnabled && (
+            <>
+              <p className="terminal-summary-body">
+                {summary || t(summaryRefreshing ? 'dashboard.news.generatingSummary' : 'dashboard.news.noSummary')}
+              </p>
+              <div className="terminal-summary-actions">
+                <label>
+                  {t('dashboard.news.autoRefresh')}
+                  <select value={summaryInterval} onChange={(event) => setSummaryInterval(Number(event.target.value))}>
+                    {[0, 1, 5, 10, 30].map((min) => (
+                      <option key={min} value={min}>
+                        {min === 0 ? t('dashboard.news.intervalOff') : t('dashboard.news.intervalMin').replace('{n}', String(min))}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button onClick={refreshSummary} disabled={summaryRefreshing} className="terminal-icon-button terminal-icon-plain"
+                  title={t('terminal.refreshSummary')} aria-label={t('terminal.refreshSummary')}>
+                  <RefreshCw size={14} className={summaryRefreshing ? 'animate-spin' : ''} />
+                </button>
+              </div>
+            </>
+          )}
         </div>
+        <NewsFeed data={newsData} loading={newsLoading} loadingMore={newsLoadingMore} hasMore={newsHasMore}
+          onLoadMore={loadMoreNews} onSelectArticle={(item) => { setSelectedArticle(item); setArticleDrawerOpen(true) }} />
+      </aside></>}
       </div>
-    </div>
 
     <NewsArticleDrawer
       open={articleDrawerOpen}

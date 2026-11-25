@@ -1,4 +1,5 @@
 import { useCallback } from 'react'
+import { Activity, ArrowUpRight } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { loadPresetPrompts } from '../../lib/presetPrompts'
 
@@ -42,9 +43,11 @@ const defaultSuggestions = {
 
 interface EmptyStateProps {
   onPromptClick?: (text: string) => void
+  docked?: boolean
+  symbolLabel?: string
 }
 
-export const EmptyState = ({ onPromptClick }: EmptyStateProps) => {
+export const EmptyState = ({ onPromptClick, docked = false, symbolLabel }: EmptyStateProps) => {
   const { locale, t } = useI18n()
 
   const suggestions = useCallback(() => {
@@ -58,6 +61,23 @@ export const EmptyState = ({ onPromptClick }: EmptyStateProps) => {
   }, [locale])
 
   const displaySuggestions = suggestions()
+
+  if (docked) {
+    return (
+      <div className="workspace-chat-empty">
+        <div className="workspace-chat-mark"><Activity size={23} aria-hidden="true" /></div>
+        <h3>{t('chat.emptyTitle')}</h3>
+        <p>{symbolLabel ? t('workspace.aiActiveSymbol').replace('{symbol}', symbolLabel) : t('workspace.aiStart')}</p>
+        <div className="workspace-chat-prompts">
+          {displaySuggestions.map((suggestion, index) => (
+            <button key={`${index}-${suggestion}`} type="button" onClick={() => onPromptClick?.(suggestion)}>
+              <span>{suggestion}</span><ArrowUpRight size={13} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="text-center">

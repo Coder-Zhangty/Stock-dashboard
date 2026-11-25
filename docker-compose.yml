@@ -1,12 +1,19 @@
-version: "3.9"
-
 services:
   backend:
+    image: ${TRADE_DASHBOARD_IMAGE:-trade-dashboard:local}
     build: .
     ports:
-      - "8021:8021"
+      - "${TRADE_DASHBOARD_BIND:-127.0.0.1}:8021:8021"
     env_file:
       - .env
+    environment:
+      DATABASE_URL: /app/data/app.db
+      UPLOAD_DIR: /app/data/uploads
     volumes:
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8021/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped

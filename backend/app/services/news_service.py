@@ -278,6 +278,10 @@ async def _ai_chat(prompt: str, max_tokens: int = 300) -> str:
     api_key = settings.ai_api_key
     if not api_key:
         return ""
+    payload = {"model": settings.ai_model, "messages": [{"role": "user", "content": prompt}],
+               "max_tokens": max_tokens, "temperature": 0.7}
+    if settings.ai_provider == "deepseek" and settings.ai_model.startswith("deepseek-v4"):
+        payload["thinking"] = {"type": "disabled"}
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(
@@ -286,12 +290,7 @@ async def _ai_chat(prompt: str, max_tokens: int = 300) -> str:
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "model": settings.ai_model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": max_tokens,
-                    "temperature": 0.7,
-                },
+                json=payload,
             )
             resp.raise_for_status()
             data = resp.json()

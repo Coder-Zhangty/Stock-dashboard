@@ -7,15 +7,10 @@ interface Props {
 export default function ContextIndicator({ context }: Props) {
   if (context.type === 'none') return null
 
-  const isStock = context.type === 'stock'
-  const colors = isStock
-    ? 'bg-green-500/10 border-green-500/20 text-green-400'
-    : 'bg-blue-500/10 border-blue-500/20 text-blue-400'
-
   return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${colors}`}>
-      <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60" />
-      {context.label}
+    <span title={context.label} className="inline-flex max-w-[55%] min-w-0 items-center gap-1 rounded-full border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-2 py-0.5 text-[10px] font-medium text-[rgb(var(--muted))]">
+      <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-[rgb(var(--accent))]" />
+      <span className="truncate">{context.label}</span>
     </span>
   )
 }

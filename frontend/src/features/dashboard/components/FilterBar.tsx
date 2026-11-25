@@ -60,17 +60,20 @@ export function FilterBar({
   const { t } = useI18n()
 
   return (
-    <div className="px-3 py-1 border-b border-border-color bg-bg-secondary/50">
+    <div className="terminal-filter">
       <button
+        type="button"
         onClick={onToggle}
-        className={`flex items-center gap-1 text-[10px] ${showFilters ? 'text-accent-blue' : 'text-text-secondary'} hover:text-text-primary`}
+        aria-expanded={showFilters}
+        data-filtered={filterCount > 0}
+        className="terminal-inline-button"
       >
-        <Filter size={12} />
+        <Filter size={13} />
         {t('dashboard.filter.title')}
-        {filterCount > 0 && <span className="w-1.5 h-1.5 rounded-full bg-accent-blue" />}
+        {filterCount > 0 && <span className="terminal-count">{filterCount}</span>}
       </button>
       {showFilters && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px]">
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs">
           <RangeInputs min={filterPriceMin} max={filterPriceMax} onMin={onPriceMinChange} onMax={onPriceMaxChange}
             minPH={t('dashboard.filter.priceMin')} maxPH={t('dashboard.filter.priceMax')} />
           {divider}
@@ -98,8 +101,8 @@ export function FilterBar({
           {divider}
           <RangeInputs min={filterMcapMin} max={filterMcapMax} onMin={onMcapMinChange} onMax={onMcapMaxChange}
             minPH={t('dashboard.filter.mcapMin')} maxPH={t('dashboard.filter.mcapMax')} step="1" />
-          <button onClick={onClear} className="text-text-secondary hover:text-text-primary ml-1" title={t('dashboard.filter.clear')}>
-            <X size={12} />
+          <button type="button" onClick={onClear} className="terminal-inline-button">
+            <X size={12} aria-hidden="true" /> {t('dashboard.filter.clear')}
           </button>
         </div>
       )}

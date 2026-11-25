@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { createChart, ColorType, type IChartApi, type ISeriesApi, type IPriceLine, type Time } from 'lightweight-charts'
+import { createChart, ColorType, LineSeries, HistogramSeries, type IChartApi, type ISeriesApi, type IPriceLine, type Time } from 'lightweight-charts'
 import type { MinuteBar } from '../types'
 import { useI18n } from '../i18n/I18nProvider'
 import { CHART_COLORS } from '../lib/chartTheme'
@@ -16,7 +16,8 @@ const KEY_TIMES = new Set(['09:30', '10:00', '10:30', '11:00', '11:30', '13:00',
 function toTimestamp(displayDate: string, time: string): number {
   const [h, m] = time.split(':').map(Number)
   const [y, mo, d] = displayDate.split('-').map(Number)
-  return new Date(y, mo - 1, d, h, m).getTime() / 1000
+  // Chart values represent the displayed exchange time, regardless of the browser timezone.
+  return Date.UTC(y, mo - 1, d, h, m) / 1000
 }
 
 export default function MinuteChart({ data, prevClose, date, height = 420 }: Props) {
@@ -49,6 +50,7 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       layout: {
         background: { type: ColorType.Solid, color: CHART_COLORS.bgSecondary },
         textColor: CHART_COLORS.textSecondary,
+        fontFamily: getComputedStyle(containerRef.current).fontFamily,
       },
       grid: {
         vertLines: { color: CHART_COLORS.border },
@@ -61,7 +63,7 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
         secondsVisible: false,
         tickMarkFormatter: (time: unknown) => {
           const d = new Date((time as number) * 1000)
-          const t = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+          const t = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
           return KEY_TIMES.has(t) ? t : ''
         },
       },
@@ -71,21 +73,21 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     })
 
-    const priceSeries = chart.addLineSeries({
+    const priceSeries = chart.addSeries(LineSeries, {
       color: CHART_COLORS.white,
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     })
 
-    const avgSeries = chart.addLineSeries({
+    const avgSeries = chart.addSeries(LineSeries, {
       color: CHART_COLORS.amber,
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     })
 
-    const volSeries = chart.addHistogramSeries({
+    const volSeries = chart.addSeries(HistogramSeries, {
       priceScaleId: 'volume',
       priceFormat: { type: 'volume' },
     })
@@ -152,6 +154,7 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       avgSeriesRef.current = null
       volSeriesRef.current = null
       prevCloseLineRef.current = null
+      initialFitDoneRef.current = false
     }
   }, [height])
 
@@ -210,7 +213,7 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       initialFitDoneRef.current = true
       lastDataSetRef.current = dataSetId
     }
-  }, [data, prevClose, displayDate, height])
+  }, [data, prevClose, displayDate, height, t])
 
   const hasData = data.length > 0
   const latest = hasData ? data[data.length - 1] : null

@@ -96,7 +96,7 @@ class LibraryService:
     ) -> LibraryItem:
         item_id = uuid.uuid4().hex
         created_at = datetime.now(timezone.utc).isoformat()
-        _, upload_dir = ensure_storage(self.settings)
+        _, upload_dir = ensure_storage()
         extension = Path(name).suffix
         stored_name = f"{item_id}{extension}"
         file_path = upload_dir / stored_name
@@ -165,27 +165,26 @@ class LibraryService:
 
         item_id = uuid.uuid4().hex
         created_at = datetime.now(timezone.utc).isoformat()
-        _, upload_dir = ensure_storage(self.settings)
+        _, upload_dir = ensure_storage()
         stored_name = f"{item_id}{extension}"
         storage_path = upload_dir / stored_name
         total_bytes = 0
 
-        with storage_path.open("wb") as output:
-            while True:
-                chunk = await upload.read(1024 * 1024)
-                if not chunk:
-                    break
-                total_bytes += len(chunk)
-                if total_bytes > self.settings.max_upload_size_bytes:
-                    output.close()
-                    storage_path.unlink(missing_ok=True)
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="Uploaded file exceeds the maximum allowed size.",
-                    )
-                output.write(chunk)
-
-        await upload.close()
+        try:
+            with storage_path.open("wb") as output:
+                while chunk := await upload.read(1024 * 1024):
+                    total_bytes += len(chunk)
+                    if total_bytes > self.settings.max_upload_size_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="Uploaded file exceeds the maximum allowed size.",
+                        )
+                    output.write(chunk)
+        except BaseException:
+            storage_path.unlink(missing_ok=True)
+            raise
+        finally:
+            await upload.close()
 
         if total_bytes == 0:
             storage_path.unlink(missing_ok=True)
@@ -205,25 +204,29 @@ class LibraryService:
             created_at=created_at,
         )
 
-        with get_db() as connection:
-            connection.execute(
-                """
-                INSERT INTO library_items
-                (id, owner_id, name, type, kind, source, size_label, file_path, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    item.id,
-                    item.owner_id,
-                    item.name,
-                    item.type,
-                    item.kind,
-                    item.source,
-                    item.size_label,
-                    str(storage_path),
-                    item.created_at,
-                ),
-            )
+        try:
+            with get_db() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO library_items
+                    (id, owner_id, name, type, kind, source, size_label, file_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.id,
+                        item.owner_id,
+                        item.name,
+                        item.type,
+                        item.kind,
+                        item.source,
+                        item.size_label,
+                        str(storage_path),
+                        item.created_at,
+                    ),
+                )
+        except Exception:
+            storage_path.unlink(missing_ok=True)
+            raise
 
         return item
 
@@ -288,7 +291,10 @@ class LibraryService:
                 continue
 
             path = Path(file_path)
-            if not path.exists():
+            if not path.is_file():
+                _, upload_dir = ensure_storage()
+                path = upload_dir / file_path.replace("\\", "/").rsplit("/", 1)[-1]
+            if not path.is_file():
                 contexts.append(
                     AttachmentContext(
                         attachment_id=attachment.id,
@@ -299,8 +305,6 @@ class LibraryService:
                     )
                 )
                 continue
-
-            path = Path(file_path)
 
             if row["type"] == "image":
                 mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"

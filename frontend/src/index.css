@@ -1,4 +1,6 @@
-@import url('https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
+@import './typography.css';
+@import './terminal.css';
+@import './workbench.css';
 
 @tailwind base;
 @tailwind components;
@@ -7,21 +9,21 @@
 @layer base {
   :root {
     /* Dashboard dark theme (RGB channels for Tailwind opacity modifier) */
-    --db-bg: 15 15 18;
-    --db-bg-secondary: 26 26 32;
-    --db-bg-card: 34 34 42;
-    --db-border: 42 42 51;
-    --db-border-light: 34 34 43;
-    --db-text: 232 232 237;
-    --db-text-secondary: 139 139 150;
-    --db-text-muted: 107 107 120;
-    --db-accent: 59 130 246;
-    --db-accent-light: 96 165 250;
-    --db-up: 239 68 68;
-    --db-down: 34 197 94;
+    --db-bg: 16 16 16;
+    --db-bg-secondary: 23 23 23;
+    --db-bg-card: 30 30 30;
+    --db-border: 45 45 45;
+    --db-border-light: 28 28 28;
+    --db-text: 236 236 236;
+    --db-text-secondary: 184 184 184;
+    --db-text-muted: 142 142 142;
+    --db-accent: 156 170 230;
+    --db-accent-light: 196 207 250;
+    --db-up: 242 86 99;
+    --db-down: 35 184 158;
     /* Chart-specific colors */
-    --db-chart-bg: 22 22 28;
-    --db-chart-grid: 34 34 43;
+    --db-chart-bg: 16 16 16;
+    --db-chart-grid: 21 21 21;
     --db-gold: 251 191 36;
     --db-purple: 167 139 250;
     --db-cyan: 34 211 238;
@@ -40,7 +42,7 @@
 
   body {
     min-height: 100%;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: var(--font-sans);
     background: rgb(var(--db-bg));
     color: rgb(var(--db-text));
     -webkit-font-smoothing: antialiased;
@@ -74,19 +76,20 @@
 
   /* ── Chat panel dark-theme CSS variables ── */
   .chat-panel {
-    --bg: 22 22 30;
-    --sidebar-bg: 18 18 24;
-    --surface: 30 30 40;
-    --surface-muted: 26 26 34;
-    --border: 48 48 60;
-    --text: 232 232 237;
-    --muted: 148 148 160;
-    --subtle: 112 112 126;
-    --accent: 96 165 250;
-    --accent-soft: 30 42 68;
+    --bg: 24 24 24;
+    --sidebar-bg: 20 20 20;
+    --surface: 34 34 34;
+    --surface-muted: 30 30 30;
+    --border: 46 46 46;
+    --text: 236 236 236;
+    --muted: 167 167 167;
+    --subtle: 146 146 146;
+    --accent: 172 187 243;
+    --accent-fill: 82 98 170;
+    --accent-soft: 37 43 57;
     --danger: 248 113 113;
 
-    font-family: 'Instrument Sans', sans-serif;
+    font-family: var(--font-sans);
     color: rgb(var(--text));
     background: rgb(var(--bg));
   }
@@ -116,7 +119,7 @@
   .card {
     background: rgb(var(--db-bg-secondary));
     border: 1px solid rgb(var(--db-border));
-    border-radius: 8px;
+    border-radius: 14px;
     padding: 16px;
   }
 

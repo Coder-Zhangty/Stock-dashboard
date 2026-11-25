@@ -1,0 +1,228 @@
+`guanchaotv.com`（观潮 TideView）的核心亮点在于将传统看盘软件的“人找功能”变成了“对话即操控画布”的 Chart Copilot 模式——用户说一句话，AI 不仅能读取当前图表的 K 线与指标数值做结构化诊断，还能直接调用前端工具在当前 K 线上开关指标、调参数、自动画线，且每一步操作都支持撤销。
+
+结合你要补齐的**账号云同步体系**、**类观潮 AI 操控画布分析**以及 **500+ 指标库与 TradingView 同款搜索框**，以下是具体的架构落地策略与可直接发给 AI 编程助手（Claude Code / Codex）的 **v3.0 扩展技术规格书提示词**。
+
+---
+
+### 三个新增需求的工程破局点
+
+1. **如何在短时间内高质量实现 500+ 常用指标（拒绝纯手工硬编码）：**
+* 采用“底层成熟库反射批量注册 + 高价值特色指标手工精编”的混合流水线：`TA-Lib`（约 150 个经典技术指标与 60 多种 K 线形态识别）+ `pandas-ta`（约 150 个现代量化指标）+ 精选 120+ TradingView 热门策略与国内特色指标（如 SuperTrend、Ichimoku 一目均衡表、Squeeze Momentum 挤压动量、SMC 聪明钱订单块/FVG、缠论自动画笔与中枢、各类自适应均线 HMA/KAMA）+ 50+ 财务与估值指标。通过一套统一的元数据注册表自动生成 `inputs` 参数面板与 `Plots` 图层映射。
+
+
+2. **如何复刻 `guanchaotv.com` 的 AI 指标分析体验：**
+* 关键不在大模型本身，而在“画布状态感知（Chart Context Serializer）”与“可撤销动作总线（Undoable Action Bus）”**。AI 回复时同时输出两部分：一部分是结合当前已挂载指标数值、周期和 K 线结构生成的**证据链诊断报告（明确标注数据日期与结构确认状态）；另一部分是标准化的 **Chart Action 指令数组**（如 `ADD_INDICATOR`、`UPDATE_PARAM`、`DRAW_LINE`），执行前入栈，用户随时可一键撤回。
+
+
+3. **账号系统与工作区多端漫游：**
+* 核心价值不是简单的登录注册，而是“多图布局快照（Layout Snapshots）+ 画线/指标云端持久化 + 算力与警报配额隔离”，实现网页端、桌面端与移动端无缝接力看盘。
+
+
+
+---
+
+# 系统架构扩展技术规格书（System Prompt v3.0）：账号云工作区、类观潮画布操控 Agent 与 500+ 指标搜索中枢
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼全栈量化系统工程师**。请在既有跨市场看盘与指标引擎架构基础上，完整实现以下三大核心子系统：**多端云同步账号体系、类观潮（TideView）画布操控型 AI 投研 Agent、以及 500+ 全量指标库与仿 TradingView 指标搜索模态框**。所有前后端接口必须采用强类型 Schema（Pydantic / TypeScript）约束，确保状态可序列化、动作可撤销、检索毫秒级响应。
+
+---
+
+## 1. 账号体系与多端云工作区同步（Account & Cloud Workspace System）
+
+### 1.1 身份认证与安全架构（Auth & RBAC）
+
+1. **多方式认证网关：** 支持邮箱/手机号验证码登录、密码登录（Argon2 哈希加密）及 OAuth2 第三方快捷登录（GitHub / Google / 微信），签发双令牌机制（短期 `Access Token JWT` + 长期 HttpOnly `Refresh Token` 轮换）。
+2. **多端会话与权限分级（Tiered Quota RBAC）：**
+* 设计 `Free`、`Pro`、`Quant/Elite` 三级订阅配额控制中间件，按用户等级动态限制：同屏最大分屏数（1 / 4 / 8 屏）、云端活跃条件警报上限、AI Agent 每日深度调用次数及全市场截面扫描并发数。
+* 支持多设备同时在线，关键工作区状态变更通过 WebSocket 向同一账号的其他活跃终端广播增量同步通知。
+
+
+
+### 1.2 云端工作区快照与状态持久化（Workspace Cloud Sync）
+
+1. **多布局管理（Named Chart Layouts）：** 用户可保存多个独立命名工作区（如“美股日内动量追踪”、“A股波段结构复盘”），每个工作区完整序列化存储：分屏网格拓扑、各子图绑定的标的代码与时间周期、已挂载指标列表及自定义参数、主副图高度比例。
+2. **全局资产与跨设备漫游：** 自选股分组列表（Color-coded Watchlists）、手绘图形 JSON（含分周期可见性规则）、个人指标收藏夹、AI 生成并保存的自定义脚本（My Scripts）以及模拟盘/实盘偏好设置全量落库，支持毫秒级防抖（Debounce 800ms）自动云端保存与版本回滚。
+
+---
+
+## 2. 类观潮（TideView）画布操控型 AI 投研 Agent（Chart-Controlling AI Agent）
+
+复刻 `guanchaotv.com` 的核心交互体验：AI 既是读取图表的分析师，也是直接操作图表画布的副驾驶。
+
+### 2.1 图表上下文实时感知器（Chart Context Serializer）
+
+当用户在右侧 AI 侧边栏发起提问或点击“AI 诊断当前指标”时，前端自动提取并序列化当前活跃子图的**全量实时上下文**发送至后端：
+
+1. **基础环境：** 当前标的代码、市场类别、复权方式（前复权/不复权）、时间周期、当前可视窗口的起止时间戳。
+2. **量价与指标快照：** 最近 60 至 120 根 K 线的 OHLCV 序列摘要，以及**当前屏幕已激活的所有指标的最新 10 期计算结果数值**（如 `MACD_DIF`、`MACD_DEA`、`RSI_14`、`BOLL_UPPER/LOWER` 的精确读数与金叉/死叉状态）。
+3. **手工与结构化标注：** 用户当前在图上已绘制的支撑/阻力位坐标，以及已开启的结构识别状态（如缠论已确认笔、线段与中枢上下沿）。
+
+### 2.2 结构化指标诊断与证据边界规范（Evidence-Based Analysis）
+
+AI 在分析当前指标组合时，必须严格遵守以下输出准则：
+
+1. **多指标共振与背离拆解：** 逐一核对当前激活指标的客观读数（例如：*“日线级别价格创新高，但副图 RSI(14) 为 68.4 低于前高 74.2，形成顶背离雏形；同时 MACD 红柱连续 3 根缩短”*），禁止脱离图表实际数值空谈概念。
+2. **结构状态与时间边界声明：** 明确区分“已收盘确认的信号”与“当前尚未收盘、仍在演变中的 K 线形态”，并在分析末尾标注所依据的数据截止时间与缺失信息提示，不输出绝对化买卖承诺。
+
+### 2.3 画布动作总线与可撤销栈（Canvas Action Bus & Undo Stack）
+
+1. **LLM Function Calling 双向操控：** 赋予 Agent 一组标准化的前端画布控制工具，允许用户通过自然语言直接驱动界面变更：
+* `toggle_indicator(action="add|remove", indicator_id, params)`：在当前图上加载或移除指定指标（如“帮我把布林带打开，周期改成 21”）。
+* `update_indicator_params(instance_id, new_params)`：动态调整已挂载指标的参数或配色。
+* `draw_chart_shapes(shapes[])`：直接在主图对应时间戳与价格坐标上自动绘制支撑位、阻力位、趋势线、多空盈亏比测算框或标注买卖信号点。
+* `switch_chart_view(symbol, timeframe)`：切换当前子图的标的或时间周期。
+* `compile_and_apply_custom_indicator(natural_language_spec)`：现场编写自定义指标逻辑并直接挂载到当前 K 线运行。
+
+
+2. **操作事务化与一键撤销（Undo/Redo Stack）：**
+* Agent 每次下发的画布修改指令集作为一个独立的 `ActionTransaction` 压入前端操作历史栈。
+* 聊天卡片底部渲染清晰的动作执行回执标签（例如：`已添加 EMA(20, 60)`、`已绘制 2 条关键阻力线`）及【撤销此步操作】按钮，点击即可无损回滚画布状态。
+
+
+
+---
+
+## 3. 500+ 全量指标库架构与仿 TradingView 指标搜索模态框
+
+### 3.1 500+ 指标的分层聚合与元数据注册表（500+ Indicator Catalog Pipeline）
+
+为避免手工编写 500 个独立文件的维护灾难，采用“四层指标引擎聚合 + 统一元数据索引（`IndicatorRegistry`）”架构：
+
+1. **第一层：经典技术指标与 K 线形态库（基于 `TA-Lib` 自动反射封装，约 210 个）**
+* 覆盖重叠研究（SMA/EMA/WMA/DEMA/TEMA/KAMA/MAMA/SAR/BOLL 等）、动量指标（MACD/RSI/STOCH/CCI/ADX/AROON/MOM/ROC/WILLR/ULTOSC 等）、成交量指标（OBV/AD/ADOSC/MFI）、波动率指标（ATR/NATR/TRANGE）以及 60+ 经典日本蜡烛图形态自动识别（如吞没形态 `CDLENGULFING`、十字星 `CDLDOJI`、晨星 `CDLMORNINGSTAR` 等，直接以 `marker` 箭头形式挂载于 K 线）。
+
+
+2. **第二层：现代量化扩展指标库（基于 `pandas-ta` 标准化适配，约 160 个）**
+* 补充高阶趋势、周期与统计类指标（如 Hull 均线 `HMA`、零滞后均线 `ZLEMA`、费舍尔变换 `Fisher Transform`、考夫曼效率比 `ER`、蔡金资金流 `CMF`、肯特纳通道 `Keltner Channels`、唐奇安通道 `Donchian Channels`、涡旋指标 `Vortex`、超级平滑滤波器等）。
+
+
+3. **第三层：TradingView 王牌策略与本土结构指标（手工精编向量化实现，约 90 个）**
+* 复刻社区最高频使用的明星指标：`SuperTrend（超级趋势）`、`Ichimoku Cloud（一目均衡表）`、`Squeeze Momentum（TTM 挤压动量）`、`WaveTrend（波动趋势震荡器）`、`Anchored VWAP（锚定成交量加权均线）`、`Pivot Points Standard/Fibonacci（多周期枢轴点）`、`Smart Money Concepts（SMC 订单块 Order Blocks 与公允价值缺口 FVG）`、以及**缠论自动识别引擎（自动划分分型、笔、线段与中枢区间矩形渲染）**。
+
+
+4. **第四层：基本面与财务估值序列指标（约 50 个）**
+* 支持在主图下方副图直接绘制历史动态估值与财务趋势曲线（如 `PE-TTM`、`PB`、`PS`、`ROE`、单季营收同比增长率、归母净利润增速、自由现金流、股息率等）。
+
+
+5. **统一注册中心（`IndicatorRegistry`）：** 所有 500+ 指标在启动时自动注册进全局内存索引表，每条记录包含 `id`、`name_zh`、`name_en`、`short_name`、`category`、`subcategory`、`tags`、`description`、`overlay`、`inputs_schema` 与执行函数引用。
+
+### 3.2 仿 TradingView“指标、指标与策略”搜索模态框（Indicator Search Modal UI/UX）
+
+1. **全局快捷键与唤起方式：** 点击顶部工具栏 `fx 指标` 按钮，或在图表任意位置按下键盘 `/` 键，立即在屏幕中央弹出高对比度模态搜索框（支持 `Esc` 快速关闭）。
+2. **三栏式专业布局与交互细节：**
+* **顶部实时模糊搜索引擎：** 支持中文名、英文全称、常见缩写（如输入 `boll`、`布林`、`bl` 均可秒级命中）、别名与功能关键词检索，搜索结果关键词自动高亮，响应延迟小于 30ms。
+* **左侧树状分类导航栏：**
+* `收藏（Favorites）`：置顶展示用户星标收藏的高频指标。
+* `技术分析（Technicals）`：支持二级筛选标签（全部 / 趋势 / 动量 / 波动率 / 成交量 / K线形态 / 缠论与结构）。
+* `基本面与财务（Financials）`：估值倍数、盈利能力、成长性与现金流指标。
+* `我的脚本（My Scripts）`：存放用户通过 AI 生成或手动编辑保存的专属指标与策略。
+* `热门精选（Popular）`：按全站使用热度排序的 Top 50 指标。
+
+
+* **中间结果列表与右侧预览说明区：**
+* 列表项左侧带**空心/实心五角星收藏按钮**，中间显示指标中英文名称与简短标签（如 `[主图叠加]`、`[独立副图]`、`[含买卖信号]`），右侧显示**当前图表已挂载实例数量徽章**（支持同一指标多次添加并独立配置参数，如同时叠加 3 条不同周期的 EMA）。
+* 鼠标悬停或选中某指标时，右侧详情卡片展示该指标的**计算原理简介、核心参数说明及默认渲染样式预览**；点击列表项即刻挂载至当前活跃图表，保持弹窗开启以便连续添加多个指标。
+
+
+
+
+
+---
+
+## 4. 新增核心数据结构与通信协议（v3.0 Schemas）
+
+### 4.1 指标目录检索元数据协议（`IndicatorCatalogItem`）
+
+```json
+{
+  "indicator_id": "tv_supertrend",
+  "name_zh": "超级趋势线",
+  "name_en": "SuperTrend",
+  "short_name": "ST",
+  "aliases": ["超级趋势", "趋势追踪", "chaojiqushi"],
+  "category": "Technicals",
+  "subcategory": "Trend",
+  "overlay": true,
+  "is_favorite": true,
+  "active_instance_count": 1,
+  "description": "基于平均真实波幅（ATR）动态计算的多空趋势跟踪止损带，突破上轨转多、跌破下轨转空。",
+  "inputs_schema": [
+    { "id": "atr_period", "label": "ATR 周期", "type": "int", "default": 10, "min": 1, "max": 100 },
+    { "id": "multiplier", "label": "乘数因子", "type": "float", "default": 3.0, "min": 0.5, "max": 10.0, "step": 0.1 }
+  ]
+}
+
+```
+
+### 4.2 类观潮 AI 画布操控响应协议（`AgentChartResponse`）
+
+```json
+{
+  "message_id": "msg_agent_99201",
+  "analysis_markdown": "### 当前盘面与指标结构诊断（截至 2026-11-29 15:00）\n1. **趋势与均线系统：** 价格站稳 EMA(20)（135.20）上方，短期多头排列保持完好。\n2. **动量背离提示：** 副图 RSI(14) 当前读数 `71.8`，已进入超买边缘，且较前高略有钝化，追高需注意盈亏比。\n3. **结构边界（尚未收盘确认）：** 上方 `138.50` 附近存在前期密集成交阻力带，已为您在主图自动标出关键攻防线。",
+  "transaction_id": "tx_canvas_7741",
+  "undoable": true,
+  "canvas_actions": [
+    {
+      "action_type": "ADD_INDICATOR",
+      "payload": {
+        "indicator_id": "talib_ema",
+        "params": { "period": 20, "color": "#2962FF" }
+      }
+    },
+    {
+      "action_type": "DRAW_SHAPE",
+      "payload": {
+        "tool_type": "horizontal_line",
+        "price": 138.50,
+        "label": "AI 识别强阻力位 (138.50)",
+        "style": { "color": "#F23645", "lineStyle": "dashed", "lineWidth": 2 }
+      }
+    }
+  ]
+}
+
+```
+
+### 4.3 用户云端工作区快照协议（`UserWorkspaceSnapshot`）
+
+```json
+{
+  "user_id": "usr_882910",
+  "tier": "PRO",
+  "workspace_id": "ws_default_01",
+  "workspace_name": "跨市场主战工作区",
+  "updated_at": 1780240000000,
+  "layout_grid": "2x1",
+  "panes": [
+    {
+      "pane_index": 0,
+      "symbol": "NVDA",
+      "timeframe": "1D",
+      "active_indicators": [
+        { "instance_id": "inst_01", "indicator_id": "tv_supertrend", "params": { "atr_period": 10, "multiplier": 3.0 } },
+        { "instance_id": "inst_02", "indicator_id": "talib_macd", "params": { "fast": 12, "slow": 26, "signal": 9 } }
+      ]
+    },
+    {
+      "pane_index": 1,
+      "symbol": "NVDA",
+      "timeframe": "15m",
+      "active_indicators": [
+        { "instance_id": "inst_03", "indicator_id": "chanlun_auto_structure", "params": { "min_bi_bars": 5 } }
+      ]
+    }
+  ],
+  "favorite_indicators": ["tv_supertrend", "talib_macd", "chanlun_auto_structure", "tv_squeeze_momentum"]
+}
+
+```
+
+---
+
+## 5. v3.0 阶段开发路线图（Implementation Milestones）
+
+* **Phase 8（账号体系与多端云工作区）：** 搭建 JWT 双令牌认证与 RBAC 配额中间件，实现自选列表、画线 JSON、自定义脚本与多图布局快照的自动防抖云同步及多端 WebSocket 广播。
+* **Phase 9（500+ 指标自动化注册与搜索模态框）：** 完成 `TA-Lib` + `pandas-ta` 反射封装及 90+ 经典/缠论/SMC 指标精编，构建全局 `IndicatorRegistry` 元数据索引；开发仿 TradingView 快捷键 `/` 唤起的三栏式模糊搜索与收藏模态框。
+* **Phase 10（类观潮 Chart-Controlling Agent）：** 打通前端画布上下文全量序列化接口与可撤销 `Canvas Action Bus`，实现自然语言驱动开关指标、调参数、自动画线、现场生成自定义脚本并一键撤销的完整交互闭环。

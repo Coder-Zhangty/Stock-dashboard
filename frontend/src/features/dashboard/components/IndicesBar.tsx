@@ -1,4 +1,5 @@
 import { useI18n } from '../../../i18n/I18nProvider'
+import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react'
 
 interface IndicesBarProps {
   indices: Array<{
@@ -13,22 +14,25 @@ export function IndicesBar({ indices }: IndicesBarProps) {
   const { t } = useI18n()
 
   return (
-    <div className="dashboard-indices-bar flex items-center gap-4 px-3 py-1.5 border-b border-border-color bg-bg-secondary overflow-x-auto">
+    <div className="terminal-indices" tabIndex={0} aria-label={t('terminal.indices')}>
       {indices.map((idx) => {
-        const up = idx.change_pct >= 0
-        const c = up ? 'text-up' : 'text-down'
+        const move = idx.change_pct
+        const Direction = move > 0 ? ArrowUpRight : move < 0 ? ArrowDownRight : Minus
         return (
-          <div key={idx.code} className="flex items-center gap-1.5 text-xs shrink-0">
-            <span className="text-text-secondary">{idx.name}</span>
-            <span className="font-medium">{idx.latest_price.toFixed(2)}</span>
-            <span className={c}>
-              {up ? '+' : ''}{idx.change_pct.toFixed(2)}%
-            </span>
-          </div>
+          <article key={idx.code} className="terminal-index">
+            <span className="terminal-index-name">{idx.name}</span>
+            <div className="terminal-index-values">
+              <strong>{idx.latest_price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>
+              <span className="terminal-move" data-direction={move > 0 ? 'up' : move < 0 ? 'down' : 'flat'}>
+                <Direction size={13} aria-hidden="true" />
+                {move > 0 ? '+' : ''}{move.toFixed(2)}%
+              </span>
+            </div>
+          </article>
         )
       })}
       {indices.length === 0 && (
-        <span className="text-text-secondary text-[10px]">{t('dashboard.indices.loading')}</span>
+        <span className="terminal-index terminal-index-empty">{t('dashboard.indices.loading')}</span>
       )}
     </div>
   )

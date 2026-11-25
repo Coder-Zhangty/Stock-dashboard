@@ -1,0 +1,521 @@
+# 系统架构与工程技术规格书（System Prompt）：AI 原生跨市场金融看盘与量化分析终端
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼全栈量化系统工程师**。请严格依据本技术规格书中的架构边界、数据契约与模块规范，进行系统设计、核心数据结构定义与前后端代码实现。在开发过程中，所有模块必须遵循“计算与渲染解耦、跨市场数据归一化、防未来函数、AI 原生可扩展”四大工程原则。
+
+---
+
+## 1. 项目定位与架构边界（Project Scope & Boundaries）
+
+### 1.1 核心产品闭环
+
+本系统旨在复刻 TradingView 最具商业与实用价值的核心体验，构建“跨市场看盘（Watch） $\rightarrow$ 图表与指标分析（Analyze） $\rightarrow$ K 线回放与回测验证（Verify） $\rightarrow$ 条件警报与 Webhook 自动化执行（Execute）”的完整交易工作流闭环。
+
+### 1.2 明确裁剪与工程避坑项（Out of Scope / Anti-Patterns）
+
+为保证个人或小团队以高性价比落地并超越原版易用性，开发时**明确排除**以下重型低效模块：
+
+1. **不接入机构级交易所直连 Tick 行情：** 规避高昂的商用实时版权费，统一采用多源免费/低成本聚合网关、准实时行情或用户个人券商接口转发。
+2. **不构建重型社交广场与观点社区：** 摒弃冷启动困难且噪音大的社区模块，将对应空间替换为个人结构化交易日志（Trade Journal）与 **AI 盘面复盘摘要**。
+3. **不发明类似 Pine Script 的专有领域语言（DSL）：** 消除用户的语法学习门槛，直接使用 **受限 Python / TypeScript 沙箱 + 大模型自然语言编译** 作为策略与指标编写引擎。
+
+---
+
+## 2. 总体技术栈与计算架构选型（System Architecture）
+
+### 2.1 核心技术栈推荐
+
+* **前端交互与渲染层：** React + TypeScript + TailwindCSS；图表底层基于 **`TradingView Lightweight Charts`** 或 **`KLineChart`** 二次开发（利用 Canvas 硬件加速实现无级缩放与惯性拖拽）；轻量级前端计算放入 **Web Worker** 避免阻塞 UI 主线程。
+* **后端计算与网关层：** Python **`FastAPI`** + **`Pydantic`**（强类型 Schema 校验） + **`Pandas` / `NumPy` / `TA-Lib` / `VectorBT**`（向量化指标计算与历史回测） + **`WebSocket`**（实时行情与警报推送）。
+* **数据存储层：**
+* **时序与行情缓存：** `DuckDB` / `TimescaleDB` 或 `Redis`（缓存归一化后的标准 OHLCV K 线序列）。
+* **业务状态持久化：** `PostgreSQL` / `SQLite`（存储自选列表、多图布局配置、画线状态 JSON、自定义指标源码与 Schema、条件警报规则、模拟盘与交易日志）。
+
+
+
+### 2.2 指标与策略引擎架构路线（默认采用：前后端混合架构）
+
+| 架构模式 | 核心实现方式 | 交互响应速度 | 复杂计算与回测深度 | 适用场景定位 |
+| --- | --- | --- | --- | --- |
+| **纯前端 JS 引擎** | 浏览器内 TS 实现基础算子 + Web Worker 异步计算 | 极快（调参毫秒级重绘，零网络开销） | 较弱（受限于浏览器内存，难做跨品种大样本回测） | 轻量级单机看盘、内置常规指标实时调试 |
+| **后端 Python 引擎** | FastAPI + Pandas/NumPy/TA-Lib 计算后推送序列 | 中等（每次改参数需走一次 HTTP/WS 请求） | 极强（无缝衔接历史回测、多因子选股与云端警报） | 量化研究、AI 指标沙箱执行、自动化警报终端 |
+| **前后端混合架构（推荐）** | **内置高频指标放前端即时计算；AI 自定义指标、跨周期合成与回测交由后端 Python 计算并推送** | **兼顾极致流畅度与算力深度** | **强（动静分离，支持多端配置与状态云同步）** | **完整的全功能看盘与半自动交易终端** |
+
+---
+
+## 3. 核心业务模块技术规范（Core Functional Modules）
+
+### 3.1 极致图表交互与多图同屏联动（Interactive Charting & Multi-Chart Sync）
+
+1. **多图同屏布局（Multi-Chart Layout）：** 支持 1 / 2 / 4 / 6 分屏网格切换，每个子窗口独立绑定标的（Symbol）与时间周期（Timeframe）。
+2. **多维同步控制器（Sync Controller）：**
+* **十字光标同步（Crosshair Sync）：** 在任一子图移动鼠标时，其余同组子图按时间戳自动对齐并显示十字准星与对应时刻的 OHLCV 数值。
+* **标的同步（Symbol Sync）：** 切换自选股时，同组多周期窗口（如 `1D` + `1H` + `15m`）同步切换至新标的。
+* **同坐标系叠加对比（Normalized Overlay）：** 支持将多个不同量纲的品种（如 `NVDA` 与 `纳指期货`）按百分比涨跌幅归一化后叠加在同一主图中观察相关性与背离。
+
+
+3. **画线工具与状态持久化：**
+* 支持水平支撑/阻力线、射线、趋势线、平行通道、斐波那契回撤、多空盈亏比测算框。
+* 所有画线对象序列化为标准 JSON 存入数据库，切换标的或刷新页面后自动恢复。
+* **分周期可见性控制（Timeframe Visibility）：** 每个画线对象必须包含 `visible_timeframes` 属性（例如仅在 `["1D", "4H"]` 显示，切换至 `5m` 级别时自动隐藏，避免大周期结构线遮挡小周期微观 K 线）。
+
+
+
+### 3.2 跨市场统一行情网关与合成品种引擎（Unified Gateway & Synthetic Symbols）
+
+1. **多源行情适配器（Data Adapters）：**
+* 后端建立统一抽象接口 `BaseMarketAdapter`，分别对接 A 股/港股数据源（如 `AKShare`）、美股数据源（如 `yfinance` / `Polygon`）、加密货币数据源（如 `ccxt`）。
+* **数据归一化（Normalization）：** 所有外部数据在入库或返回前端前，必须清洗为统一的 `StandardOHLCV` 结构，统一时间戳为 UTC 毫秒级，并处理停牌空缺与复权因子。
+
+
+2. **自定义合成品种引擎（Synthetic Expression Engine）：**
+* 允许用户在搜索框直接输入包含标的代码与四则运算符的表达式（如 `NVDA / QQQ` 计算个股相对大盘强弱、`GC1! - SI1!` 计算跨品种价差、`AAPL * USDCNH` 进行汇率折算）。
+* 引擎按时间戳内连接（Inner Join）对齐参与运算的多个标的序列，逐根 K 线计算合成后的 `open / high / low / close` 并生成虚拟图表，支持像普通标的样挂载技术指标。
+
+
+
+### 3.3 K 线回放与沉浸式模拟复盘（Bar Replay & Paper Trading）
+
+1. **时间切片与未来数据隔离：** 用户在历史图表中选定截止时间戳 $T_0$ 后，后端/数据层严格截断所有 $t > T_0$ 的 K 线数据，确保前端内存与渲染层完全不可见未来行情。
+2. **播放控制状态机：** 支持单根 K 线步进（Step Forward）、多倍速连续播放（`1x` / `2x` / `5x` / `10x`）、随时暂停与重置。
+3. **内置模拟撮合引擎（Local Paper Broker）：** 回放期间允许用户基于当前已暴露的最新收盘价或下一根开盘价执行模拟买入/卖出、设置止损止盈；回放结束时自动生成**复盘绩效报告**（总收益率、胜率、盈亏比、最大回撤及买卖点历史标记）。
+
+### 3.4 条件警报与 Webhook 自动化执行闭环（Conditional Alerts & Webhooks）
+
+1. **无限制触发器类型：** 解除警报数量限制，支持三类核心触发条件：
+* **价格条件：** 向上突破（Crossing Up）、向下跌破（Crossing Down）、进入/离开价格通道。
+* **画线条件：** 价格触及或突破用户手绘的斜向趋势线/水平阻力线（按当前时间戳动态计算趋势线对应的价格斜率值）。
+* **指标信号条件：** 任意内置或 AI 生成指标输出 `signal == True`（如双均线金叉、放量突破布林带上轨）。
+
+
+2. **异步评估与 Webhook 分发：** 后端事件循环实时监听行情更新，触发条件后立即生成标准化 JSON 报文（含标的、周期、触发价格、指标快照、自定义消息模板），通过异步 HTTP POST 推送至用户配置的 Webhook URL（支持 HMAC 签名与指数退避重试），可直接联动飞书/Telegram 通知机器人或第三方券商自动下单程序。
+
+---
+
+## 4. 量化指标引擎专项规范（Quantitative Indicator Engine）
+
+指标系统是本项目的核心护城河，必须实现**计算逻辑、图层描述、UI 配置与执行环境**的四层彻底解耦。
+
+### 4.1 向量化时间序列原语（Series Model）与算子契约
+
+1. **统一序列模型：** 基础行情（`open`、`high`、`low`、`close`、`volume`）及所有中间变量均抽象为长度等于当前 K 线总数 $N$ 的一维等长数组（`Series`）。
+2. **标准技术分析算子库（`ta` Namespace）：** 封装高频向量化函数，包括但不限于：
+* 均线与趋势：`sma(src, len)`, `ema(src, len)`, `wma(src, len)`, `vwap()`
+* 动量与震荡：`rsi(src, len)`, `macd(src, fast, slow, signal)`, `stoch(k, d, smooth)`
+* 波动率与通道：`atr(len)`, `bollinger_bands(src, len, mult)`, `stdev(src, len)`
+* 极值与交叉：`highest(src, len)`, `lowest(src, len)`, `crossover(series_a, series_b)`, `crossunder(series_a, series_b)`
+
+
+3. **强契约规范（Strict Array Contract）：**
+* **等长原则：** 任何算子输入长度为 $N$ 的序列，输出长度**必须严格为 $N$**。
+* **空值填充原则：** 窗口期不足的前置数据点（Warm-up period，如 `sma(close, 20)` 的前 19 根 K 线）必须统一填充为 `NaN`（后端 NumPy）并在序列化为 JSON 时转换为 `null`，严禁截断数组导致前端时间戳错位。
+
+
+
+### 4.2 声明式图层协议（Plots Schema）与主/副图渲染解耦
+
+指标计算函数**严禁**包含任何前端绘图指令，必须返回结构化的 `Plots Schema`：
+
+1. **主图叠加模式（`overlay: true`）：** 指标直接绘制在主 K 线画布上，共享主图价格 Y 轴（适用于均线、布林带、支撑阻力带、买卖点信号箭头）。
+2. **独立副图模式（`overlay: false`）：** 前端渲染引擎自动在主图下方动态开辟新的子画布（Sub-pane），为该指标分配独立的 Y 轴刻度范围，同时保持与主图 X 轴（时间轴）的像素级缩放与拖拽同步（适用于 MACD、RSI、成交量、量比指标）。
+3. **支持的基础图元类型（Plot Types）：**
+* `line`：连续折线（支持线宽、虚线样式、条件变色）。
+* `histogram`：柱状图（支持正负零轴分色、量柱渐变）。
+* `area` / `band`：面积填充与上下轨通道阴影填充。
+* `marker`：挂载在特定 K 线顶部（`aboveBar`）或底部（`belowBar`）的买卖信号箭头、形状与文本标签。
+
+
+
+### 4.3 基于 Schema 自动生成的动态参数面板（Dynamic Inputs）
+
+1. 每个指标在注册时必须附带 `inputs` 元数据列表（定义参数名、显示标签、数据类型 `int | float | bool | select | source`、默认值、最小值、最大值、步长）。
+2. 前端设置弹窗完全**根据 `inputs` Schema 动态遍历生成表单控件**（数字输入框、滑动条、下拉选择框、颜色选择器）。
+3. 用户调整任一参数后，携带新的 `params` 字典触发指标重算，前端仅局部刷新对应 Series 图层数据，不销毁现有画线与缩放状态。
+
+### 4.4 跨周期数据引用（Multi-Timeframe）与防未来函数机制
+
+1. **跨周期对齐：** 支持在低周期图表（如 `15m`）中调用高周期数据（如 `1D` 的 `ema(close, 20)` 或前一日最高价）。后端使用向后时间戳对齐算法（如 `pandas.merge_asof(..., direction="backward")` 配合前向填充 `ffill`）。
+2. **防未来函数红线（Anti-Lookahead Bias）：**
+* 在高周期 K 线尚未收盘结束前，低周期 K 线**严禁读取**该高周期 K 线的最终收盘价（`close`）。
+* 默认仅允许引用**已确认收盘的上一根高周期 K 线数值**（`shift(1)`），或仅基于截至当前低周期时间戳已发生的局部数据动态聚合计算进行中的高周期极值。
+
+
+
+### 4.5 AI 原生指标生成与受限安全沙箱（AI-Native Indicator Pipeline）
+
+1. **自然语言编译工作流：**
+* 用户在图表旁输入自然语言需求（例如：*“帮我标记出成交量大于过去 20 日均量 2 倍且收盘价突破布林带上轨的 K 线，并在副图画出量比柱状图”*）。
+* 系统调用 LLM，将 `ta` 算子库签名文档与 `Plots Schema` 规范作为上下文，生成符合规范的**指标元数据（`inputs`）+ 向量化计算函数代码**。
+
+
+2. **安全沙箱执行（Sandboxed Execution）：**
+* 后端在执行任何用户或 AI 生成的 Python 代码前，必须经过 **AST（抽象语法树）静态安全扫描**。
+* 白名单机制：仅允许导入和使用 `numpy`、`pandas`、`math` 及系统内置 `ta` 模块；严格禁止 `os`、`sys`、`subprocess`、`socket`、`open` 等一切文件读写、网络请求与系统反射调用，并配置单次计算超时熔断（如 `timeout=2.0s`）。
+* 校验通过后自动热挂载至当前图表渲染，并支持一键转入策略回测或绑定为条件警报。
+
+
+
+---
+
+## 5. 核心数据结构与通信协议示例（Core Schemas）
+
+以下数据结构作为前后端交互的标准契约，实现时需严格对齐：
+
+### 5.1 统一标准 K 线结构（`StandardOHLCV`）
+
+```json
+{
+  "symbol": "NVDA",
+  "market": "US",
+  "timeframe": "15m",
+  "bars": [
+    {
+      "timestamp": 1780234200000,
+      "open": 135.20,
+      "high": 136.10,
+      "low": 134.95,
+      "close": 135.85,
+      "volume": 4521800
+    }
+  ]
+}
+
+```
+
+### 5.2 声明式指标清单与输出协议（`IndicatorManifest & Payload`）
+
+```json
+{
+  "indicator_id": "ai_vol_breakout_01",
+  "name": "放量布林带突破策略",
+  "overlay": true,
+  "inputs": [
+    { "id": "bb_len", "label": "布林周期", "type": "int", "default": 20, "min": 5, "max": 200 },
+    { "id": "bb_mult", "label": "标准差倍数", "type": "float", "default": 2.0, "min": 0.5, "max": 5.0, "step": 0.1 },
+    { "id": "vol_ratio", "label": "放量倍数阈值", "type": "float", "default": 2.0, "min": 1.0, "max": 10.0, "step": 0.5 }
+  ],
+  "plots": [
+    {
+      "id": "bb_upper",
+      "title": "布林上轨",
+      "type": "line",
+      "pane": "main",
+      "color": "#2962FF",
+      "lineWidth": 1.5,
+      "data": [null, null, 136.50, 136.82]
+    },
+    {
+      "id": "buy_signals",
+      "title": "放量突破买点",
+      "type": "marker",
+      "pane": "main",
+      "position": "belowBar",
+      "shape": "arrowUp",
+      "color": "#089981",
+      "text": "BUY",
+      "data": [false, false, false, true]
+    },
+    {
+      "id": "vol_ratio_hist",
+      "title": "实时量比",
+      "type": "histogram",
+      "pane": "sub_1",
+      "color": "#FF6D00",
+      "data": [null, null, 1.15, 2.43]
+    }
+  ]
+}
+
+```
+
+### 5.3 画线对象持久化协议（`DrawingObject`）
+
+```json
+{
+  "drawing_id": "draw_98a7f6",
+  "symbol": "NVDA",
+  "tool_type": "trend_line",
+  "points": [
+    { "timestamp": 1780147800000, "price": 131.50 },
+    { "timestamp": 1780234200000, "price": 135.85 }
+  ],
+  "style": { "color": "#F23645", "lineWidth": 2, "lineStyle": "solid" },
+  "visible_timeframes": ["1D", "4H", "1H"],
+  "alert_enabled": true
+}
+
+```
+
+### 5.4 条件警报 Webhook 推送报文（`AlertWebhookPayload`）
+
+```json
+{
+  "event": "ALERT_TRIGGERED",
+  "alert_id": "alt_20261129_01",
+  "timestamp": 1780235100000,
+  "symbol": "NVDA",
+  "timeframe": "15m",
+  "trigger_type": "indicator_signal",
+  "condition_name": "放量布林带突破策略 - BUY",
+  "price_snapshot": { "open": 135.85, "high": 137.20, "low": 135.80, "close": 137.05, "volume": 8910200 },
+  "custom_message": "NVDA 15分钟级别触发放量突破信号，当前价格 137.05"
+}
+
+```
+
+---
+
+## 6. 分阶段开发路线图（Implementation Roadmap）
+
+请按以下四个里程碑（Milestone）逐步输出架构设计与可运行代码：
+
+* **Phase 1（基础看盘底座）：** 搭建 FastAPI 跨市场统一行情网关（支持 A 股/港股/美股/加密资产清洗与 `NVDA / QQQ` 合成表达式计算） + 前端多图同屏布局、十字光标/标的联动及画线 JSON 持久化。
+* **Phase 2（核心指标引擎）：** 实现向量化 `ta` 算子库（严格等长与 `null` 填充契约）、声明式 `Plots Schema` 主/副图渲染器、`inputs` 动态设置面板及跨周期防未来函数对齐模块。
+* **Phase 3（AI 原生指标与回测）：** 集成受限 Python 沙箱执行器与 LLM 自然语言指标生成器，打通“对话生成指标 $\rightarrow$ 实时上屏渲染 $\rightarrow$ 历史胜率与资金曲线回测”链路。
+* **Phase 4（复盘与自动化闭环）：** 实现 K 线回放（Bar Replay）时间切片与本地模拟撮合器，上线无数量限制的条件警报引擎与异步 Webhook 分发系统。
+
+
+
+
+
+# 系统架构扩展技术规格书（System Prompt v2.0）：机构级投研大脑、微观结构与实盘风控中枢
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼量化交易系统工程师**。请在既有 **v1.0 跨市场看盘与 AI 指标引擎** 的架构基础上，无缝扩展以下五大高阶交易核心模块。所有新增模块必须严格遵循“异步流式计算、前后端数据契约强类型校验（Pydantic/TypeScript）、防未来函数、执行与风控隔离”四大工程准则，确保系统从单一图表工具演进为具备真实交易优势（Alpha Edge）的全栈投研与执行工作台。
+
+---
+
+## 1. 全市场截面扫描器与盘中异动雷达（Screener & Intraday Anomaly Radar）
+
+解决“标的池过载、盘中热点轮动捕捉滞后”的痛点，将单标的指标能力横向扩展至全市场截面。
+
+### 1.1 向量化截面选股引擎（Cross-Sectional Screener）
+
+1. **自定义指标一键复用：** 允许用户将内置指标或 AI 生成的 Python/JS 自定义指标，直接挂载至指定股票池（如全 A 股、美股标普 500 / 纳指 100 成分股、主流加密货币合约池）执行批量截面计算。
+2. **多因子组合过滤与并行调度：**
+* 后端基于 `DuckDB` 列式存储 + `NumPy` 向量化矩阵运算（或进程池并行），在秒级内完成数千只标的的最新指标值计算与条件过滤（例如：`底背离信号 == True AND 量比大于 2.0 AND 流通市值大于 100 亿`）。
+* 筛选结果支持实时推送至前端侧边栏自选联动列表，点击任一标的即可在主图自动加载对应策略图层。
+
+
+
+### 1.2 盘中异动实时雷达（Intraday Anomaly Stream）
+
+1. **流式异动检测器：** 后台常驻轻量级异步消费任务，订阅 1 分钟 / 5 分钟高频行情流，实时检测以下异常状态：
+* **量价突变：** 单位时间内成交量较过去 $N$ 日同时间段均值突增（如量比大于 3 倍）、1 分钟/3 分钟急速拉升或砸盘（Price Velocity 突破阈值）。
+* **关键位突破：** 价格放量突破昨日高点、近期箱体上沿或主要均线密集区。
+
+
+2. **板块联动与滞涨挖掘（Sector Sympathy Engine）：**
+* 维护“标的—行业/概念板块”映射图谱。当某板块内出现龙头标的强势涨停或暴涨时，自动计算板块整体异动热度，并将同概念下**尚未启动或涨幅落后（滞涨）且基本面/流动性达标**的关联标的实时推送至副屏雷达面板。
+
+
+
+---
+
+## 2. 微观筹码分布、订单流与期权墙映射（Microstructure & Derivatives Overlay）
+
+突破传统 OHLCV 蜡烛图对 K 线内部博弈信息的遮蔽，将微观成交分布与衍生品对冲边界直接映射至主图。
+
+### 2.1 筹码分布直方图（VPVR & Fixed-Range Volume Profile）
+
+1. **双模式分布计算：**
+* **可见范围筹码分布（VPVR）：** 随前端图表缩放与平移，动态统计当前屏幕可视时间窗口内各价格区间的成交量分布。
+* **固定区间筹码分布（Fixed-Range VP）：** 允许用户在图上框选任意波段（如某次底部盘整区间），精确计算该阶段的多空筹码堆积。
+
+
+2. **关键结构位自动标注：**
+* **控制点（POC, Point of Control）：** 自动高亮成交最密集的价格水平线，作为强支撑/强阻力锚点。
+* **价值区（Value Area, VA）：** 计算包含总成交量 70% 的价格区间上沿（VAH）与下沿（VAL），并自动识别高成交量节点（HVN，震荡吸筹区）与低成交量节点（LVN，价格快速穿越的真空区）。
+
+
+
+### 2.2 累计成交量 Delta（CVD）与主动买卖盘分析
+
+1. **主动成交方向拆分：** 接入逐笔成交（Tick）或高分辨率 1 分钟数据，依据买卖盘口挂单成交方向（主动吃卖盘为 Buy Volume，主动砸买盘为 Sell Volume）计算单根 K 线的净主动买入量（Delta）。
+2. **背离信号捕捉：** 在独立副图绘制 **CVD（Cumulative Volume Delta）** 连续曲线，自动检测“价格创出新高但 CVD 持续走低（主力借拉升派发）”或“价格创新低但 CVD 拒绝下跌（被动吸筹）”的隐蔽背离结构。
+
+### 2.3 期权 Gamma 墙与最大痛点映射（Options Gamma Wall Overlay）
+
+1. **衍生品数据接入（针对美股、指数 ETF 及加密期权）：** 定时拉取最近到期日（0DTE / 周度 / 月度）期权链的未平仓合约（Open Interest, OI）与做市商净 Gamma 敞口（Net GEX）。
+2. **主图物理边界渲染：**
+* **Call Wall（最大看涨期权阻力位）：** 标注净看涨期权 Gamma 峰值对应的行权价，提示做市商对冲抛压上限。
+* **Put Wall（最大看跌期权支撑位）：** 标注净看跌期权 Gamma 峰值对应的行权价，提示做市商对冲买盘护盘位。
+* **Zero Gamma / Flip Level（正负 Gamma 翻转位）与 Max Pain（最大痛点）：** 以半透明虚线渲染在主图右侧坐标轴，辅助判断日内波动率放大或收敛区间。
+
+
+
+---
+
+## 3. K 线事件锚点与基本面/宏观上下文（Event-Anchored Context & AI Attribution）
+
+打通技术面图表与基本面/宏观事件的时间轴对齐，消除复盘时的“信息断层”。
+
+### 3.1 时间轴事件锚点系统（Timeline Event Anchors）
+
+1. **多源事件对齐挂载：** 在主图 K 线底部时间轴自动渲染结构化事件图标，按时间戳精确对齐：
+* **公司事件：** 财报发布日（标注 EPS 与营收的 Actual vs. Estimate 超预期/不及预期状态）、分红除权除息、拆股、重大并购或回购公告。
+* **宏观事件：** 美联储 FOMC 利率决议、CPI / PPI 通胀数据、非农就业报告（NFP）、中国社融/PMI 数据等高影响力宏观节点。
+
+
+2. **一键复权与事件过滤：** 支持在图表上切换前复权/不复权视图，并允许按事件重要程度（高/中/低）过滤时间轴图标显示。
+
+### 3.2 AI 异动归因与历史事件统计矩阵（AI Attribution & Event Study）
+
+1. **单根 K 线悬停智能归因：** 当鼠标悬停或点击历史某根异常放量/大涨大跌 K 线时，前端触发按需查询；后端检索该标的在对应时间窗口内的财经新闻、公告与社交媒体舆情，调用 LLM 生成 **100 字以内的核心驱动归因摘要**（如业绩指引下调、行业政策催化或大宗减持）。
+2. **历史同类事件统计回测：** 自动统计该标的在过去 $N$ 次同类事件后的真实价格反应规律（例如：*“过去 8 次财报 EPS 超预期后，次日高开低走的概率、平均跳空幅度及 5 日累计收益中位数”*），以紧凑数据卡片展示在侧边栏。
+
+---
+
+## 4. 多智能体投研大脑与历史相似形态检索（Multi-Agent Copilot & Pattern Matching）
+
+将 AI 从单纯的“指标代码生成器”升级为临盘决策前的“多视角投研参谋部”。
+
+### 4.1 历史相似 K 线形态匹配（Historical Analog Search）
+
+1. **多维序列相似度检索：** 提取当前标的最近 $L$ 根 K 线（如最近 30 根日线或 60 根 15 分钟线）的归一化价格走势、波动率与成交量特征向量。
+2. **混合匹配算法：** 在全市场历史行情数据库中，采用 **动态时间规整（DTW, Dynamic Time Warping）** 结合 **余弦相似度（Cosine Similarity）** 检索历史上形态最接近的 Top-$K$（如前 20 个）历史片段（严格排除时间重叠区间）。
+3. **未来路径概率锥渲染：** 统计这 20 个历史相似样本在后续 5 日、10 日、20 日的真实涨跌分布，直接在当前主图最新 K 线右侧绘制预测概率扇形带（包含第 25、50 中位数、75 百分位走势路径）及历史上涨胜率统计。
+
+### 4.2 多视角 AI 盘面辩论委员会（Multi-Agent Chart Review）
+
+1. **全量上下文自动打包：** 用户点击“AI 深度会诊”时，系统自动序列化当前图表状态（标的元数据、最近 100 根 OHLCV 摘要、当前激活的技术指标数值、用户手绘支撑阻力位、VPVR 核心点位及最新资讯）。
+2. **三角色独立并行推理（Parallel Role-Playing Agents）：**
+* **技术派 Agent（Technical Analyst）：** 专注市场结构、均线排列、量价背离、期权墙位置与盈亏比测算，给出客观技术面评分与关键攻防位。
+* **基本面与宏观 Agent（Fundamental & Macro Analyst）：** 结合近期财报催化、行业景气度与宏观流动性环境，评估当前趋势的可持续性。
+* **红队风控官 Agent（Red-Team Risk Officer）：** 强制扮演“反对派/挑刺者”，专门挖掘当前做多或做空逻辑的最大潜在风险（如临近财报窗口、上方套牢盘密集区、指标钝化或流动性枯竭），明确指出“在什么价位或条件下该交易逻辑彻底失效”。
+
+
+
+---
+
+## 5. 实盘双向券商网关与组合风控中枢（Chart Trading & Portfolio Risk Hub）
+
+打通“看盘分析 $\rightarrow$ 仓位计算 $\rightarrow$ 图表直接下单/改单 $\rightarrow$ 组合相关性风控”的最后一公里。
+
+### 5.1 统一实盘券商网关与图表直接改单（Bidirectional Broker Gateway & Chart DOM）
+
+1. **标准券商执行适配器（`BaseBrokerAdapter`）：**
+* 封装统一的订单生命周期接口（下单、撤单、改单、查询持仓、查询资金与保证金），支持按需接入 **IBKR（盈透）、富途/老虎 OpenD、加密货币交易所（CCXT）及国内量化终端（QMT / Ptrade）**，同时内置全真模拟撮合网关供无缝切换。
+
+
+2. **所见即所得的图表交互交易：**
+* 当前账户的持仓均价线、未成交限价单、止损单（SL）与止盈单（TP）直接以可交互水平线渲染在主图 K 线上，并实时显示浮动盈亏金额与百分比。
+* **拖拽即改单（Drag-to-Modify）：** 用户直接在图表上用鼠标上下拖动止损线或限价单线条，松开鼠标后前端自动触发二次确认或即时发送 `modify_order` 指令至券商网关更新委托价格。
+
+
+
+### 5.2 ATR 动态仓位计算器与组合相关性风控（Dynamic Position Sizer & Risk Matrix）
+
+1. **基于风险预算的自动化仓位反推：**
+* 当用户在图表上放置“多空盈亏比测算框”（确定入场价 `Entry` 与止损价 `StopLoss`）时，风控引擎自动读取账户总净值、用户设定的单笔最大风险敞口比例（如 `1.0%`）以及当前标的的 **ATR（平均真实波幅）**。
+* 自动计算并输出**建议买入股数/手数**、名义仓位占比，并在止损距离过窄（易被正常波动扫损，如小于 $1 \times \text{ATR}$）时发出风控预警。
+
+
+2. **持仓与自选股相关性热力图（Portfolio Correlation Matrix）：**
+* 实时计算当前所有持仓标的及重点关注自选股在过去 60 个交易日内的收益率相关系数矩阵（Pearson / Spearman）。
+* 当用户准备开立新仓位，且新标的与现有重仓标的的相关系数高于阈值（如 $\rho > 0.75$）时，系统自动提示“同向风险暴露过高”，防止看似分散实则同涨同跌的隐性杠杆风险。
+
+
+
+---
+
+## 6. 新增核心数据契约与通信协议（v2.0 Core Schemas）
+
+### 6.1 微观筹码与期权墙图层协议（`MicrostructureOverlay`）
+
+```json
+{
+  "symbol": "NVDA",
+  "timeframe": "15m",
+  "volume_profile": {
+    "poc_price": 135.40,
+    "vah_price": 137.10,
+    "val_price": 133.80,
+    "bins": [
+      { "price_low": 133.50, "price_high": 134.00, "buy_vol": 1200000, "sell_vol": 950000, "node_type": "LVN" },
+      { "price_low": 135.00, "price_high": 135.50, "buy_vol": 4800000, "sell_vol": 4650000, "node_type": "POC" }
+    ]
+  },
+  "options_walls": {
+    "expiration": "2026-12-04",
+    "call_wall": 140.00,
+    "put_wall": 130.00,
+    "zero_gamma": 134.50,
+    "max_pain": 135.00
+  }
+}
+
+```
+
+### 6.2 历史相似形态匹配与多智能体研报协议（`AICopilotAnalysis`）
+
+```json
+{
+  "symbol": "NVDA",
+  "pattern_matching": {
+    "lookback_bars": 30,
+    "forward_bars": 10,
+    "top_matches_count": 20,
+    "win_rate_forward": 0.70,
+    "projection_cone": [
+      { "step": 1, "p25": 134.80, "p50_median": 136.20, "p75": 137.50 },
+      { "step": 5, "p25": 133.10, "p50_median": 138.90, "p75": 142.40 }
+    ]
+  },
+  "multi_agent_review": {
+    "technical_agent": {
+      "bias": "BULLISH",
+      "score": 78,
+      "summary": "价格放量站稳 VPVR 控制点 135.40 上方，CVD 同步创出新高，上方第一阻力关注 140.00 Call Wall。"
+    },
+    "fundamental_macro_agent": {
+      "bias": "NEUTRAL_BULLISH",
+      "summary": "近期财报营收超预期 6%，但需留意下周 FOMC 会议前市场整体隐含波动率抬升带来的获利盘回吐。"
+    },
+    "red_team_risk_agent": {
+      "invalidation_price": 133.50,
+      "key_risks": [
+        "133.50 至 134.00 为筹码低成交量真空区（LVN），一旦跌破将触发做市商负 Gamma 加速下探至 130.00 Put Wall。",
+        "当前持仓中半导体板块权重已达 45%，新增多单将导致组合相关性风险超标。"
+      ]
+    }
+  }
+}
+
+```
+
+### 6.3 图表交互订单与风控测算协议（`ChartOrder & RiskCheck`）
+
+```json
+{
+  "order_id": "ord_live_88412",
+  "broker": "IBKR",
+  "symbol": "NVDA",
+  "side": "BUY",
+  "order_type": "LIMIT",
+  "entry_price": 135.50,
+  "stop_loss_price": 133.20,
+  "take_profit_price": 141.00,
+  "risk_sizing": {
+    "account_equity": 100000.00,
+    "risk_per_trade_pct": 0.01,
+    "max_loss_amount": 1000.00,
+    "atr_14": 2.85,
+    "recommended_qty": 434,
+    "risk_reward_ratio": 2.39,
+    "portfolio_max_correlation": 0.82,
+    "risk_warnings": ["当前标的相关性 (0.82) 高于风控阈值 0.75，建议减半仓位执行。"]
+  }
+}
+
+```
+
+---
+
+## 7. v2.0 进阶阶段开发路线图（Extended Implementation Roadmap）
+
+请在完成 v1.0 基础底座后，按以下三个高阶里程碑推进研发：
+
+* **Phase 5（市场广度与事件上下文）：** 落地 DuckDB 向量化截面选股引擎（支持自定义指标全市场扫描）、盘中量价异动与板块联动雷达，以及主图财报/宏观事件时间轴锚点与 AI 异动归因模块。
+* **Phase 6（微观结构与 AI 投研大脑）：** 开发前端 Canvas 横向筹码分布（VPVR）渲染图层、CVD 订单流副图及期权 Gamma 墙映射；实现基于 DTW 的历史相似 K 线检索与三角色并行多智能体盘面辩论工作流。
+* **Phase 7（实盘双向网关与组合风控）：** 封装统一实盘券商适配器（支持图表拖拽修改挂单与止损止盈线），上线基于 ATR 与账户净值的动态仓位计算器及持仓相关性矩阵实时风控拦截。

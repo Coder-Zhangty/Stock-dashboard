@@ -48,6 +48,7 @@ const actionLabels = {
     editing: '正在编辑消息',
     cancel: '取消',
     attachmentPrompt: '请分析附件内容。',
+    fromLibrary: '来自资料库',
     uploadFailed: '文件上传失败，请重试。',
     unsupportedFile: '暂不支持该文件类型。',
     fileTooLarge: '文件不能超过 10 MB。',
@@ -60,6 +61,7 @@ const actionLabels = {
     editing: 'Editing message',
     cancel: 'Cancel',
     attachmentPrompt: 'Please analyze the attached files.',
+    fromLibrary: 'From library',
     uploadFailed: 'File upload failed. Please try again.',
     unsupportedFile: 'This file type is not supported.',
     fileTooLarge: 'Files must be 10 MB or smaller.',
@@ -72,6 +74,7 @@ const actionLabels = {
     editing: 'メッセージを編集中',
     cancel: 'キャンセル',
     attachmentPrompt: '添付ファイルを分析してください。',
+    fromLibrary: 'ライブラリから',
     uploadFailed: 'アップロードに失敗しました。',
     unsupportedFile: 'このファイル形式は未対応です。',
     fileTooLarge: 'ファイルは 10 MB 以下にしてください。',
@@ -84,6 +87,7 @@ const actionLabels = {
     editing: 'Editando mensaje',
     cancel: 'Cancelar',
     attachmentPrompt: 'Analiza los archivos adjuntos.',
+    fromLibrary: 'De la biblioteca',
     uploadFailed: 'No se pudo subir el archivo.',
     unsupportedFile: 'Este tipo de archivo no está permitido.',
     fileTooLarge: 'Los archivos deben pesar 10 MB o menos.',
@@ -383,7 +387,7 @@ export const Composer = ({
                 canStop
                   ? 'bg-[#1c1c1e] hover:bg-[#2c2c2e] active:scale-[0.96]'
                   : canSend
-                    ? 'bg-[rgb(var(--accent))] shadow-sm hover:shadow-md active:scale-[0.96]'
+                    ? 'bg-[rgb(var(--accent-fill))] shadow-sm hover:shadow-md active:scale-[0.96]'
                     : 'bg-[rgb(var(--border))] text-[rgb(var(--subtle))]',
               )}
               aria-label={canStop ? 'Stop generating' : 'Send message'}

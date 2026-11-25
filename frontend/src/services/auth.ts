@@ -17,18 +17,21 @@ interface AuthStatusDto {
   user: SessionUserDto | null
 }
 
-const toSession = (user: SessionUserDto): AuthSession => ({
-  userId: user.id,
-  name: user.name,
-  email: user.email,
-  role: user.role,
-  status: 'active',
-  createdAt: '',
-  accountType: user.role,
-  passwordResetRequired: false,
-  emailVerifiedAt: null,
-  mfaEnabled: false,
-})
+const toSession = (user: SessionUserDto): AuthSession => {
+  const role = user.role === 'admin' ? 'admin' : 'user'
+  return {
+    userId: String(user.id),
+    name: user.name,
+    email: user.email,
+    role,
+    status: 'active',
+    createdAt: '',
+    accountType: role,
+    passwordResetRequired: false,
+    emailVerifiedAt: null,
+    mfaEnabled: false,
+  }
+}
 
 export const readStoredToken = () => null
 

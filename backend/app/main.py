@@ -3,18 +3,22 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
-from app.core.database import init_db
+from app.core.database import ensure_storage, init_db
 from app.core.logging_config import setup_logging
 from app.core.scheduler import init_scheduler, shutdown_scheduler
 from app.api.routes import market, news, watchlist, ws as ws_routes
-from app.api.routes import cross_market, analysis
+from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts
+from app.api.routes import research, microstructure, trading
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
+from app.services.auth_service import AuthService
 from app.services.ws_manager import ws_manager
 
 setup_logging("INFO")
@@ -27,7 +31,11 @@ async def lifespan(app: FastAPI):
     settings.validate_runtime()
 
     # Init database (all tables)
+    ensure_storage()
     init_db()
+    defaults = type(settings).model_fields
+    if settings.admin_email != defaults["admin_email"].default and settings.admin_password != defaults["admin_password"].default:
+        AuthService(settings)
     logger.info("Database initialized")
 
     # Init data provider framework (multi-source with circuit breakers)
@@ -37,7 +45,6 @@ async def lifespan(app: FastAPI):
 
     # Load trading strategies
     from app.services.strategy_loader import strategy_loader
-    from pathlib import Path
     strategies_dir = Path(__file__).parent.parent / "strategies"
     strategy_loader.load(str(strategies_dir))
     logger.info("Trading strategies loaded: %d", len(strategy_loader.strategies))
@@ -47,12 +54,14 @@ async def lifespan(app: FastAPI):
     logger.info("Scheduler initialized")
 
     # Initialize stock lists in background
-    asyncio.create_task(_init_stock_list_bg())
-
-    yield
-
-    await ws_manager.shutdown()
-    shutdown_scheduler()
+    stock_lists = asyncio.create_task(_init_stock_list_bg())
+    try:
+        yield
+    finally:
+        stock_lists.cancel()
+        await asyncio.gather(stock_lists, return_exceptions=True)
+        await ws_manager.shutdown()
+        shutdown_scheduler()
 
 
 async def _init_stock_list_bg():
@@ -95,6 +104,15 @@ app.include_router(watchlist.router)
 app.include_router(ws_routes.router)
 app.include_router(cross_market.router)
 app.include_router(analysis.router)
+app.include_router(market_series.router)
+app.include_router(drawings.router)
+app.include_router(indicator.router)
+app.include_router(indicator_studio.router)
+app.include_router(replay.router)
+app.include_router(workspace_alerts.router)
+app.include_router(research.router)
+app.include_router(microstructure.router)
+app.include_router(trading.router)
 
 # Chat / Auth routes
 app.include_router(auth.router, prefix="/api", tags=["auth"])
@@ -106,3 +124,7 @@ app.include_router(library.router, prefix="/api", tags=["library"])
 @app.get("/api/health")
 async def health():
     return {"status": "ok", "service": "trade-dashboard"}
+
+
+if settings.frontend_dist_dir:
+    app.mount("/", StaticFiles(directory=settings.frontend_dist_dir, html=True), name="frontend")

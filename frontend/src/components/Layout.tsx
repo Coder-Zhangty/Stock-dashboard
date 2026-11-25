@@ -1,5 +1,10 @@
 import { type ReactNode, useState, useEffect } from 'react'
-import { Settings } from 'lucide-react'
+import { Activity, Bot, ChartCandlestick, CircleHelp, ListFilter, Settings } from 'lucide-react'
+import { useI18n } from '../i18n/I18nProvider'
+
+const marketClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+})
 
 function useClock() {
   const [now, setNow] = useState(new Date())
@@ -7,35 +12,54 @@ function useClock() {
     const id = setInterval(() => setNow(new Date()), 1000)
     return () => clearInterval(id)
   }, [])
-  const hh = String(now.getHours()).padStart(2, '0')
-  const mm = String(now.getMinutes()).padStart(2, '0')
-  const ss = String(now.getSeconds()).padStart(2, '0')
-  return `${hh}:${mm}:${ss}`
+  return marketClock.format(now)
 }
 
-export default function Layout({ children, onOpenSettings }: { children: ReactNode; onOpenSettings?: () => void }) {
-  const time = useClock()
+export function ExchangeClock() {
+  return <time className="tabular-nums">{useClock()} UTC+8</time>
+}
+
+interface Props {
+  children: ReactNode
+  view: 'chart' | 'screener'
+  onNavigate: (view: Props['view']) => void
+  onOpenChat: () => void
+  onOpenSettings: () => void
+}
+
+export default function Layout({ children, view, onNavigate, onOpenChat, onOpenSettings }: Props) {
+  const { t } = useI18n()
 
   return (
-    <div className="flex h-screen bg-bg-primary text-text-primary">
-      <div className="flex-1 flex flex-col overflow-hidden">
-        <header className="h-12 border-b border-border-color flex items-center px-4 bg-bg-secondary shrink-0">
-          <h1 className="text-sm font-semibold tracking-wide">智能量化投资辅助决策系统</h1>
-          <div className="ml-auto flex items-center gap-2">
-            {onOpenSettings && (
-              <button
-                onClick={onOpenSettings}
-                className="p-1.5 rounded-full hover:bg-white/10 text-text-secondary hover:text-text-primary transition"
-                title="设置"
-              >
-                <Settings size={17} />
-              </button>
-            )}
-            <span className="text-sm text-text-primary font-mono tracking-wider">UTC+8 {time}</span>
+    <div className="terminal-shell">
+      <header className="terminal-header">
+        <div className="terminal-header-inner">
+          <div className="terminal-brand">
+            <span className="terminal-brand-icon"><Activity size={16} aria-hidden="true" /></span>
+            <span className="terminal-brand-name">Trade Dashboard</span>
           </div>
-        </header>
-        <main className="flex-1 overflow-auto">{children}</main>
-      </div>
+          <nav className="terminal-app-nav" aria-label={t('workspace.navigation')}>
+            <button type="button" aria-current={view === 'chart' ? 'page' : undefined} onClick={() => onNavigate('chart')}>
+              <ChartCandlestick size={15} aria-hidden="true" />{t('workspace.chart')}
+            </button>
+            <button type="button" aria-current={view === 'screener' ? 'page' : undefined} onClick={() => onNavigate('screener')}>
+              <ListFilter size={15} aria-hidden="true" />{t('workspace.screener')}
+            </button>
+          </nav>
+          <div className="terminal-app-actions">
+            <a href="/intro/" className="terminal-icon-button terminal-icon-plain" aria-label={t('workspace.intro')} title={t('workspace.intro')}>
+              <CircleHelp size={17} />
+            </a>
+            <button type="button" onClick={onOpenChat} className="terminal-icon-button terminal-icon-plain" aria-label={t('workspace.ai')} title={t('workspace.ai')}>
+              <Bot size={17} />
+            </button>
+            <button type="button" onClick={onOpenSettings} className="terminal-icon-button terminal-icon-plain" aria-label={t('terminal.settings')} title={t('terminal.settings')}>
+              <Settings size={17} />
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="min-h-0 flex-1 overflow-auto">{children}</main>
     </div>
   )
 }

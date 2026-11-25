@@ -9,6 +9,8 @@ from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
 from app.services import news_service, market_service
+from app.services import option_walls, research_radar, trading_gateway
+from app.services.workspace_alerts import dispatch_alerts, poll_alerts
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +41,14 @@ def _run_async_report(coro_name):
 
 
 def init_scheduler():
+    scheduler.add_job(trading_gateway.tick_paper, IntervalTrigger(seconds=30), id="paper_trade_fills",
+                      replace_existing=True, max_instances=1)
+    scheduler.add_job(option_walls.refresh_walls, IntervalTrigger(minutes=5), id="option_walls", replace_existing=True, max_instances=1)
+    scheduler.add_job(research_radar.refresh, IntervalTrigger(seconds=60), id="research_radar",
+                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=8), replace_existing=True, max_instances=1)
+    for job, seconds in ((poll_alerts, 60), (dispatch_alerts, 5)):
+        scheduler.add_job(job, IntervalTrigger(seconds=seconds), id=job.__name__, replace_existing=True, max_instances=1)
+
     # Refresh all news sources every 3 minutes
     scheduler.add_job(
         news_service.refresh_news,

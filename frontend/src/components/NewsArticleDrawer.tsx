@@ -1,10 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { X, ExternalLink, Globe, FileText, Link2, Loader2, AlertTriangle } from 'lucide-react'
 import clsx from 'clsx'
 import type { NewsItem, ArticleViewMode } from '../types'
 import { fetchExtractedNews } from '../services/api'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { getApiBaseUrl } from '../services/api'
+import { useI18n } from '../i18n/I18nProvider'
 
 interface Props {
   open: boolean
@@ -25,6 +27,7 @@ const MODES: { key: ArticleViewMode; label: string; icon: typeof Globe }[] = [
 ]
 
 export default function NewsArticleDrawer({ open, article, onClose }: Props) {
+  const { t } = useI18n()
   const [mode, setMode] = useState<ArticleViewMode>('proxy')
   const [extractedContent, setExtractedContent] = useState('')
   const [extractedTitle, setExtractedTitle] = useState('')
@@ -83,7 +86,7 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
 
   const proxyUrl = `${getApiBaseUrl()}/api/news/proxy?url=${encodeURIComponent(article.url)}`
 
-  return (
+  return createPortal(
     <div
       className={clsx(
         'fixed inset-0 z-40 transition duration-300',
@@ -99,6 +102,10 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
       />
 
       <aside
+        role="dialog"
+        aria-modal={open || undefined}
+        aria-label={article.title}
+        inert={!open}
         className={clsx(
           'absolute right-0 top-0 h-full w-full max-w-[720px] flex flex-col',
           'bg-bg-primary border-l border-white/10 shadow-2xl',
@@ -113,6 +120,7 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
           </h2>
           <button
             onClick={onClose}
+            aria-label={t('workspace.close')}
             className="shrink-0 p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition"
           >
             <X size={18} />
@@ -230,6 +238,7 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
         .article-content code { font-size: 0.875em; background: #1e293b; padding: 0.15em 0.35em; border-radius: 3px; }
         .article-content pre code { background: none; padding: 0; }
       `}</style>
-    </div>
+    </div>,
+    document.body,
   )
 }

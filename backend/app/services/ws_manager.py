@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -16,6 +16,7 @@ SUBSCRIBE = "subscribe"
 UNSUBSCRIBE = "unsubscribe"
 QUOTE_UPDATE = "quote_update"
 ERROR = "error"
+MAX_SUBSCRIPTIONS = 100
 
 
 class WSManager:
@@ -63,7 +64,10 @@ class WSManager:
 
     async def subscribe(self, client_id: str, codes: list[str]):
         async with self._lock:
-            current = self._subscriptions.get(client_id, set())
+            current = self._subscriptions.get(client_id)
+            if current is None:
+                return
+            codes = [code for code in dict.fromkeys(codes) if code not in current][:MAX_SUBSCRIPTIONS - len(current)]
             current.update(codes)
             self._subscriptions[client_id] = current
             for code in codes:
@@ -82,10 +86,13 @@ class WSManager:
                         del self._code_subscribers[code]
 
     async def handle_message(self, client_id: str, data: dict[str, Any]):
+        if not isinstance(data, dict):
+            return
         msg_type = data.get("type")
         codes = data.get("codes", [])
         if not isinstance(codes, list):
             return
+        codes = [code for code in codes[:MAX_SUBSCRIPTIONS] if isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)]
         if msg_type == SUBSCRIBE and codes:
             await self.subscribe(client_id, codes)
         elif msg_type == UNSUBSCRIBE and codes:
@@ -123,20 +130,22 @@ class WSManager:
         if not quotes:
             return
 
-        payload = {"type": QUOTE_UPDATE, "timestamp": time.time(), "data": quotes}
-
+        payload = {"type": QUOTE_UPDATE, "timestamp": time.time()}
         async with self._lock:
-            # Build code -> clients map
-            for code, quote in quotes.items():
-                clients = self._code_subscribers.get(code, set())
-                for cid in clients:
-                    ws = self._connections.get(cid)
-                    if ws is None:
-                        continue
-                    try:
-                        await ws.send_json({**payload, "code": code, "quote": quote})
-                    except Exception:
-                        logger.debug("Failed to send to client %s, queuing disconnect", cid)
+            deliveries = [
+                (cid, ws, {code: quotes[code] for code in self._subscriptions[cid] if code in quotes})
+                for cid, ws in self._connections.items()
+            ]
+        await asyncio.gather(*(self._send_quotes(cid, ws, payload, batch) for cid, ws, batch in deliveries if batch))
+
+    async def _send_quotes(self, client_id: str, ws: WebSocket, payload: dict, quotes: dict):
+        try:
+            async with asyncio.timeout(self.poll_interval):
+                for code, quote in quotes.items():
+                    await ws.send_json({**payload, "data": quotes, "code": code, "quote": quote})
+        except Exception:
+            logger.debug("Quote delivery failed for %s", client_id)
+            await self.disconnect(client_id)
 
     async def shutdown(self):
         self._running = False

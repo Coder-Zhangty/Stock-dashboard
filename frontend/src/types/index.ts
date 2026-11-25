@@ -27,9 +27,15 @@ export interface StockQuote {
   circulating_market_cap: number
   bids?: BidAskLevel[]
   asks?: BidAskLevel[]
+  currency?: string
+  source?: 'tencent' | 'sina' | 'yahoo' | 'futu'
+  quote_at?: string | null
+  snapshot_at?: string
+  stale?: boolean
 }
 
 export interface KLineItem {
+  timestamp?: number
   trade_date: string
   open: number
   high: number

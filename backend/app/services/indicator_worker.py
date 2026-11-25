@@ -1,0 +1,9 @@
+import sys
+from pathlib import Path
+
+if __name__ == "__main__":
+    # -I drops the working directory from imports. Only add our trusted application root.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from app.services.indicator_process import worker_main
+
+    worker_main()

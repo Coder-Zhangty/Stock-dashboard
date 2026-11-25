@@ -5,7 +5,7 @@ const LOCALES = [
   { id: 'en-US', label: 'English' },
   { id: 'ja-JP', label: '日本語' },
   { id: 'es-ES', label: 'Español' },
-]
+] as const
 
 export default function GeneralTab() {
   const { t, locale, setLocale } = useI18n()

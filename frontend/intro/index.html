@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Trade Dashboard：一个工作台，看行情、筛股票、用 AI 分析正在看的品种。" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/src/features/intro/intro.css" />
+    <title>Trade Dashboard · 行情研究工作台</title>
+  </head>
+  <body>
+    <div class="intro-backdrop" aria-hidden="true"></div>
+    <header class="intro-header">
+      <a class="intro-brand" href="/intro/" aria-label="Trade Dashboard 产品介绍">
+        <svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><path d="M3 22c4 0 5-10 9-10s5 7 9 7 5-9 8-9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+        Trade Dashboard
+      </a>
+      <nav aria-label="产品导航">
+        <a href="#features">功能</a>
+        <a href="#assistant"><span aria-hidden="true">✦</span> AI 助手</a>
+      </nav>
+      <a class="intro-button intro-primary intro-header-action" href="/">打开网页版</a>
+    </header>
+    <main>
+      <section class="intro-hero" aria-labelledby="intro-title">
+        <div class="intro-hero-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <path d="M7 32h7l7-15 6 13 5-9h9" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+        <h1 id="intro-title"><span>看懂行情，</span><span>做出自己的判断</span></h1>
+        <p class="intro-copy">在一个工作台看走势、筛股票，<wbr />用 AI 继续研究眼前的行情。</p>
+        <div class="intro-actions">
+          <a class="intro-button intro-primary" href="/">打开网页版 <span aria-hidden="true">↗</span></a>
+          <a class="intro-button" href="#features">浏览功能</a>
+        </div>
+        <div class="intro-markets">
+          <p>覆盖主要市场</p>
+          <ul><li>A 股</li><li>港股</li><li>美股</li></ul>
+        </div>
+        <figure class="intro-preview" aria-labelledby="intro-preview-title">
+          <figcaption id="intro-preview-title"><span aria-hidden="true"></span>Trade Dashboard <small>工作台示意</small></figcaption>
+          <div class="intro-preview-content">
+            <div class="intro-preview-main">
+              <div class="intro-preview-heading"><strong>行情走势</strong><span>日线</span></div>
+              <svg viewBox="0 0 640 190" aria-hidden="true">
+                <defs>
+                  <linearGradient id="intro-chart-fill" x2="0%" y2="100%">
+                    <stop stop-color="#9aabf2" stop-opacity=".39" />
+                    <stop offset="1" stop-color="#9aabf2" stop-opacity="0" />
+                  </linearGradient>
+                </defs>
+                <path d="M0 24h640M0 68h640M0 112h640M0 156h640M84 0v190M205 0v190M326 0v190M447 0v190M568 0v190" stroke="#e9e9ee" fill="none" />
+                <path d="M0 151l22-5 17 7 19-20 18 4 17-13 20 10 19-23 16 7 22-18 15 9 22-24 19 8 19 18 21-9 16 12 20-16 21 4 20-21 18 5 21-30 18 7 21-13 16 9 21-26 19 16 19-5 20 16 20-10 21 2 17-16 21 5 18-22 22-4v166H0Z" fill="url(#intro-chart-fill)" />
+                <path d="M0 151l22-5 17 7 19-20 18 4 17-13 20 10 19-23 16 7 22-18 15 9 22-24 19 8 19 18 21-9 16 12 20-16 21 4 20-21 18 5 21-30 18 7 21-13 16 9 21-26 19 16 19-5 20 16 20-10 21 2 17-16 21 5 18-22 22-4" stroke="#5368c6" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+              </svg>
+            </div>
+            <div class="intro-preview-watchlist">
+              <strong>自选股</strong>
+              <div><span>贵州茅台 <small>600519.SH</small></span><span>沪市</span></div>
+              <div><span>腾讯控股 <small>00700.HK</small></span><span>港股</span></div>
+              <div><span>Apple <small>AAPL</small></span><span>美股</span></div>
+            </div>
+          </div>
+        </figure>
+      </section>
+      <section id="features" class="intro-section" aria-labelledby="features-title">
+        <p class="intro-kicker">工作台</p>
+        <h2 id="features-title">看盘、选股、核对关键位置</h2>
+        <div class="intro-features">
+          <a href="/" class="intro-feature">
+            <span class="intro-feature-index">01 / 图表</span>
+            <h3>把注意力留给 K 线</h3>
+            <p>切周期、叠加指标、画线和保存截图。自选和快讯可在右侧随时切换。</p>
+            <span>打开图表 ↗</span>
+          </a>
+          <a href="/?view=screener" class="intro-feature">
+            <span class="intro-feature-index">02 / 筛选</span>
+            <h3>把范围缩小到关心的股票</h3>
+            <p>按市场和行情条件筛选，一键从结果跳到对应 K 线。</p>
+            <span>打开筛选器 ↗</span>
+          </a>
+          <a href="/?panel=ai" class="intro-feature">
+            <span class="intro-feature-index">03 / AI 助手</span>
+            <h3>带着行情继续提问</h3>
+            <p>在图表旁打开对话，结合当前品种的价格和涨跌幅继续分析。</p>
+            <span>打开助手 ↗</span>
+          </a>
+        </div>
+      </section>
+      <section id="assistant" class="intro-section intro-assistant" aria-labelledby="assistant-title">
+        <div>
+          <p class="intro-kicker">✦ AI 助手</p>
+          <h2 id="assistant-title">图还在，问题就在旁边</h2>
+          <p class="intro-copy">不用离开图表，登录后即可就当前品种展开对话。</p>
+        </div>
+        <a class="intro-button intro-primary" href="/?panel=ai">打开 AI 助手 <span aria-hidden="true">↗</span></a>
+      </section>
+    </main>
+    <footer class="intro-footer"><span>Trade Dashboard</span><a href="/">返回工作台 ↗</a></footer>
+  </body>
+</html>

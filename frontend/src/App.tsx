@@ -6,8 +6,13 @@ import { useAuth } from './hooks/useAuth'
 import { ChatProvider, useChatContext } from './contexts/ChatContext'
 import type { MarketContext } from './types'
 import { SkeletonChart } from './components/common/Skeleton'
+import { readWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type WorkspaceSymbol } from './features/dashboard/workspacePreferences'
+import { TIMEFRAMES } from './features/dashboard/chartPeriods'
+import { readIndicatorPreferences, saveIndicatorPreferences } from './features/dashboard/useIndicators'
+import type { ScanMatch, ScanSelection } from './types/research'
 
 const StockDetail = lazy(() => import('./features/dashboard/StockDetail'))
+const ChartWorkspace = lazy(() => import('./features/dashboard/ChartWorkspace'))
 const FloatingChatOverlay = lazy(() => import('./features/chat/FloatingChatOverlay'))
 const SettingsDrawer = lazy(() => import('./components/settings/SettingsDrawer'))
 
@@ -23,43 +28,70 @@ function StockDetailFallback() {
   )
 }
 
-function AppInner() {
-  const [selectedStock, setSelectedStock] = useState<string | null>(null)
+type Login = ReturnType<typeof useAuth>['login']
+type Page = { view: 'chart' | 'screener' | 'detail'; stock: WorkspaceSymbol; period?: string; scanIndicator?: string }
+
+function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: {
+  page: Page
+  setPage: (page: Page) => void
+  chatOpen: boolean
+  setChatOpen: (open: boolean) => void
+  login: Login
+  authLoading: boolean
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const { session, isLoading: authLoading, logout } = useAuth()
-  const { setMarketContext, setOverlayOpen } = useChatContext()
+  const [scanSelection, setScanSelection] = useState<ScanSelection>()
+  const { view, stock, period } = page
+  const { setMarketContext } = useChatContext()
+  const closeChat = () => setChatOpen(false)
+  const toggleChat = () => setChatOpen(!chatOpen)
+  const chat = chatOpen && (
+    <Suspense fallback={null}>
+      <FloatingChatOverlay open={chatOpen} setOpen={setChatOpen} onLogin={login} authLoading={authLoading}
+        showTrigger={false} docked={view === 'chart'} />
+    </Suspense>
+  )
 
   const handleOpenChatForStock = (ctx: MarketContext) => {
     setMarketContext({ type: 'stock', label: `${ctx.name} (${ctx.code})`, data: ctx })
-    setOverlayOpen(true)
+    setChatOpen(true)
   }
 
-  const handleLogout = async () => {
-    await logout()
-    window.location.reload()
+  const openSymbol = (symbol: WorkspaceSymbol) => {
+    setPage({ view: 'chart', stock: symbol })
+  }
+
+  const openScanned = (selection: ScanSelection, row: ScanMatch = selection.row) => {
+    const settings = readIndicatorPreferences()
+    for (const factor of selection.factors) {
+      settings[factor.indicator_id] = { enabled: true, params: factor.params, colors: settings[factor.indicator_id]?.colors ?? {} }
+    }
+    saveIndicatorPreferences(settings)
+    setScanSelection(selection)
+    setPage({ view: 'chart', stock: { market: row.market, code: row.symbol },
+      period: Object.entries(TIMEFRAMES).find(([, timeframe]) => timeframe === selection.timeframe)?.[0] })
   }
 
   return (
     <>
-      <Layout onOpenSettings={() => setSettingsOpen(true)}>
-        {selectedStock ? (
-          <Suspense fallback={<StockDetailFallback />}>
-            <StockDetail
-              code={selectedStock}
-              onBack={() => setSelectedStock(null)}
-              onChatWithAI={handleOpenChatForStock}
-            />
-          </Suspense>
-        ) : (
-          <Dashboard
-            onSelectStock={setSelectedStock}
-            onLogout={handleLogout}
-          />
-        )}
+      <Layout view={view === 'screener' ? 'screener' : 'chart'}
+        onNavigate={(next) => setPage({ view: next, stock })}
+        onOpenChat={toggleChat} onOpenSettings={() => setSettingsOpen(true)}>
+        <Suspense fallback={<StockDetailFallback />}>
+          {view === 'chart' && <ChartWorkspace symbol={stock} onSelectSymbol={openSymbol} initialPeriod={period}
+            scanRows={scanSelection?.rows} onScanSymbol={(row) => { if (scanSelection) openScanned(scanSelection, row) }}
+            chatPanel={chat} onCloseChat={closeChat} onToggleChat={toggleChat}
+            onOpenDetails={() => setPage({ view: 'detail', stock })} onOpenScreener={(scanIndicator) => setPage({ view: 'screener', stock, scanIndicator })}
+            onChatWithAI={handleOpenChatForStock} />}
+          {view === 'detail' && stock.market !== 'CRYPTO' && !stock.expression && <StockDetail key={workspaceSymbolKey(stock)} code={stock.code} market={stock.market} onBack={() => openSymbol(stock)}
+            onOpenChart={(period) => setPage({ view: 'chart', stock, period })} onChatWithAI={handleOpenChatForStock} />}
+          {view === 'screener' && <Dashboard initialIndicator={page.scanIndicator} onScanSelection={openScanned} onSelectStock={(code, market) => {
+            setScanSelection(undefined)
+            openSymbol({ code, market: market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(market) })
+          }} />}
+        </Suspense>
       </Layout>
-      <Suspense fallback={null}>
-        <FloatingChatOverlay />
-      </Suspense>
+      {view !== 'chart' && chat}
       <Suspense fallback={null}>
         <SettingsDrawer
           open={settingsOpen}
@@ -71,12 +103,20 @@ function AppInner() {
 }
 
 function App() {
-  const { session } = useAuth()
+  const { session, login, isLoading } = useAuth()
+  const [page, setPage] = useState<Page>(() => ({
+    view: new URLSearchParams(location.search).get('view') === 'screener' ? 'screener' : 'chart',
+    stock: readWorkspacePreferences().symbol,
+  }))
+  const [chatOpen, setChatOpen] = useState(() => new URLSearchParams(location.search).get('panel') === 'ai')
 
   return (
     <ErrorBoundary>
       <ChatProvider session={session}>
-        <AppInner />
+        <AppInner
+          page={page} setPage={setPage}
+          chatOpen={chatOpen} setChatOpen={setChatOpen} login={login} authLoading={isLoading}
+        />
       </ChatProvider>
     </ErrorBoundary>
   )

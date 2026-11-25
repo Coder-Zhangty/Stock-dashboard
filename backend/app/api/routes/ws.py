@@ -5,7 +5,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from app.services.ws_manager import ws_manager, SUBSCRIBE, UNSUBSCRIBE, ERROR
+from app.services.ws_manager import ws_manager, ERROR
 
 logger = logging.getLogger(__name__)
 
@@ -16,10 +16,8 @@ router = APIRouter()
 async def ws_quotes(ws: WebSocket):
     client_id = await ws_manager.connect(ws)
 
-    # Send initial confirmation
-    await ws.send_json({"type": "connected", "client_id": client_id})
-
     try:
+        await ws.send_json({"type": "connected", "client_id": client_id})
         while True:
             raw = await ws.receive_text()
             try:

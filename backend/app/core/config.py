@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     # Database & Uploads
     database_url: str = ""
     upload_dir: str = ""
+    frontend_dist_dir: str = ""
 
     # ── AI Provider (canonical names) ──
     ai_provider: str = "deepseek"
@@ -102,6 +103,17 @@ class Settings(BaseSettings):
 
     # ── Upload ──
     max_upload_size_bytes: int = 10 * 1024 * 1024
+    allowed_upload_extensions: tuple[str, ...] = (
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".csv", ".xls", ".xlsx",
+        ".doc", ".docx", ".txt", ".md", ".json", ".py", ".ts", ".tsx", ".js",
+        ".jsx", ".html", ".css",
+    )
+    allowed_upload_content_types: tuple[str, ...] = (
+        "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf",
+        "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/json", "application/javascript", "application/typescript",
+    )
 
     # ── Encryption ──
     config_encryption_secret: str = "aurora-config-secret"
@@ -135,6 +147,28 @@ class Settings(BaseSettings):
 
     # ── External APIs ──
     tushare_token: str = ""
+    fmp_api_key: str = ""
+    alpaca_data_key: str = ""
+    alpaca_data_secret: str = ""
+    tradier_token: str = ""
+    broker_live_enabled: bool = False
+    broker_live_users: str = ""
+    broker_ibkr_url: str = ""
+    broker_ibkr_account: str = ""
+    broker_ibkr_ca_file: str = ""
+    broker_futu_host: str = ""
+    broker_futu_port: int = 11111
+    broker_futu_account: int = 0
+    broker_futu_market: str = "HK"
+    broker_futu_unlock: str = ""
+    broker_ccxt_exchange: str = ""
+    broker_ccxt_key: str = ""
+    broker_ccxt_secret: str = ""
+    broker_ccxt_password: str = ""
+    broker_qmt_url: str = ""
+    broker_ptrade_url: str = ""
+    broker_tiger_url: str = ""
+    broker_bridge_token: str = ""
 
     model_config = {
         "env_file": ".env",

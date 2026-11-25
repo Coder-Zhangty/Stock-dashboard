@@ -1,14 +1,14 @@
 export const CHART_COLORS = {
-  bg: '#16161c',
-  bgSecondary: '#1a1a20',
-  text: '#6b6b78',
-  textSecondary: '#8b8b96',
-  grid: '#22222b',
-  border: '#2a2a33',
+  bg: '#101010',
+  bgSecondary: '#141414',
+  text: '#b8b8b8',
+  textSecondary: '#929292',
+  grid: '#191919',
+  border: '#292929',
   up: '#ef4444',
   down: '#22c55e',
-  upTransparent: '#ef444488',
-  downTransparent: '#22c55e88',
+  upTransparent: '#ef444477',
+  downTransparent: '#22c55e77',
   gold: '#fbbf24',
   purple: '#a78bfa',
   cyan: '#22d3ee',
@@ -17,6 +17,8 @@ export const CHART_COLORS = {
   rose: '#fb7185',
   white: '#ffffff',
 } as const
+
+export const TRADING_COLORS = { teal: '#389d90', red: '#dc687b' } as const
 
 export const MA_DEFS = [
   { key: 'ma5' as const, label: 'MA5', color: CHART_COLORS.gold },

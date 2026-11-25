@@ -1,36 +1,25 @@
-import { useStockQuote, useKLine, useStockBrief, useStockSentiment, useMinuteLine, useFundFlow, useCyqData, useHKQuote, useHKKLine, useUSQuote, useUSKLine } from '../../hooks/useMarket'
+import { useStockQuote, useKLine, useStockBrief, useStockSentiment, useMinuteLine, useFundFlow, useCyqData } from '../../hooks/useMarket'
 import KLineChart, { type SubIndicator } from '../../components/KLineChart'
 import MinuteChart from '../../components/MinuteChart'
 import AIDecisionPanel from './components/AIDecisionPanel'
-import { ArrowLeft, MessageSquare } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { ArrowLeft, Maximize2, MessageSquare } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import type { Market } from '../../components/MarketSwitcher'
 import type { MarketContext, StockQuote, FundFlowItem } from '../../types'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useChatContext } from '../../contexts/ChatContext'
 import { CHART_COLORS } from '../../lib/chartTheme'
 import { SkeletonQuote, SkeletonChart } from '../../components/common/Skeleton'
-
-function detectMarket(code: string): 'CN' | 'HK' | 'US' {
-  if (/^[A-Z]{1,5}$/.test(code)) return 'US'
-  if (/^\d{5}$/.test(code) && code.startsWith('0')) return 'HK'
-  return 'CN'
-}
+import { chartPeriods } from './chartPeriods'
+import QuoteStatus from './components/QuoteStatus'
 
 interface Props {
   code: string
+  market: Market
   onBack: () => void
+  onOpenChart: (period: string) => void
   onChatWithAI?: (ctx: MarketContext) => void
 }
-
-const PERIODS = (t: (k: string) => string): { key: string; label: string }[] => [
-  { key: '5min', label: t('stockdetail.period.5min') },
-  { key: '15min', label: t('stockdetail.period.15min') },
-  { key: '30min', label: t('stockdetail.period.30min') },
-  { key: '60min', label: t('stockdetail.period.60min') },
-  { key: 'daily', label: t('stockdetail.period.daily') },
-  { key: 'weekly', label: t('stockdetail.period.weekly') },
-  { key: 'monthly', label: t('stockdetail.period.monthly') },
-]
 
 const fmtVol = (n: number) => {
   if (n >= 1e8) return (n / 1e8).toFixed(2) + '亿手'
@@ -140,39 +129,25 @@ function DepthPanel({ quote }: { quote: StockQuote }) {
   )
 }
 
-export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
+export default function StockDetail({ code, market, onBack, onChatWithAI, onOpenChart }: Props) {
   const { t } = useI18n()
-  const periods = PERIODS(t)
+  const periods = chartPeriods(market)
+  const isForeign = market !== 'CN'
   const [period, setPeriod] = useState('daily')
-  const [chartMode, setChartMode] = useState<'kline' | 'minute'>('minute')
+  const [chartMode, setChartMode] = useState<'kline' | 'minute'>(isForeign ? 'kline' : 'minute')
   const [showMA, setShowMA] = useState(false)
   const [showBoll, setShowBoll] = useState(false)
   const [showChip, setShowChip] = useState(false)
   const [sub, setSub] = useState<SubIndicator | null>(null)
-  const { quote, loading: quoteLoading, error: quoteError } = useStockQuote(code)
-  const { data: klineData, loading: klineLoading, error: klineError } = useKLine(code, period)
-  const { data: minuteData, prevClose, minuteDate, loading: minuteLoading } = useMinuteLine(chartMode === 'minute' ? code : null)
-  const { brief } = useStockBrief(code)
-  const { sentiment } = useStockSentiment(code, quote?.name ?? '')
-
-  // Multi-market hooks — market must be declared before useFundFlow/useCyqData
-  const market = useMemo(() => detectMarket(code), [code])
-  const { data: fundFlowData } = useFundFlow(market === 'CN' ? code : null)
-  const { data: cyqData } = useCyqData(market === 'CN' ? code : null, period)
+  const localCode = isForeign ? null : code
+  const { quote: crossQuote, loading: crossQuoteLoading, error: quoteError } = useStockQuote(market, code)
+  const { data: crossKlineData, loading: crossKlineLoading, error: crossKlineError } = useKLine(market, code, period, chartMode === 'kline')
+  const { data: minuteData, prevClose, minuteDate, loading: minuteLoading } = useMinuteLine(chartMode === 'minute' ? localCode : null)
+  const { brief } = useStockBrief(localCode)
+  const { sentiment } = useStockSentiment(localCode, crossQuote?.name ?? '')
+  const { data: fundFlowData } = useFundFlow(localCode)
+  const { data: cyqData } = useCyqData(showChip && chartMode === 'kline' ? localCode : null, period)
   const { setMarketContext } = useChatContext()
-
-  const { data: hkQuote, loading: hkQuoteLoading } = useHKQuote(market === 'HK' ? code : null)
-  const { data: hkKlineData, loading: hkKlineLoading, error: hkKlineError } = useHKKLine(market === 'HK' ? code : null, period)
-  const { data: usQuote, loading: usQuoteLoading } = useUSQuote(market === 'US' ? code : null)
-  const { data: usKlineData, loading: usKlineLoading, error: usKlineError } = useUSKLine(market === 'US' ? code : null, period)
-
-  // Unified data
-  const crossQuote = market === 'HK' ? hkQuote : market === 'US' ? usQuote : quote
-  const crossQuoteLoading = market === 'HK' ? hkQuoteLoading : market === 'US' ? usQuoteLoading : quoteLoading
-  const crossKlineData = market === 'HK' ? hkKlineData : market === 'US' ? usKlineData : klineData
-  const crossKlineLoading = market === 'HK' ? hkKlineLoading : market === 'US' ? usKlineLoading : klineLoading
-  const crossKlineError = market === 'HK' ? hkKlineError : market === 'US' ? usKlineError : klineError
-  const isForeign = market === 'HK' || market === 'US'
 
   // Auto-set market context when viewing a stock, so AI chat knows which stock user is looking at
   useEffect(() => {
@@ -209,30 +184,30 @@ export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
   const color = isUp ? 'text-up' : 'text-down'
 
   return (
-    <div className="flex flex-col h-full animate-fade-in">
-      {/* Header */}
-      <div className="flex items-center gap-3 p-3 border-b border-border-color bg-bg-secondary">
-        <button onClick={onBack} className="text-text-secondary hover:text-text-primary p-1">
-          <ArrowLeft size={18} />
+    <div className="terminal-detail">
+      <header className="terminal-detail-header">
+        <button onClick={onBack} className="terminal-inline-button">
+          <ArrowLeft size={15} aria-hidden="true" /> {t('workspace.backToChart')}
         </button>
-        {crossQuoteLoading ? (
-          <SkeletonQuote />
-        ) : crossQuote ? (
-          <>
-            {isForeign && (
-              <span className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${market === 'HK' ? 'bg-red-500/20 text-red-400' : 'bg-blue-500/20 text-blue-400'}`}>
-                {market === 'HK' ? '港股' : '美股'}
-              </span>
-            )}
-            <span className="text-sm font-semibold">{crossQuote.name}</span>
-            <span className="text-xs text-text-secondary">{crossQuote.code}</span>
-            <span className={`text-lg font-bold ml-4 ${color}`}>{crossQuote.latest_price?.toFixed(2)}</span>
-            <span className={`text-sm ${color}`}>
-              {isUp ? '+' : ''}{crossQuote.change_pct?.toFixed(2)}%  {isUp ? '+' : ''}{crossQuote.change_amount?.toFixed(2)}
-            </span>
-            {crossQuote.currency && (
-              <span className="text-[10px] text-text-secondary ml-1">{crossQuote.currency}</span>
-            )}
+        <div className="terminal-detail-identity">
+          <div className="min-w-0">
+            <div className="terminal-eyebrow"><span /> {market} / {code}</div>
+            <h1>{crossQuote?.name ?? code}</h1>
+            {crossQuoteLoading ? <SkeletonQuote /> : crossQuote ? (
+              <div className="terminal-detail-quote">
+                <strong>{crossQuote.latest_price?.toFixed(2)}</strong>
+                {crossQuote.currency && <span>{crossQuote.currency}</span>}
+                <span className="terminal-move" data-direction={crossQuote.change_pct === 0 ? 'flat' : isUp ? 'up' : 'down'}>
+                  {crossQuote.change_pct > 0 ? '+' : ''}{crossQuote.change_pct?.toFixed(2)}%
+                </span>
+                <span className={crossQuote.change_amount === 0 ? 'text-text-secondary' : color}>
+                  {crossQuote.change_amount > 0 ? '+' : ''}{crossQuote.change_amount?.toFixed(2)}
+                </span>
+                <QuoteStatus quote={crossQuote} interrupted={!!quoteError} />
+              </div>
+            ) : <p className="text-sm text-text-secondary">{t('quote.unavailable')}</p>}
+          </div>
+          <div className="flex flex-wrap gap-2">
             {onChatWithAI && crossQuote && (
               <button
                 onClick={() => onChatWithAI({
@@ -255,59 +230,50 @@ export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
                   low52w: brief?.low_52w,
                   amplitude: brief?.amplitude,
                 })}
-                className="ml-auto flex items-center gap-1 px-3 py-1.5 text-xs bg-accent-blue/10 text-accent-blue border border-accent-blue/20 rounded hover:bg-accent-blue/20 transition"
+                className="terminal-action"
               >
                 <MessageSquare size={14} />
                 {t('stockdetail.aiChat')}
               </button>
             )}
-          </>
-        ) : null}
-      </div>
+            <button onClick={() => onOpenChart(period)} className="terminal-action terminal-action-primary">
+              <Maximize2 size={14} aria-hidden="true" /> {t('chart.workspace')}
+            </button>
+          </div>
+        </div>
+      </header>
 
-      {/* Chart */}
-      <div className="flex-1 p-4 overflow-auto">
-        <div className="card mb-4">
-          <div className="flex items-center justify-between mb-2">
-            <div className="flex gap-0.5">
+      <div className="terminal-detail-content">
+        <div className="terminal-detail-top" data-quote={!!crossQuote}>
+        <div className="card terminal-chart-card">
+          <div className="terminal-chart-toolbar">
+            <div className="terminal-chart-group">
               {!isForeign && (
                 <button
                   onClick={() => setChartMode('minute')}
-                  className={`px-2 py-0.5 text-[10px] rounded ${
-                    chartMode === 'minute'
-                      ? 'bg-accent-blue text-white'
-                      : 'text-text-secondary hover:text-text-primary bg-bg-primary'
-                  }`}
+                  aria-pressed={chartMode === 'minute'}
                 >
                   {t('stockdetail.chart.minute')}
                 </button>
               )}
               <button
                 onClick={() => setChartMode('kline')}
-                className={`px-2 py-0.5 text-[10px] rounded ${
-                  chartMode === 'kline' || isForeign
-                    ? 'bg-accent-blue text-white'
-                    : 'text-text-secondary hover:text-text-primary bg-bg-primary'
-                }`}
+                aria-pressed={chartMode === 'kline'}
               >
                 {t('stockdetail.chart.kline')}
               </button>
             </div>
-            <div className="flex gap-0.5 flex-wrap justify-end">
+            {chartMode === 'kline' && <div className="terminal-chart-group">
               {periods.map((p) => (
                 <button
-                  key={p.key}
-                  onClick={() => setPeriod(p.key)}
-                  className={`px-2 py-0.5 text-[10px] rounded ${
-                    period === p.key
-                      ? 'bg-accent-blue text-white'
-                      : 'text-text-secondary hover:text-text-primary bg-bg-primary'
-                  }`}
+                  key={p}
+                  onClick={() => setPeriod(p)}
+                  aria-pressed={period === p}
                 >
-                  {p.label}
+                  {t(`stockdetail.period.${p}`)}
                 </button>
               ))}
-            </div>
+            </div>}
           </div>
           {!isForeign && chartMode === 'minute' ? (
             minuteLoading ? (
@@ -319,31 +285,27 @@ export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
             <SkeletonChart height={420} />
           ) : (
             <>
-              <div className="flex items-center gap-1 flex-wrap mb-2">
-                <span className="text-[10px] text-text-secondary/50 mr-1">{t('stockdetail.chart.indicator')}:</span>
+              <div className="terminal-chart-toolbar terminal-chart-indicators">
+                <span>{t('stockdetail.chart.indicator')}</span>
+                <div className="terminal-chart-group">
                 {([
                   { key: 'ma' as const, label: 'MA', active: showMA, disabled: false, onClick: () => setShowMA(!showMA) },
                   { key: 'boll' as const, label: 'BOLL', active: showBoll, disabled: !crossKlineData.some((d: any) => d.boll_mid != null), onClick: () => setShowBoll(!showBoll) },
                   { key: 'macd' as const, label: 'MACD', active: sub === 'macd', disabled: !crossKlineData.some((d: any) => d.dif != null), onClick: () => setSub(sub === 'macd' ? null : 'macd') },
                   { key: 'kdj' as const, label: 'KDJ', active: sub === 'kdj', disabled: !crossKlineData.some((d: any) => d.kdj_k != null), onClick: () => setSub(sub === 'kdj' ? null : 'kdj') },
                   { key: 'rsi' as const, label: 'RSI', active: sub === 'rsi', disabled: !crossKlineData.some((d: any) => d.rsi6 != null), onClick: () => setSub(sub === 'rsi' ? null : 'rsi') },
-                  ...(!isForeign ? [{ key: 'chip' as const, label: t('stockdetail.chart.chip'), active: showChip, disabled: !(cyqData && cyqData.chips && cyqData.chips.length > 0) && crossKlineData.length < 20, onClick: () => setShowChip(!showChip) }] : []),
+                   ...(!isForeign ? [{ key: 'chip' as const, label: t('stockdetail.chart.chip'), active: showChip, disabled: !crossKlineData.length, onClick: () => setShowChip(!showChip) }] : []),
                 ]).map((btn) => (
                   <button
                     key={btn.key}
                     onClick={btn.onClick}
                     disabled={btn.disabled}
-                    className={`px-2 py-0.5 text-[10px] rounded ${
-                      btn.disabled
-                        ? 'text-text-secondary/25 cursor-not-allowed bg-bg-primary'
-                        : btn.active
-                          ? 'bg-accent-blue text-white'
-                          : 'text-text-secondary/50 hover:text-text-secondary bg-bg-primary'
-                    }`}
+                    aria-pressed={btn.active}
                   >
                     {btn.label}
                   </button>
                 ))}
+                </div>
               </div>
               <KLineChart
                 data={crossKlineData}
@@ -351,34 +313,18 @@ export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
                 error={crossKlineError}
                 cyqData={isForeign ? null : cyqData}
                 showMA={showMA}
-                onToggleMA={() => setShowMA(!showMA)}
                 showBoll={showBoll}
-                onToggleBoll={() => setShowBoll(!showBoll)}
                 showChip={showChip && !isForeign}
-                onToggleChip={() => setShowChip(!showChip)}
-                sub={sub}
-                onToggleSub={(key) => setSub(sub === key ? null : key)}
+                subIndicators={sub ? [sub] : []}
               />
             </>
           )}
         </div>
 
-        {/* Bid/Ask Depth Panel — A-share only */}
-        {crossQuote && !isForeign && (
-          <div className="card">
-            <h3 className="text-xs font-semibold text-text-secondary mb-3 uppercase tracking-wider">{t('stockdetail.depth.panel')}</h3>
-            <div className="flex gap-4">
-              <div className="flex-1 min-w-0">
-                <DepthPanel quote={quote as StockQuote} />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* O/H/L/Volume/Amount stats — all markets */}
         {crossQuote && (
+          <aside className="terminal-detail-side">
           <div className="card">
-            <h3 className="text-xs font-semibold text-text-secondary mb-3 uppercase tracking-wider">{t('stockdetail.quote.title')}</h3>
+            <h2>{t('stockdetail.quote.title')}</h2>
             <div className="grid grid-cols-3 gap-x-3 gap-y-1.5 text-xs">
               <div>
                 <span className="text-text-secondary">{t('stockdetail.quote.open')}</span>
@@ -414,7 +360,15 @@ export default function StockDetail({ code, onBack, onChatWithAI }: Props) {
               )}
             </div>
           </div>
+          {!isForeign && (
+            <div className="card">
+              <h2>{t('stockdetail.depth.panel')}</h2>
+              <DepthPanel quote={crossQuote} />
+            </div>
+          )}
+          </aside>
         )}
+        </div>
 
         {/* Fundamental data — A-share + US */}
         {!isForeign && brief && (

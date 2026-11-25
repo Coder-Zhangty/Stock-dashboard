@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import type { StockQuote, KLineItem, NewsItem, WatchlistItem, StockSearchResult, StockBrief, MinuteBar, FundFlowItem, CyqData, IndexItem, SentimentResult } from '../types'
+import type { Market } from '../components/MarketSwitcher'
+import { useRealtimeQuotes } from './useRealtimeQuotes'
+import { chooseNewerQuote } from '../lib/quoteSnapshot'
 import {
   fetchSpotList,
   fetchQuote,
   fetchKLine,
   fetchNews,
   fetchWatchlist,
-  fetchBatchQuotes,
   addToWatchlist as apiAddWatchlist,
   removeFromWatchlist as apiRemoveWatchlist,
   searchStocks,
@@ -37,134 +39,127 @@ import {
   fetchUSSpot,
 } from '../services/api'
 
-export function useSpotList(sortBy = '', sortOrder = 'desc', filters: Record<string, number> = {}) {
-  const [data, setData] = useState<StockQuote[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
-  const pageSize = 100
-
-  const loadPage = useCallback(async (p: number) => {
-    setError(null)
-    try {
-      const res = await fetchSpotList(p, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-      setPage(p)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [sortBy, sortOrder, JSON.stringify(filters)])
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore) return
-    const nextPage = page + 1
-    if ((nextPage - 1) * pageSize >= total) return
-    setLoadingMore(true)
-    try {
-      const res = await fetchSpotList(nextPage, pageSize, sortBy, sortOrder, filters)
-      setData(prev => [...prev, ...(res.data || [])])
-      setTotal(res.total || 0)
-      setPage(nextPage)
-    } catch {
-      // silent on load more
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [page, total, loadingMore, sortBy, sortOrder, JSON.stringify(filters)])
-
-  const refresh = useCallback(async () => {
-    setError(null)
-    try {
-      const res = await fetchSpotList(page, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [page, sortBy, sortOrder, JSON.stringify(filters)])
-
-  // Incremental price update: only sync prices, keep list order/position
-  const updatePrices = useCallback(async () => {
-    if (data.length === 0) return
-    try {
-      const codes = data.map((s: StockQuote) => s.code)
-      const quotes = await fetchBatchQuotes(codes)
-      if (Object.keys(quotes).length === 0) return
-      setData((prev: StockQuote[]) => prev.map((s: StockQuote) => {
-        const q = quotes[s.code]
-        if (!q) return s
-        return { ...s, latest_price: q.latest_price ?? s.latest_price, change_pct: q.change_pct ?? s.change_pct, volume: q.volume ?? s.volume, amount: q.amount ?? s.amount }
-      }))
-    } catch {
-      // silent on incremental update
-    }
-  }, [data.length])
-
-  useEffect(() => {
-    loadPage(1).then(() => setLoading(false))
-  }, [loadPage])
-
-  return { data, loading, loadingMore, error, page, total, pageSize, refresh, updatePrices, loadPage, loadMore }
+const SPOT_LOADERS = { CN: fetchSpotList, HK: fetchHKSpot, US: fetchUSSpot }
+const KLINE_LOADERS = { CN: fetchKLine, HK: fetchHKKLine, US: fetchUSKLine }
+const SPOT_PAGE_SIZE = 100
+const EMPTY_SPOT = {
+  query: '', data: [] as StockQuote[], page: 1, total: 0,
+  loading: true, loadingMore: false, error: null as string | null,
 }
 
-export function useStockQuote(code: string | null) {
-  const [quote, setQuote] = useState<StockQuote | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function useSpotList(market: Market, sortBy: string, sortOrder: string, filters: Record<string, number>, enabled = true) {
+  const filterKey = market === 'CN' ? JSON.stringify(filters) : '{}'
+  const query = `${market}:${sortBy}:${sortOrder}:${filterKey}`
+  const [result, setResult] = useState(EMPTY_SPOT)
+  const current = result.query === query ? result : EMPTY_SPOT
+  const request = useRef(0)
+  const paging = useRef(false)
+
+  const load = useCallback(async (page: number, append = false) => {
+    if (!enabled || (append && paging.current)) return
+    paging.current = true
+    const id = ++request.current
+    setResult((previous) => ({
+      ...(previous.query === query ? previous : EMPTY_SPOT),
+      query, loading: !append, loadingMore: append, error: null,
+    }))
+    try {
+      const response = await SPOT_LOADERS[market](page, SPOT_PAGE_SIZE, sortBy, sortOrder, JSON.parse(filterKey))
+      if (request.current !== id) return
+      setResult((previous) => ({
+        query, page, total: response.total,
+        data: append ? [...previous.data, ...response.data] : response.data,
+        loading: false, loadingMore: false, error: null,
+      }))
+    } catch (error) {
+      if (request.current === id) {
+        setResult((previous) => ({
+          ...previous, loading: false, loadingMore: false,
+          error: error instanceof Error ? error.message : '获取行情失败',
+        }))
+      }
+    } finally {
+      if (request.current === id) paging.current = false
+    }
+  }, [enabled, filterKey, market, query, sortBy, sortOrder])
 
   useEffect(() => {
-    if (!code) return
-    let active = true
-    setLoading(true)
-    setError(null)
+    void load(1)
+    return () => { request.current++; paging.current = false }
+  }, [load])
 
-    const load = async (isPoll: boolean) => {
+  return {
+    ...current, pageSize: SPOT_PAGE_SIZE,
+    loadPage: load,
+    refresh: () => load(current.page),
+    loadMore: () => {
+      if (!current.loading && current.page * SPOT_PAGE_SIZE < current.total) {
+        void load(current.page + 1, true)
+      }
+    },
+  }
+}
+
+async function loadStockQuote(market: Market, code: string): Promise<StockQuote> {
+  if (market === 'CN') {
+    const quote = await fetchQuote(code)
+    if ('error' in quote) throw new Error(quote.error)
+    return quote
+  }
+  const response = await (market === 'HK' ? fetchHKQuote(code) : fetchUSQuote(code))
+  if (!response.data) throw new Error(response.error ?? '获取报价失败')
+  return response.data
+}
+
+export function useStockQuote(market: Market, code: string, enabled = true) {
+  const key = `${market}:${code}`
+  const [result, setResult] = useState<{ key: string; quote: StockQuote | null; error: string | null }>()
+
+  useEffect(() => {
+    if (!enabled) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const load = async () => {
       try {
-        const data = await fetchQuote(code)
-        if (!active || data.error) return
-        setQuote(data)
-      } catch (e) {
-        if (active) setError(e instanceof Error ? e.message : '获取报价失败')
+        const quote = await loadStockQuote(market, code)
+        if (active) setResult((previous) => ({
+          key, quote: chooseNewerQuote(previous?.key === key ? previous.quote : null, quote), error: null,
+        }))
+      } catch (error) {
+        if (active) setResult((previous) => ({
+          key, quote: previous?.key === key ? previous.quote : null,
+          error: error instanceof Error ? error.message : '获取报价失败',
+        }))
       } finally {
-        if (active && !isPoll) setLoading(false)
+        if (active) timer = setTimeout(load, market === 'US' ? 10000 : 5000)
       }
     }
+    void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [market, code, key, enabled])
 
-    load(false)
-    const interval = setInterval(() => load(true), 5000)
-    return () => { active = false; clearInterval(interval) }
-  }, [code])
-
-  return { quote, loading, error }
+  return enabled && result?.key === key ? { ...result, loading: false } : { quote: null, error: null, loading: enabled }
 }
 
-export function useKLine(code: string | null, period = 'daily') {
-  const [data, setData] = useState<KLineItem[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function useKLine(market: Market, code: string, period: string, enabled = true, count = 120) {
+  const key = `${market}:${code}:${period}:${count}`
+  const [result, setResult] = useState<{ key: string; data: KLineItem[]; error: string | null }>()
 
   useEffect(() => {
-    if (!code) return
+    if (!enabled) return
     let active = true
-    setLoading(true)
-    setError(null)
-    fetchKLine(code, period).then((res) => {
-      if (active) setData(res.data || [])
-      if (active) setLoading(false)
-    }).catch((e) => {
-      if (active) setError(e instanceof Error ? e.message : '获取K线失败')
-      if (active) setLoading(false)
+    KLINE_LOADERS[market](code, period, count).then((response) => {
+      if (active) setResult({ key, data: response.data ?? [], error: null })
+    }).catch((error) => {
+      if (active) setResult({ key, data: [], error: error instanceof Error ? error.message : '获取K线失败' })
     })
     return () => { active = false }
-  }, [code, period])
+  }, [market, code, period, count, key, enabled])
 
-  return { data, loading, error }
+  return result?.key === key ? { ...result, loading: false } : { data: [], error: null, loading: enabled }
 }
 
-export function useNews() {
+export function useNews(enabled = true) {
   const [data, setData] = useState<NewsItem[]>([])
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -204,7 +199,7 @@ export function useNews() {
     }
   }, [data.length, loadingMore, hasMore])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { if (enabled) void load() }, [enabled, load])
 
   const silentReload = useCallback(async () => {
     setRefreshing(true)
@@ -239,8 +234,9 @@ export function useWatchlist() {
   useEffect(() => { load() }, [load])
 
   const add = async (code: string, name: string, market = 'SH') => {
-    await apiAddWatchlist(code, name, market)
-    load()
+    const result = await apiAddWatchlist(code, name, market)
+    if (!result.ok) throw new Error(result.error ?? '获取自选股失败')
+    await load()
   }
 
   const remove = async (code: string) => {
@@ -251,27 +247,36 @@ export function useWatchlist() {
   return { data, loading, error, add, remove, reload: load }
 }
 
-export function useWatchlistQuotes(codes: string[]) {
+export function useWatchlistQuotes(items: WatchlistItem[]) {
+  const cnCodes = items.filter((item) => item.market !== 'HK' && item.market !== 'US').map((item) => item.code)
+  const hk = items.filter((item) => item.market === 'HK').map((item) => item.code).join(',')
+  const us = items.filter((item) => item.market === 'US').map((item) => item.code).join(',')
+  const cn = useRealtimeQuotes(cnCodes)
   const [quotes, setQuotes] = useState<Record<string, Partial<StockQuote>>>({})
-  const [loading, setLoading] = useState(false)
 
   useEffect(() => {
-    if (!codes.length) {
-      setQuotes({})
-      return
-    }
     let active = true
-    setLoading(true)
-    fetchBatchQuotes(codes).then((data) => {
-      if (active) setQuotes(data || {})
-      if (active) setLoading(false)
-    }).catch(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
-  }, [codes.join(',')])
+    let timer: ReturnType<typeof setTimeout>
+    setQuotes({})
+    const load = async () => {
+      const responses = await Promise.allSettled([
+        hk ? fetchHKBatchQuotes(hk.split(',')) : null,
+        us ? fetchUSBatchQuotes(us.split(',')) : null,
+      ])
+      if (!active) return
+      const next = Object.assign({}, ...responses.map(
+        (response) => response.status === 'fulfilled' ? response.value?.data : undefined,
+      )) as Record<string, Partial<StockQuote>>
+      setQuotes((previous) => Object.fromEntries(Object.entries({ ...previous, ...next }).map(([code, quote]) => [
+        code, next[code] ? chooseNewerQuote(previous[code], quote) : { ...quote, stale: true },
+      ])))
+      timer = setTimeout(load, 10000)
+    }
+    if (hk || us) void load()
+    return () => { active = false; clearTimeout(timer) }
+  }, [hk, us])
 
-  return { quotes, loading }
+  return { quotes: { ...quotes, ...cn.quotes }, connected: cn.connected }
 }
 
 export function useStockBrief(code: string | null) {
@@ -316,11 +321,12 @@ export function useStockSearch() {
   return { results, search, clear: () => setResults([]) }
 }
 
-export function useIndices() {
+export function useIndices(enabled = true) {
   const [data, setData] = useState<IndexItem[]>([])
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async () => {
+    if (!enabled) return
     setLoading(true)
     try {
       const res = await fetchIndices()
@@ -330,18 +336,19 @@ export function useIndices() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => { load() }, [load])
 
   return { data, loading, reload: load }
 }
 
-export function useBreadth() {
+export function useBreadth(enabled = true) {
   const [data, setData] = useState<{ up: number; down: number; flat: number; total: number }>({ up: 0, down: 0, flat: 0, total: 0 })
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async () => {
+    if (!enabled) return
     setLoading(true)
     try {
       const res = await fetchBreadth()
@@ -351,17 +358,18 @@ export function useBreadth() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => { load() }, [load])
 
   return { data, loading, reload: load }
 }
 
-export function useMarketTurnover() {
+export function useMarketTurnover(enabled = true) {
   const [data, setData] = useState<{ sh_total: number; sz_total: number; total: number }>({ sh_total: 0, sz_total: 0, total: 0 })
 
   useEffect(() => {
+    if (!enabled) return
     let active = true
     const load = async () => {
       try {
@@ -372,15 +380,16 @@ export function useMarketTurnover() {
     load()
     const interval = setInterval(load, 60000)
     return () => { active = false; clearInterval(interval) }
-  }, [])
+  }, [enabled])
 
   return { data }
 }
 
-export function useNorthboundFlow() {
+export function useNorthboundFlow(enabled = true) {
   const [data, setData] = useState<{ sh_net: number; sz_net: number; total_net: number; date: string }>({ sh_net: 0, sz_net: 0, total_net: 0, date: '' })
 
   useEffect(() => {
+    if (!enabled) return
     let active = true
     const load = async () => {
       try {
@@ -391,12 +400,12 @@ export function useNorthboundFlow() {
     load()
     const interval = setInterval(load, 60000)
     return () => { active = false; clearInterval(interval) }
-  }, [])
+  }, [enabled])
 
   return { data }
 }
 
-export function useNewsSummary() {
+export function useNewsSummary(loadOnMount = true) {
   const [summary, setSummary] = useState<string>('')
   const [enabled, setEnabled] = useState<boolean>(true)
   const [loading, setLoading] = useState(false)
@@ -418,7 +427,7 @@ export function useNewsSummary() {
     }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { if (loadOnMount) void load() }, [loadOnMount, load])
 
   const toggle = useCallback(async () => {
     setToggling(true)
@@ -462,7 +471,7 @@ export function useStockSentiment(code: string | null, name: string) {
     let active = true
     setLoading(true)
     fetchStockSentiment(code, name).then((data) => {
-      if (active) setSentiment(data)
+      if (active) setSentiment(Array.isArray(data?.news) ? data : null)
       if (active) setLoading(false)
     }).catch(() => {
       if (active) setLoading(false)
@@ -482,6 +491,7 @@ export function useMinuteLine(code: string | null) {
   useEffect(() => {
     if (!code) return
     let active = true
+    let timer: ReturnType<typeof setTimeout>
     setLoading(true)
 
     const load = async (isPoll: boolean) => {
@@ -494,13 +504,15 @@ export function useMinuteLine(code: string | null) {
       } catch {
         // silent on poll errors
       } finally {
-        if (active && !isPoll) setLoading(false)
+        if (active) {
+          if (!isPoll) setLoading(false)
+          timer = setTimeout(() => void load(true), 3000)
+        }
       }
     }
 
     load(false)
-    const interval = setInterval(() => load(true), 1000)
-    return () => { active = false; clearInterval(interval) }
+    return () => { active = false; clearTimeout(timer) }
   }, [code])
 
   return { data, prevClose, minuteDate, loading }
@@ -566,11 +578,12 @@ export function useHKPopular() {
   return { data, loading }
 }
 
-export function useHKIndices() {
+export function useHKIndices(enabled = true) {
   const [data, setData] = useState<IndexItem[]>([])
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async () => {
+    if (!enabled) return
     setLoading(true)
     try {
       const res = await fetchHKIndices()
@@ -578,38 +591,11 @@ export function useHKIndices() {
     } catch { /* silent */ } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => { load() }, [load])
 
   return { data, loading, reload: load }
-}
-
-export function useHKQuote(code: string | null) {
-  const [data, setData] = useState<StockQuote | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    if (!code) return
-    let active = true
-    setLoading(true)
-    fetchHKQuote(code).then((res) => {
-      if (active) setData(res?.data ?? null)
-    }).catch(() => {
-      if (active) setData(null)
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetchHKQuote(code)
-        if (active) setData(res?.data ?? null)
-      } catch { /* poll silently */ }
-    }, 5000)
-    return () => { active = false; clearInterval(interval) }
-  }, [code])
-
-  return { data, loading }
 }
 
 // ── US Market Hooks ──
@@ -632,11 +618,12 @@ export function useUSPopular() {
   return { data, loading }
 }
 
-export function useUSIndices() {
+export function useUSIndices(enabled = true) {
   const [data, setData] = useState<IndexItem[]>([])
   const [loading, setLoading] = useState(false)
 
   const load = useCallback(async () => {
+    if (!enabled) return
     setLoading(true)
     try {
       const res = await fetchUSIndices()
@@ -644,196 +631,9 @@ export function useUSIndices() {
     } catch { /* silent */ } finally {
       setLoading(false)
     }
-  }, [])
+  }, [enabled])
 
   useEffect(() => { load() }, [load])
 
   return { data, loading, reload: load }
-}
-
-export function useUSQuote(symbol: string | null) {
-  const [data, setData] = useState<StockQuote | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    if (!symbol) return
-    let active = true
-    setLoading(true)
-    fetchUSQuote(symbol).then((res) => {
-      if (active) setData(res?.data ?? null)
-    }).catch(() => {
-      if (active) setData(null)
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetchUSQuote(symbol)
-        if (active) setData(res?.data ?? null)
-      } catch { /* poll silently */ }
-    }, 10000)
-    return () => { active = false; clearInterval(interval) }
-  }, [symbol])
-
-  return { data, loading }
-}
-
-export function useHKSpotList(sortBy = '', sortOrder = 'desc', filters: Record<string, number> = {}) {
-  const [data, setData] = useState<StockQuote[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
-  const pageSize = 100
-
-  const loadPage = useCallback(async (p: number) => {
-    setError(null)
-    try {
-      const res = await fetchHKSpot(p, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-      setPage(p)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [sortBy, sortOrder, JSON.stringify(filters)])
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore) return
-    const nextPage = page + 1
-    if ((nextPage - 1) * pageSize >= total) return
-    setLoadingMore(true)
-    try {
-      const res = await fetchHKSpot(nextPage, pageSize, sortBy, sortOrder, filters)
-      setData(prev => [...prev, ...(res.data || [])])
-      setTotal(res.total || 0)
-      setPage(nextPage)
-    } catch {
-      // silent on load more
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [page, total, loadingMore, sortBy, sortOrder, JSON.stringify(filters)])
-
-  const refresh = useCallback(async () => {
-    setError(null)
-    try {
-      const res = await fetchHKSpot(page, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [page, sortBy, sortOrder, JSON.stringify(filters)])
-
-  useEffect(() => {
-    loadPage(1).then(() => setLoading(false))
-  }, [loadPage])
-
-  return { data, loading, loadingMore, error, page, total, pageSize, refresh, loadPage, loadMore }
-}
-
-export function useUSSpotList(sortBy = '', sortOrder = 'desc', filters: Record<string, number> = {}) {
-  const [data, setData] = useState<StockQuote[]>([])
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
-  const pageSize = 100
-
-  const loadPage = useCallback(async (p: number) => {
-    setError(null)
-    try {
-      const res = await fetchUSSpot(p, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-      setPage(p)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [sortBy, sortOrder, JSON.stringify(filters)])
-
-  const loadMore = useCallback(async () => {
-    if (loadingMore) return
-    const nextPage = page + 1
-    if ((nextPage - 1) * pageSize >= total) return
-    setLoadingMore(true)
-    try {
-      const res = await fetchUSSpot(nextPage, pageSize, sortBy, sortOrder, filters)
-      setData(prev => [...prev, ...(res.data || [])])
-      setTotal(res.total || 0)
-      setPage(nextPage)
-    } catch {
-      // silent on load more
-    } finally {
-      setLoadingMore(false)
-    }
-  }, [page, total, loadingMore, sortBy, sortOrder, JSON.stringify(filters)])
-
-  const refresh = useCallback(async () => {
-    setError(null)
-    try {
-      const res = await fetchUSSpot(page, pageSize, sortBy, sortOrder, filters)
-      setData(res.data || [])
-      setTotal(res.total || 0)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '获取行情失败')
-    }
-  }, [page, sortBy, sortOrder, JSON.stringify(filters)])
-
-  useEffect(() => {
-    loadPage(1).then(() => setLoading(false))
-  }, [loadPage])
-
-  return { data, loading, loadingMore, error, page, total, pageSize, refresh, loadPage, loadMore }
-}
-
-// ── Cross-market K-line hooks ──
-
-export function useHKKLine(code: string | null, period = 'daily') {
-  const [data, setData] = useState<KLineItem[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!code) return
-    let active = true
-    setLoading(true)
-    setError(null)
-    fetchHKKLine(code, period).then((res) => {
-      if (active) setData(res?.data ?? [])
-    }).catch((err) => {
-      if (active) setError(err?.message ?? 'Failed to load')
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
-  }, [code, period])
-
-  return { data, loading, error }
-}
-
-export function useUSKLine(symbol: string | null, period = 'daily') {
-  const [data, setData] = useState<KLineItem[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!symbol) return
-    let active = true
-    setLoading(true)
-    setError(null)
-    fetchUSKLine(symbol, period).then((res) => {
-      if (active) setData(res?.data ?? [])
-    }).catch((err) => {
-      if (active) setError(err?.message ?? 'Failed to load')
-    }).finally(() => {
-      if (active) setLoading(false)
-    })
-    return () => { active = false }
-  }, [symbol, period])
-
-  return { data, loading, error }
 }

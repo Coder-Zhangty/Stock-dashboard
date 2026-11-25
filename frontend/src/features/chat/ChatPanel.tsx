@@ -64,7 +64,7 @@ export default function ChatPanel({ session, authLoading, stockContext, onStockC
   )
 }
 
-function LoginForm() {
+export function LoginForm({ onLogin }: { onLogin?: (input: { email: string; password: string }) => Promise<void> }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -76,14 +76,18 @@ function LoginForm() {
     setError(null)
     setLoading(true)
     try {
-      await login({ email: email.trim(), password })
-      window.location.reload()
+      const input = { email: email.trim(), password }
+      if (onLogin) await onLogin(input)
+      else {
+        await login(input)
+        window.location.reload()
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '登录失败')
     } finally {
       setLoading(false)
     }
-  }, [email, password])
+  }, [email, password, onLogin])
 
   return (
     <div className="chat-panel flex items-center justify-center h-full px-6">
@@ -117,7 +121,7 @@ function LoginForm() {
         <button
           type="submit"
           disabled={loading || !email.trim() || !password.trim()}
-          className="w-full py-2 bg-[rgb(var(--accent))] text-white text-sm font-medium rounded hover:opacity-90 disabled:opacity-50 transition"
+          className="w-full py-2 bg-[rgb(var(--accent-fill))] text-white text-sm font-medium rounded-full hover:opacity-90 disabled:opacity-50 transition"
         >
           {loading ? '登录中...' : '登录'}
         </button>
@@ -271,10 +275,10 @@ function AuthenticatedChat({
       const mode = workspaceSummary?.modeOptions[0]?.strategy
 
       if (editingMessage) {
-        await editMessage({ messageId: editingMessage.id, content: trimmed, model: activeModel, mode, marketContext })
+        await editMessage({ messageId: editingMessage.id, content: trimmed, model: activeModel ?? undefined, mode, marketContext })
         setEditingMessage(null)
       } else {
-        await sendMessage({ content: trimmed, model: activeModel, mode, attachments, marketContext })
+        await sendMessage({ content: trimmed, model: activeModel ?? undefined, mode, attachments, marketContext })
       }
       setDraft('')
 
@@ -306,7 +310,7 @@ function AuthenticatedChat({
           allowModelSwitch={catalog?.allowUserModelSwitch ?? false}
           modelGroups={modelGroups}
           currentProviderId={activeProviderId}
-          currentModel={activeModel}
+          currentModel={activeModel ?? undefined}
           onCreateConversation={createConversation}
           onModelChange={handleSelectModel}
           onOpenInfo={() => setInfoOpen(true)}

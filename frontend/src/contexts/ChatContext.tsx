@@ -21,6 +21,7 @@ export interface MarketContextState {
 export interface ChatContextValue {
   // Session
   isLoggedIn: boolean
+  userId: string | null
 
   // Conversations
   conversations: Conversation[]
@@ -59,8 +60,6 @@ export interface ChatContextValue {
   setMarketOverviewData: (data: { indices: Array<{ code: string; name: string; latest_price: number; change_pct: number }>; breadth: { up: number; down: number; flat: number; total: number }; turnover?: { sh_total: number; sz_total: number; total: number } | null; northbound?: { sh_net: number; sz_net: number; total_net: number; date: string } | null }) => void
 
   // Floating overlay
-  isOverlayOpen: boolean
-  setOverlayOpen: (open: boolean) => void
 
   // Draft
   draft: string
@@ -83,6 +82,7 @@ const asyncNoop = async () => {}
 
 const EMPTY_CONTEXT: ChatContextValue = {
   isLoggedIn: false,
+  userId: null,
   conversations: [],
   currentConversation: null,
   currentConversationId: '',
@@ -109,8 +109,6 @@ const EMPTY_CONTEXT: ChatContextValue = {
   marketContext: { type: 'none', label: '', data: null },
   setMarketContext: noop,
   setMarketOverviewData: noop,
-  isOverlayOpen: false,
-  setOverlayOpen: noop,
   draft: '',
   setDraft: noop,
   editingMessage: null,
@@ -141,7 +139,6 @@ function ChatProviderInner({ session, children }: { session: AuthSession; childr
   const workspace = useWorkspace({ setConversationDefaults: chat.setConversationDefaults })
 
   const [marketContext, setMarketContext] = useState<MarketContextState>({ type: 'none', label: '', data: null })
-  const [isOverlayOpen, setOverlayOpen] = useState(false)
   const marketOverviewRef = useRef<{ indices: Array<{ code: string; name: string; latest_price: number; change_pct: number }>; breadth: { up: number; down: number; flat: number; total: number }; turnover?: { sh_total: number; sz_total: number; total: number } | null; northbound?: { sh_net: number; sz_net: number; total_net: number; date: string } | null } | null>(null)
   const [draft, setDraft] = useState('')
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null)
@@ -273,6 +270,7 @@ function ChatProviderInner({ session, children }: { session: AuthSession; childr
 
   const value: ChatContextValue = useMemo(() => ({
     isLoggedIn: true,
+    userId: session.userId,
     conversations,
     currentConversation,
     currentConversationId,
@@ -299,8 +297,6 @@ function ChatProviderInner({ session, children }: { session: AuthSession; childr
     marketContext,
     setMarketContext,
     setMarketOverviewData,
-    isOverlayOpen,
-    setOverlayOpen,
     draft,
     setDraft,
     editingMessage,
@@ -313,7 +309,7 @@ function ChatProviderInner({ session, children }: { session: AuthSession; childr
     modelGroups, modelOptions, activeModel, activeProviderId, handleSelectModel,
     catalog, workspace.workspaceSummary, workspace.permissions, workspace.libraryItems,
     workspace.refreshWorkspace, workspace.handleUploadFiles,
-    marketContext, setMarketOverviewData, isOverlayOpen, draft, editingMessage,
+    marketContext, setMarketOverviewData, draft, editingMessage,
   ])
 
   return (

@@ -1,3 +1,5 @@
+import type { KLineItem, StockQuote, StockSearchResult } from '../types'
+
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim() ?? ''
 const fallbackBaseUrls = ['']
 
@@ -102,8 +104,8 @@ const _pending = new Map<string, Promise<any>>()
 export const requestJson = async <T>(path: string, options: RequestOptions = {}) => {
   const method = options.method || 'GET'
 
-  // Only dedup GET requests (POST/PUT/DELETE have side effects)
-  if (method === 'GET') {
+  const deduplicate = method === 'GET' && options.cache !== 'no-store'
+  if (deduplicate) {
     const dupKey = `GET:${path}`
     const pending = _pending.get(dupKey)
     if (pending) {
@@ -116,7 +118,7 @@ export const requestJson = async <T>(path: string, options: RequestOptions = {})
   }
 
   const fetchPromise = _doRequestJson<T>(path, options)
-  if (method === 'GET') {
+  if (deduplicate) {
     const dupKey = `GET:${path}`
     _pending.set(dupKey, fetchPromise)
     try {
@@ -288,12 +290,13 @@ export const fetchSpotList = (page = 1, page_size = 100, sort_by = '', sort_orde
   Object.entries(filters).forEach(([k, v]) => { if (v !== undefined && v !== null) params.set(k, String(v)) })
   return get<{ total: number; page: number; page_size: number; data: any[] }>(`/api/market/spot?${params.toString()}`)
 }
-export const fetchQuote = (code: string) => get<any>(`/api/market/quote/${code}`)
+export const fetchQuote = (code: string) =>
+  get<StockQuote | { error: string }>(`/api/market/quote/${encodeURIComponent(code)}`)
 export const fetchKLine = (code: string, period = 'daily', count = 120) =>
-  get<{ code: string; count: number; data: any[] }>(`/api/market/kline/${code}?period=${period}&count=${count}`)
+  get<{ code: string; count: number; data: KLineItem[] }>(`/api/market/kline/${encodeURIComponent(code)}?period=${period}&count=${count}`)
 export const fetchBatchQuotes = (codes: string[]) =>
-  get<Record<string, any>>(`/api/market/batch?codes=${codes.join(',')}`)
-export const searchStocks = (q: string) => get<any[]>(`/api/market/search?q=${encodeURIComponent(q)}`)
+  get<Record<string, Partial<StockQuote>>>(`/api/market/batch?codes=${encodeURIComponent(codes.join(','))}`)
+export const searchStocks = (q: string) => get<StockSearchResult[]>(`/api/market/search?q=${encodeURIComponent(q)}`)
 export const fetchMinuteLine = (code: string) => get<any>(`/api/market/minute/${code}`)
 export const fetchStockBrief = (code: string) => get<any>(`/api/market/brief/${code}`)
 export const fetchIndices = () => get<any[]>('/api/market/index')
@@ -318,9 +321,10 @@ export const fetchNorthboundFlow = () => get<{ sh_net: number; sz_net: number; t
 
 // ── HK Market API ──
 
-export const fetchHKQuote = (code: string) => get<{ data: any }>(`/api/market/hk/quote/${code}`)
+export const fetchHKQuote = (code: string) =>
+  get<{ data?: StockQuote; error?: string }>(`/api/market/hk/quote/${encodeURIComponent(code)}`)
 export const fetchHKBatchQuotes = (codes: string[]) =>
-  get<{ data: Record<string, any> }>(`/api/market/hk/batch?codes=${codes.join(',')}`)
+  get<{ data: Record<string, Partial<StockQuote>> }>(`/api/market/hk/batch?codes=${encodeURIComponent(codes.join(','))}`)
 export const fetchHKIndices = () => get<{ data: any[] }>('/api/market/hk/indices')
 export const fetchHKPopular = () => get<{ data: any[] }>('/api/market/hk/popular')
 export const fetchHKSpot = (page = 1, page_size = 100, sort_by = '', sort_order = 'desc', filters: Record<string, number> = {}) => {
@@ -330,17 +334,18 @@ export const fetchHKSpot = (page = 1, page_size = 100, sort_by = '', sort_order 
   return get<{ total: number; page: number; page_size: number; data: any[] }>(`/api/market/hk/spot?${params.toString()}`)
 }
 export const fetchHKKLine = (code: string, period = 'daily', count = 120) =>
-  get<{ data: any[] }>(`/api/market/hk/kline/${code}?period=${period}&count=${count}`)
+  get<{ data: KLineItem[] }>(`/api/market/hk/kline/${encodeURIComponent(code)}?period=${period}&count=${count}`)
 
 // ── US Market API ──
 
-export const fetchUSQuote = (symbol: string) => get<{ data: any }>(`/api/market/us/quote/${symbol}`)
+export const fetchUSQuote = (symbol: string) =>
+  get<{ data?: StockQuote; error?: string }>(`/api/market/us/quote/${encodeURIComponent(symbol)}`)
 export const fetchUSBatchQuotes = (symbols: string[]) =>
-  get<{ data: Record<string, any> }>(`/api/market/us/batch?symbols=${symbols.join(',')}`)
+  get<{ data: Record<string, Partial<StockQuote>> }>(`/api/market/us/batch?symbols=${encodeURIComponent(symbols.join(','))}`)
 export const fetchUSIndices = () => get<{ data: any[] }>('/api/market/us/indices')
 export const fetchUSPopular = () => get<{ data: any[] }>('/api/market/us/popular')
 export const fetchUSKLine = (symbol: string, period = 'daily', count = 120) =>
-  get<{ data: any[] }>(`/api/market/us/kline/${symbol}?period=${period}&count=${count}`)
+  get<{ data: KLineItem[] }>(`/api/market/us/kline/${encodeURIComponent(symbol)}?period=${period}&count=${count}`)
 export const fetchUSSpot = (page = 1, page_size = 100, sort_by = '', sort_order = 'desc', filters: Record<string, number> = {}) => {
   const params = new URLSearchParams({ page: String(page), page_size: String(page_size) })
   if (sort_by) { params.set('sort_by', sort_by); params.set('sort_order', sort_order) }
@@ -358,5 +363,5 @@ export const fetchExtractedNews = (url: string) =>
 
 export const fetchWatchlist = () => get<any[]>('/api/watchlist')
 export const addToWatchlist = (code: string, name: string, market = 'SH') =>
-  post<any>('/api/watchlist', { code, name, market })
+  post<{ ok: boolean; error?: string }>('/api/watchlist', { code, name, market })
 export const removeFromWatchlist = (code: string) => del<any>(`/api/watchlist/${code}`)

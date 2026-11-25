@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -49,7 +50,8 @@ POPULAR_US = [
 
 async def _yfinance_quote(symbol: str) -> dict[str, Any] | None:
     """Fetch a single US stock quote via Yahoo Finance v8 API."""
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+    yahoo_symbol = symbol.replace(".", "-")
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"
     params = {"range": "1d", "interval": "1m"}
     try:
         async with httpx.AsyncClient(timeout=15, headers=US_HEADERS) as client:
@@ -64,6 +66,9 @@ async def _yfinance_quote(symbol: str) -> dict[str, Any] | None:
         result = data["chart"]["result"][0]
         meta = result["meta"]
         price = meta.get("regularMarketPrice", 0)
+        if not price:
+            return None
+        quote_ts = meta.get("regularMarketTime")
         prev = meta.get("chartPreviousClose", meta.get("previousClose", 0))
         change = price - prev if price and prev else 0
         pct = (change / prev * 100) if prev else 0
@@ -83,12 +88,14 @@ async def _yfinance_quote(symbol: str) -> dict[str, Any] | None:
             "turnover": 0,
             "market": "US",
             "currency": meta.get("currency", "USD"),
+            "source": "yahoo",
+            "quote_at": datetime.fromtimestamp(quote_ts, timezone.utc).isoformat() if quote_ts else None,
             "market_cap": meta.get("marketCap", 0),
             "pe": meta.get("trailingPE", 0),
             "high_52w": meta.get("fiftyTwoWeekHigh", 0),
             "low_52w": meta.get("fiftyTwoWeekLow", 0),
         }
-    except (KeyError, IndexError, TypeError) as e:
+    except (KeyError, IndexError, TypeError, ValueError, OverflowError) as e:
         logger.debug("Yahoo parse error for %s: %s", symbol, e)
         return None
 
@@ -149,25 +156,30 @@ async def get_us_popular() -> list[dict[str, Any]]:
     return results
 
 
-async def get_us_kline(symbol: str, period: str = "daily", count: int = 120) -> list[dict[str, Any]]:
+async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, forward: bool = False) -> list[dict[str, Any]]:
     """Fetch US stock K-line data from Yahoo Finance (cached 5min)."""
-    cache_key = f"us_kline:{symbol}:{period}:{count}"
-    cached = _get_cached(cache_key, 300.0)
+    cache_key = f"us_kline:{symbol}:{period}:{count}:{forward}"
+    cached = _get_cached(cache_key, 45.0 if period == "1min" else 300.0)
     if cached is not None:
         return cached
 
-    interval_map = {"daily": "1d", "weekly": "1wk", "monthly": "1mo"}
+    interval_map = {"daily": "1d", "weekly": "1wk", "monthly": "1mo",
+                     "1min": "1m", "5min": "5m", "15min": "15m", "30min": "30m", "60min": "60m"}
     interval = interval_map.get(period, "1d")
 
     # Map count to approximate range
-    if period == "daily":
-        range_str = "6mo" if count <= 130 else "1y"
+    intraday = period.endswith("min")
+    if intraday:
+        range_str = "5d" if period == "1min" else "60d"
+    elif period == "daily":
+        range_str = "6mo" if count <= 130 else "2y" if count <= 500 else "5y" if count <= 1_300 else "10y"
     elif period == "weekly":
         range_str = "2y"
     else:
         range_str = "5y"
 
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+    yahoo_symbol = symbol if symbol.endswith(".HK") else symbol.replace(".", "-")
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"
     params = {"range": range_str, "interval": interval}
     try:
         async with httpx.AsyncClient(timeout=15, headers=US_HEADERS) as client:
@@ -187,6 +199,7 @@ async def get_us_kline(symbol: str, period: str = "daily", count: int = 120) -> 
         lows = quotes.get("low", [])
         closes = quotes.get("close", [])
         volumes = quotes.get("volume", [])
+        adjusted = result["indicators"].get("adjclose", [{}])[0].get("adjclose", [])
     except (KeyError, IndexError, TypeError) as e:
         logger.debug("US kline parse error for %s: %s", symbol, e)
         return []
@@ -196,12 +209,17 @@ async def get_us_kline(symbol: str, period: str = "daily", count: int = 120) -> 
     results: list[dict[str, Any]] = []
     for i, ts in enumerate(timestamps):
         try:
+            stamp = datetime.fromtimestamp(ts, tz=timezone.utc)
+            multiplier = adjusted[i] / closes[i] if forward and i < len(adjusted) and adjusted[i] and closes[i] else 1
+            if forward and (i >= len(adjusted) or not adjusted[i] or not closes[i]):
+                continue
             results.append({
-                "trade_date": datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d"),
-                "open": round(opens[i], 2) if opens[i] is not None else 0,
-                "close": round(closes[i], 2) if closes[i] is not None else 0,
-                "high": round(highs[i], 2) if highs[i] is not None else 0,
-                "low": round(lows[i], 2) if lows[i] is not None else 0,
+                "trade_date": stamp.strftime("%Y-%m-%d %H:%M:%S" if intraday else "%Y-%m-%d"),
+                "timestamp": ts * 1000,
+                "open": (opens[i] or 0) * multiplier,
+                "close": (closes[i] or 0) * multiplier,
+                "high": (highs[i] or 0) * multiplier,
+                "low": (lows[i] or 0) * multiplier,
                 "volume": volumes[i] or 0,
                 "amount": 0,
             })

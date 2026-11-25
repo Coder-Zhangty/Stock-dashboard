@@ -4,14 +4,20 @@ import asyncio
 import logging
 import re
 import time
-from datetime import datetime
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
-from app.core.database import get_connection
+from app.core.database import get_connection, get_db
+from app.services.quote_metadata import east_asia_quote_time
 
 logger = logging.getLogger(__name__)
+
+# A future OpenD adapter can provide its latest pushed snapshots through this
+# hook; unavailable symbols continue through Tencent and Sina.
+preferred_quote_source: Callable[[list[str]], Awaitable[dict[str, dict[str, Any]]]] | None = None
 
 # ── In-memory TTL cache ──
 _cache: dict[str, tuple[float, Any]] = {}
@@ -90,18 +96,17 @@ def _parse_sina_quote(line: str) -> dict[str, Any] | None:
         except (ValueError, IndexError):
             return 0
 
-    # Parse 5-level bid/ask: parts 10-19 are bid1_price,bid1_vol,...,bid5_vol
-    # parts 20-29 are ask1_price,ask1_vol,...,ask5_vol
+    # Sina sends size before price for each level.
     bids = []
     asks = []
     if len(parts) >= 30:
         for i in range(5):
-            bp = _f(10 + i * 2)
-            bv = _f(11 + i * 2)
+            bv = _f(10 + i * 2)
+            bp = _f(11 + i * 2)
             if bp > 0:
                 bids.append({"price": round(bp, 2), "volume": int(bv)})
-            ap = _f(20 + i * 2)
-            av = _f(21 + i * 2)
+            av = _f(20 + i * 2)
+            ap = _f(21 + i * 2)
             if ap > 0:
                 asks.append({"price": round(ap, 2), "volume": int(av)})
 
@@ -117,6 +122,7 @@ def _parse_sina_quote(line: str) -> dict[str, Any] | None:
         "bids": bids,
         "asks": asks,
         "date": parts[30] if len(parts) > 30 else "",
+        "quote_at": east_asia_quote_time(f"{parts[30]} {parts[31]}", "%Y-%m-%d %H:%M:%S"),
     }
 
 
@@ -132,10 +138,12 @@ async def _sina_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
         text = resp.text
 
     results = {}
-    for i, line in enumerate(text.strip().splitlines()):
+    codes_by_symbol = dict(zip(symbols, codes))
+    for line in text.strip().splitlines():
+        match = re.match(r"var hq_str_(\w+)=", line)
+        code = codes_by_symbol.get(match.group(1)) if match else None
         data = _parse_sina_quote(line)
-        if data and i < len(codes):
-            code = codes[i]
+        if code and data and data["latest_price"] > 0:
             prev = data["prev_close"]
             price = data["latest_price"]
             change = price - prev if prev else 0
@@ -164,6 +172,8 @@ async def _sina_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 "circulating_market_cap": 0,
                 "bids": data.get("bids", []),
                 "asks": data.get("asks", []),
+                "source": "sina",
+                "quote_at": data["quote_at"],
             }
     return results
 
@@ -173,7 +183,7 @@ async def _tencent_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
     if not codes:
         return {}
     symbols = [_tencent_symbol(c) for c in codes]
-    url = f"http://qt.gtimg.cn/q={','.join(symbols)}"
+    url = f"https://qt.gtimg.cn/q={','.join(symbols)}"
     try:
         async with httpx.AsyncClient(timeout=20, headers=TENCENT_HEADERS) as client:
             resp = await client.get(url)
@@ -202,12 +212,11 @@ async def _tencent_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
         try:
             code = parts[2].strip()
             if code not in codes:
-                if i < len(codes):
-                    code = codes[i]
-                else:
-                    continue
+                continue
             name = parts[1]
             price = _f(3)
+            if price <= 0:
+                continue
             prev = _f(4)
             change = price - prev if prev else 0
             pct = (change / prev * 100) if prev else 0
@@ -233,6 +242,12 @@ async def _tencent_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
                 "amplitude": _f(43),
                 "total_market_cap": _f(45),
                 "circulating_market_cap": _f(44),
+                "bids": [{"price": _f(idx), "volume": int(_f(idx + 1) * 100)}
+                         for idx in range(9, 19, 2) if _f(idx) > 0],
+                "asks": [{"price": _f(idx), "volume": int(_f(idx + 1) * 100)}
+                         for idx in range(19, 29, 2) if _f(idx) > 0],
+                "source": "tencent",
+                "quote_at": east_asia_quote_time(parts[30], "%Y%m%d%H%M%S"),
             }
         except (ValueError, IndexError) as e:
             logger.debug("Tencent parse error for line %d: %s", i, e)
@@ -241,75 +256,50 @@ async def _tencent_batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
 
 
 async def batch_quotes(codes: list[str]) -> dict[str, dict[str, Any]]:
-    """Fetch quotes for a list of stock codes. Tries Tencent first (rich data), falls back to Sina.
-    Results cached for 3 seconds (real-time quote TTL)."""
-    cache_key = f"batch_quotes:{','.join(sorted(codes))}"
+    """Fetch current snapshots with per-symbol fallback and a three-second cache."""
+    codes = sorted(set(codes))
+    if not codes:
+        return {}
+    cache_key = f"batch_quotes:{','.join(codes)}"
     cached = _get_cached(cache_key, 3.0)
     if cached is not None:
         return cached
 
-    # Try Tencent first (richer data: PE/PB/market cap/amplitude etc.)
-    try:
-        results = await _tencent_batch_quotes(codes)
-        if results:
-            _set_cache(cache_key, results)
-            return results
-    except Exception as e:
-        logger.warning("Tencent batch quotes failed: %s", e)
+    results: dict[str, dict[str, Any]] = {}
+    for source in (preferred_quote_source, _tencent_batch_quotes, _sina_batch_quotes):
+        missing = [code for code in codes if code not in results]
+        if not missing:
+            break
+        if source is None:
+            continue
+        try:
+            quotes = await source(missing)
+            results.update((code, quotes[code]) for code in missing if quotes.get(code, {}).get("latest_price", 0) > 0)
+        except Exception as e:
+            logger.warning("Quote source %s failed: %s", getattr(source, "__name__", type(source).__name__), e)
 
-    # Fallback to Sina
-    try:
-        results = await _sina_batch_quotes(codes)
-        if results:
-            _set_cache(cache_key, results)
-            return results
-    except Exception as e:
-        logger.warning("Sina batch quotes failed: %s", e)
-
-    logger.error("All quote sources failed for %d codes", len(codes))
-    return {}
+    if results:
+        _set_cache(cache_key, results)
+    else:
+        logger.warning("All quote sources failed for %d codes", len(codes))
+    return results
 
 
 async def get_stock_quote(code: str, market: str = "SH") -> dict[str, Any]:
-    # Check stock_list cache first (5s TTL)
-    conn = get_connection()
-    row = conn.execute(
-        "SELECT code, name, market, latest_price, prev_close, change_pct, change_amount, "
-        "open, high, low, volume, amount, turnover, snapshot_at FROM stock_list WHERE code=?",
-        (code,)
-    ).fetchone()
-    conn.close()
-
-    if row and row["snapshot_at"]:
+    # The batch cache keeps source, quote time and depth; the database is a fallback.
+    quotes = await batch_quotes([code])
+    if code in quotes:
         try:
-            snap_time = datetime.fromisoformat(row["snapshot_at"])
-            age = (datetime.now() - snap_time).total_seconds()
-            if age < 5:
-                result = _row_to_quote(row)
-                result["bids"] = []; result["asks"] = []
-                return result
-        except (ValueError, TypeError):
-            pass
+            await _persist_quotes_to_db({code: quotes[code]})
+        except Exception:
+            logger.exception("Could not cache quote for %s", code)
+        return quotes[code]
 
-    # Cache miss or stale — fetch from Tencent/Sina (batch_quotes prefers Tencent for rich data)
-    try:
-        results = await batch_quotes([code])
-        if code in results:
-            q = results[code]
-            await _persist_quotes_to_db({code: q})
-            return q
-        if row:
-            result = _row_to_quote(row)
-            result["bids"] = []; result["asks"] = []
-            return result
-        return {"error": f"Stock {code} not found"}
-    except Exception as e:
-        logger.error("fetch quote error for %s: %s", code, e)
-        if row:
-            result = _row_to_quote(row)
-            result["bids"] = []; result["asks"] = []
-            return result
-        return {"error": str(e)}
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM stock_list WHERE code=?", (code,)).fetchone()
+    if row and row["latest_price"] and row["snapshot_at"]:
+        return {**_row_to_quote(row), "stale": True}
+    return {"error": f"Quote unavailable: {code}"}
 
 
 # ─── Multi-source stock list (Sina + East Money in parallel) ─────────────
@@ -556,25 +546,9 @@ async def _refresh_page_prices(codes: list[str]) -> None:
     """Background: fetch fresh prices for a set of stocks and persist to stock_list."""
     try:
         quotes = await batch_quotes(codes)
+        await _persist_quotes_to_db(quotes)
     except Exception:
-        return
-    if not quotes:
-        return
-    conn = get_connection()
-    now = datetime.now().isoformat()
-    for code, q in quotes.items():
-        conn.execute(
-            """UPDATE stock_list SET
-               latest_price=?, change_pct=?, change_amount=?, volume=?, amount=?,
-               turnover=?, open=?, high=?, low=?, prev_close=?, snapshot_at=?
-               WHERE code=?""",
-            (q.get("latest_price", 0), q.get("change_pct", 0), q.get("change_amount", 0),
-             q.get("volume", 0), q.get("amount", 0), q.get("turnover", 0),
-             q.get("open", 0), q.get("high", 0), q.get("low", 0), q.get("prev_close", 0),
-             now, code),
-        )
-    conn.commit()
-    conn.close()
+        logger.exception("Could not refresh cached page quotes")
 
 
 def _row_to_quote(r: dict[str, Any]) -> dict[str, Any]:
@@ -584,7 +558,7 @@ def _row_to_quote(r: dict[str, Any]) -> dict[str, Any]:
             v = r[key]
             return v if v is not None else default
         return default
-    return {
+    quote = {
         "code": _val("code", ""), "name": _val("name", ""), "market": _val("market", ""),
         "latest_price": _val("latest_price"),
         "prev_close": _val("prev_close"),
@@ -605,6 +579,10 @@ def _row_to_quote(r: dict[str, Any]) -> dict[str, Any]:
         "total_market_cap": _val("total_market_cap"),
         "circulating_market_cap": _val("circulating_market_cap"),
     }
+    for name, column in (("snapshot_at", "snapshot_at"), ("quote_at", "quote_at"), ("source", "quote_source")):
+        if value := _val(column, None):
+            quote[name] = value
+    return quote
 
 
 async def get_spot_list(
@@ -643,7 +621,7 @@ async def get_spot_list(
 
     rows = conn.execute(
         f"SELECT code, name, market, latest_price, prev_close, change_pct, change_amount, "
-        f"open, high, low, volume, amount, turnover FROM stock_list{where_clause} "
+        f"open, high, low, volume, amount, turnover, snapshot_at, quote_at, quote_source FROM stock_list{where_clause} "
         f"ORDER BY {sort_col} {sort_dir}, code ASC LIMIT ? OFFSET ?",
         params + [page_size, offset],
     ).fetchall()
@@ -657,7 +635,7 @@ async def get_spot_list(
         EXTRA_FIELDS = ("turnover_rate", "volume_ratio", "pe", "pe_ttm", "pb",
                         "amplitude", "total_market_cap", "circulating_market_cap")
         CORE_FIELDS = ("latest_price", "prev_close", "change_pct", "change_amount",
-                       "open", "high", "low", "volume", "amount", "turnover")
+                       "open", "high", "low", "volume", "amount", "turnover", "quote_at", "source")
 
         if all_zero:
             try:
@@ -668,7 +646,7 @@ async def get_spot_list(
                         for f in CORE_FIELDS + EXTRA_FIELDS:
                             if f in q:
                                 results[i][f] = q[f]
-                asyncio.create_task(_persist_quotes_to_db(quotes))
+                await _persist_quotes_to_db(quotes)
             except Exception:
                 pass
         else:
@@ -734,21 +712,21 @@ async def _persist_quotes_to_db(quotes: dict) -> None:
     """Persist quotes to stock_list DB."""
     if not quotes:
         return
-    conn = get_connection()
-    now = datetime.now().isoformat()
-    for code, q in quotes.items():
-        conn.execute(
+    now = datetime.now(timezone.utc).isoformat()
+    with get_db() as conn:
+        conn.executemany(
             """UPDATE stock_list SET
                latest_price=?, change_pct=?, change_amount=?, volume=?, amount=?,
-               turnover=?, open=?, high=?, low=?, prev_close=?, snapshot_at=?
-               WHERE code=?""",
-            (q.get("latest_price", 0), q.get("change_pct", 0), q.get("change_amount", 0),
-             q.get("volume", 0), q.get("amount", 0), q.get("turnover", 0),
-             q.get("open", 0), q.get("high", 0), q.get("low", 0), q.get("prev_close", 0),
-             now, code),
+               turnover=?, open=?, high=?, low=?, prev_close=?, snapshot_at=?, quote_at=?, quote_source=?
+               WHERE code=? AND (quote_at IS NULL OR julianday(quote_at) <= julianday(?))""",
+            (
+                (q.get("latest_price", 0), q.get("change_pct", 0), q.get("change_amount", 0),
+                 q.get("volume", 0), q.get("amount", 0), q.get("turnover", 0),
+                 q.get("open", 0), q.get("high", 0), q.get("low", 0), q.get("prev_close", 0),
+                 now, q.get("quote_at"), q.get("source"), code, q.get("quote_at"))
+                for code, q in quotes.items()
+            ),
         )
-    conn.commit()
-    conn.close()
 
 
 # ─── Intraday minute line ────────────────────────────────────────────────
@@ -892,23 +870,26 @@ async def _eastmoney_kline(code: str, period: str = "daily", count: int = 120) -
 
 
 def _cache_kline_rows(conn, code: str, period: str, rows: list[dict[str, Any]]) -> None:
-    """Insert K-line rows into DB cache."""
+    """Refresh K-line rows, including a candle that is still forming."""
     for item in rows:
         turnover = item.get("turnover_rate", "")
         amplitude = item.get("amplitude", "")
         change_pct = item.get("change_pct", "")
         conn.execute(
-            """INSERT OR IGNORE INTO daily_kline
+            """INSERT INTO daily_kline
                (code, trade_date, open, high, low, close, volume, amount, period, turnover_rate, amplitude, change_pct)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(code, trade_date, period) DO UPDATE SET
+               open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close,
+               volume=excluded.volume, amount=excluded.amount, turnover_rate=excluded.turnover_rate,
+               amplitude=excluded.amplitude, change_pct=excluded.change_pct""",
             (code, item["day"], float(item["open"]), float(item["high"]),
              float(item["low"]), float(item["close"]), float(item["volume"]),
              float(item.get("amount", 0) or 0), period,
              float(turnover) if turnover and turnover != "-" else None,
              float(amplitude) if amplitude and amplitude != "-" else None,
-             float(change_pct) if change_pct and change_pct != "-" else None),
-        )
-    conn.commit()
+              float(change_pct) if change_pct and change_pct != "-" else None),
+         )
 
 
 async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[dict[str, Any]]:
@@ -918,17 +899,6 @@ async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[
     if cached is not None:
         return cached
 
-    conn = get_connection()
-
-    cached = conn.execute(
-        "SELECT * FROM daily_kline WHERE code=? AND period=? ORDER BY trade_date DESC LIMIT ?",
-        (code, period, count),
-    ).fetchall()
-
-    if len(cached) >= count:
-        conn.close()
-        return [dict(r) for r in reversed(cached)]
-
     INTRA_DAY = {"5min", "15min", "30min", "60min"}
     fetched = False
 
@@ -937,7 +907,8 @@ async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[
         try:
             em_rows = await _eastmoney_kline(code, period, count)
             if em_rows:
-                _cache_kline_rows(conn, code, period, em_rows)
+                with get_db() as conn:
+                    _cache_kline_rows(conn, code, period, em_rows)
                 fetched = True
                 logger.info("EastMoney K-line succeeded for %s/%s", code, period)
         except Exception as e:
@@ -954,7 +925,8 @@ async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[
                     resp.raise_for_status()
                     raw = resp.json()
                 if isinstance(raw, list) and raw:
-                    _cache_kline_rows(conn, code, period, raw[-count:])
+                    with get_db() as conn:
+                        _cache_kline_rows(conn, code, period, raw[-count:])
                     fetched = True
             except Exception as e:
                 logger.warning("Sina K-line also failed for %s/%s: %s", code, period, e)
@@ -971,7 +943,8 @@ async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[
                     resp.raise_for_status()
                     raw = resp.json()
                 if isinstance(raw, list) and raw:
-                    _cache_kline_rows(conn, code, period, raw[-count:])
+                    with get_db() as conn:
+                        _cache_kline_rows(conn, code, period, raw[-count:])
                     fetched = True
             except Exception as e:
                 logger.warning("Sina K-line failed for %s/%s: %s, trying EastMoney", code, period, e)
@@ -980,16 +953,27 @@ async def get_kline(code: str, period: str = "daily", count: int = 120) -> list[
             try:
                 em_rows = await _eastmoney_kline(code, period, count)
                 if em_rows:
-                    _cache_kline_rows(conn, code, period, em_rows)
+                    with get_db() as conn:
+                        _cache_kline_rows(conn, code, period, em_rows)
                     logger.info("EastMoney K-line fallback succeeded for %s/%s", code, period)
             except Exception as e:
                 logger.error("EastMoney K-line also failed for %s/%s: %s", code, period, e)
 
-    rows = conn.execute(
-        "SELECT * FROM daily_kline WHERE code=? AND period=? ORDER BY trade_date DESC LIMIT ?",
-        (code, period, count),
-    ).fetchall()
-    conn.close()
+    # The provider advances the date of a forming week/month as new sessions close.
+    # Select just the most recent dated candle in each calendar bucket, including old caches.
+    bucket = {
+        "weekly": "date(trade_date, '-6 days', 'weekday 1')",
+        "week": "date(trade_date, '-6 days', 'weekday 1')",
+        "monthly": "substr(trade_date, 1, 7)",
+        "month": "substr(trade_date, 1, 7)",
+    }.get(period, "trade_date")
+    with get_db() as conn:
+        rows = conn.execute(
+            f"""SELECT * FROM daily_kline WHERE code=? AND period=? AND trade_date IN (
+                SELECT MAX(trade_date) FROM daily_kline WHERE code=? AND period=? GROUP BY {bucket}
+            ) ORDER BY trade_date DESC LIMIT ?""",
+            (code, period, code, period, count),
+        ).fetchall()
     result = [dict(r) for r in reversed(rows)]
     _set_cache(cache_key, result)
     return result

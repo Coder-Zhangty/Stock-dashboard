@@ -1,4 +1,5 @@
-import { useRef, useCallback, useEffect } from 'react'
+import { useRef, useCallback } from 'react'
+import { ArrowUpRight, Newspaper } from 'lucide-react'
 import type { NewsItem } from '../types'
 import { useI18n } from '../i18n/I18nProvider'
 import { SkeletonNewsList } from './common/Skeleton'
@@ -10,12 +11,6 @@ interface Props {
   hasMore?: boolean
   onLoadMore?: () => void
   onSelectArticle?: (item: NewsItem) => void
-}
-
-const sourceColors: Record<string, string> = {
-  sina: 'text-orange-400',
-  cls: 'text-orange-400',
-  eastmoney: 'text-blue-400',
 }
 
 export default function NewsFeed({ data, loading, loadingMore, hasMore, onLoadMore, onSelectArticle }: Props) {
@@ -37,10 +32,11 @@ export default function NewsFeed({ data, loading, loadingMore, hasMore, onLoadMo
   }, [onLoadMore, hasMore, loadingMore])
 
   if (loading) {
-    return <SkeletonNewsList count={10} />
+    return <div className="terminal-news-feed"><SkeletonNewsList count={6} /></div>
   }
   return (
-    <div ref={scrollRef} onScroll={handleScroll} className="space-y-2 max-h-full overflow-auto">
+    <div ref={scrollRef} onScroll={handleScroll} className="terminal-news-feed">
+      {!data.length && <div className="terminal-empty"><Newspaper size={23} aria-hidden="true" />{t('terminal.noNews')}</div>}
       {data.map((item) => (
         <a
           key={item.id}
@@ -53,17 +49,16 @@ export default function NewsFeed({ data, loading, loadingMore, hasMore, onLoadMo
               onSelectArticle(item)
             }
           }}
-          className="block px-3 py-2 rounded hover:bg-bg-card transition-colors border border-transparent hover:border-border-color cursor-pointer"
+          className="terminal-news-item"
         >
-          <div className="flex items-start gap-2">
-            <span className={`text-[10px] font-medium shrink-0 mt-0.5 ${sourceColors[item.source] || 'text-text-secondary'}`}>
-              [{sourceNames[item.source] || item.source}]
-            </span>
-            <p className="text-xs leading-relaxed text-text-primary/90 line-clamp-2">
-              {item.title}
-            </p>
+          <div className="terminal-news-meta">
+            <span className="terminal-news-source" data-source={item.source}>{sourceNames[item.source] || item.source}</span>
+            <time>{item.published_at.replace('T', ' ').slice(0, 16)}</time>
           </div>
-          <span className="text-[10px] text-text-secondary mt-1 block">{item.published_at}</span>
+          <div className="flex items-start gap-2">
+            <p className="line-clamp-2">{item.title}</p>
+            <ArrowUpRight size={14} className="ml-auto shrink-0" aria-hidden="true" />
+          </div>
         </a>
       ))}
       {loadingMore && (
