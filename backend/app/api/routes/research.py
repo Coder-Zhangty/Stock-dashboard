@@ -1,31 +1,39 @@
 import asyncio
+from contextlib import aclosing
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.api.deps import SessionUser, get_current_user, get_optional_user
 from app.api.routes.drawings import require_workspace_header
 from app.schemas.market_series import Market, Timeframe
 from app.schemas.research import Attribution, AttributionRequest, RadarFeed, ScanRequest, ScanUpdate, Timeline
 from app.services import indicator_studio, research_events, research_radar, research_scan
+from app.services.workspace_quota import acquire_scan, release_scan
 
 router = APIRouter(prefix="/api/research", tags=["research"])
 STREAM_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
 @router.post("/scan", dependencies=[Depends(require_workspace_header)])
-async def scan(request: ScanRequest, user: SessionUser | None = Depends(get_optional_user)):
+async def scan(request: ScanRequest, connection: Request, user: SessionUser | None = Depends(get_optional_user)):
+    owner = user.id if user else f"guest:{connection.client.host if connection.client else 'unknown'}"
+    lease = await asyncio.to_thread(acquire_scan, owner, user.tier if user else "FREE")
+
     async def updates():
         progress = ScanUpdate(status="running", total=0, processed=0, unavailable=0, matches=[])
         try:
-            async for progress in research_scan.scan(request, user.id if user else None):
-                yield progress.model_dump_json() + "\n"
+            async with asyncio.timeout(875), aclosing(research_scan.scan(request, user.id if user else None)) as stream:
+                async for progress in stream:
+                    yield progress.model_dump_json() + "\n"
         except (ValueError, PermissionError, indicator_studio.IndicatorNotFound) as exc:
             yield progress.model_copy(update={"status": "error", "matches": [], "message": str(exc)[:250]}).model_dump_json() + "\n"
         except Exception:
             yield progress.model_copy(update={"status": "error", "matches": [], "message": "The scan source or cache is unavailable."}).model_dump_json() + "\n"
 
-    return StreamingResponse(updates(), media_type="application/x-ndjson", headers=STREAM_HEADERS)
+    return StreamingResponse(updates(), media_type="application/x-ndjson", headers=STREAM_HEADERS,
+                             background=BackgroundTask(release_scan, lease))
 
 
 @router.get("/radar", response_model=RadarFeed)

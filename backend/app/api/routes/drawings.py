@@ -6,6 +6,7 @@ from app.api.deps import SessionUser, get_current_user
 from app.core.database import get_db
 from app.schemas.drawings import DrawingObject
 from app.schemas.market_series import Market
+from app.services.cloud_workspace import record_object
 
 router = APIRouter(prefix="/api/drawings", tags=["drawings"])
 User = Annotated[SessionUser, Depends(get_current_user)]
@@ -36,27 +37,40 @@ def list_drawings(user: User, market: Market, symbol: str = Query(min_length=1, 
 @router.put("", status_code=204, dependencies=[Depends(require_workspace_header)])
 def put_drawing(drawing: DrawingObject, user: User, create_only: bool = False):
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT drawing_json FROM chart_drawings WHERE user_id=? AND market=? AND symbol=? AND drawing_id=?",
+                           (user.id, drawing.market, drawing.symbol, drawing.drawing_id)).fetchone()
         if create_only:
-            conn.execute(
+            result = conn.execute(
                 """INSERT OR IGNORE INTO chart_drawings (user_id, market, symbol, drawing_id, drawing_json)
                    VALUES (?, ?, ?, ?, ?)""",
                 (user.id, drawing.market, drawing.symbol, drawing.drawing_id, drawing.model_dump_json()),
             )
         else:
-            conn.execute(
+            result = conn.execute(
                 """INSERT INTO chart_drawings (user_id, market, symbol, drawing_id, drawing_json) VALUES (?, ?, ?, ?, ?)
                    ON CONFLICT(user_id, market, symbol, drawing_id) DO UPDATE SET drawing_json=excluded.drawing_json
                    WHERE chart_drawings.drawing_json IS NOT NULL""",
                 (user.id, drawing.market, drawing.symbol, drawing.drawing_id, drawing.model_dump_json()),
             )
+        if result.rowcount:
+            record_object(conn, user.id, "drawings", f"{drawing.market}:{drawing.symbol}:{drawing.drawing_id}",
+                          old["drawing_json"] if old else None, drawing.model_dump_json(), device=user.session_id)
     return Response(status_code=204)
 
 
 @router.delete("/{drawing_id}", status_code=204, dependencies=[Depends(require_workspace_header)])
 def delete_drawing(drawing_id: str, user: User, market: Market, symbol: str = Query(min_length=1, max_length=160)):
     with get_db() as conn:
-        conn.execute(
-            """UPDATE chart_drawings SET drawing_json=NULL WHERE user_id=? AND market=? AND symbol=? AND drawing_id=?""",
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT drawing_json FROM chart_drawings WHERE user_id=? AND market=? AND symbol=? AND drawing_id=?",
             (user.id, market, symbol, drawing_id),
-        )
+        ).fetchone()
+        if row and row["drawing_json"] is not None:
+            conn.execute(
+                "UPDATE chart_drawings SET drawing_json=NULL WHERE user_id=? AND market=? AND symbol=? AND drawing_id=?",
+                (user.id, market, symbol, drawing_id),
+            )
+            record_object(conn, user.id, "drawings", f"{market}:{symbol}:{drawing_id}", row["drawing_json"], None, device=user.session_id)
     return Response(status_code=204)

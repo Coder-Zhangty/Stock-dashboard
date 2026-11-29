@@ -560,6 +560,10 @@ const arePropsEqual = (prev: MessageBubbleProps, next: MessageBubbleProps) => {
   )
 }
 
+export const AssistantMarkdown = memo(function AssistantMarkdown({ content }: { content: string }) {
+  return <>{renderAssistantContent(content, false)}</>
+})
+
 export const MessageBubble = memo(function MessageBubble({ message, onEdit }: MessageBubbleProps) {
   const { t } = useI18n()
   const [copied, setCopied] = useState(false)

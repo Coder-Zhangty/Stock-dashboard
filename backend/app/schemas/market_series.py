@@ -31,3 +31,4 @@ class StandardOHLCV(BaseModel):
     source: str
     volume_unit: Literal["shares", "base_asset", "provider", "none"]
     indicators: dict[str, list[FiniteFloat | None]] | None = None
+    breaks: list[int] = Field(default_factory=list, description="First real bar after a discontinuity; no filled bars are fabricated.")

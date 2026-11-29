@@ -79,6 +79,9 @@ def record(row) -> AlertRecord:
 
 
 def create_rule(user_id: str, request: AlertCreate) -> AlertCreated:
+    from app.services.cloud_workspace import publish
+    from app.services.workspace_quota import enforce_alerts
+
     markets = series_markets(request.symbol, request.market)
     if any(request.timeframe not in ADAPTERS[market].timeframes for market in markets):
         raise ValueError("The requested timeframe is unavailable for the symbol")
@@ -94,6 +97,8 @@ def create_rule(user_id: str, request: AlertCreate) -> AlertCreated:
     armed = now_ms()
     rule_id = f"alt_{uuid4().hex}"
     with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        enforce_alerts(connection, user_id)
         row = connection.execute(
             """INSERT INTO workspace_alerts (id, user_id, symbol, market, timeframe, name, condition_json, message,
                webhook_host, webhook_url_enc, webhook_secret_enc, armed_at, evaluated_through)
@@ -103,6 +108,7 @@ def create_rule(user_id: str, request: AlertCreate) -> AlertCreated:
              secrets.encrypt(secret) if secret else None, armed, armed),
         ).fetchone()
         result = AlertCreated(**record(row).model_dump(), webhook_secret=secret)
+        publish(connection, user_id, "alerts", rule_id)
     return result
 
 
@@ -115,8 +121,19 @@ def list_rules(user_id: str) -> list[AlertRecord]:
 
 
 def toggle_rule(user_id: str, rule_id: str, enabled: bool) -> AlertRecord:
+    from app.services.cloud_workspace import publish
+    from app.services.workspace_quota import enforce_alerts
+
     now = now_ms()
     with get_db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        existing = connection.execute("SELECT * FROM workspace_alerts WHERE user_id=? AND id=?", (user_id, rule_id)).fetchone()
+        if not existing:
+            raise AlertNotFound("Alert not found")
+        if bool(existing["enabled"]) == enabled:
+            return record(existing)
+        if enabled:
+            enforce_alerts(connection, user_id)
         row = connection.execute(
             """UPDATE workspace_alerts SET enabled=?, armed_at=?, evaluated_through=?, last_error=NULL, revision=revision+1
                WHERE user_id=? AND id=? AND enabled != ? RETURNING *""",
@@ -131,13 +148,22 @@ def toggle_rule(user_id: str, rule_id: str, enabled: bool) -> AlertRecord:
                 """UPDATE workspace_alert_events SET status='cancelled', next_at=NULL, lease=NULL
                    WHERE alert_id=? AND status IN ('pending','sending')""", (rule_id,),
             )
+            connection.execute(
+                """UPDATE alert_notifications SET state='cancelled',lease=NULL
+                   WHERE state IN ('waiting','sending') AND event_id IN (SELECT id FROM workspace_alert_events WHERE alert_id=?)""",
+                (rule_id,),
+            )
+        publish(connection, user_id, "alerts", rule_id)
     return record(row)
 
 
 def delete_rule(user_id: str, rule_id: str):
+    from app.services.cloud_workspace import publish
+
     with get_db() as connection:
         if not connection.execute("DELETE FROM workspace_alerts WHERE user_id=? AND id=?", (user_id, rule_id)).rowcount:
             raise AlertNotFound("Alert not found")
+        publish(connection, user_id, "alerts", rule_id)
 
 
 def list_events(user_id: str, limit: int) -> list[AlertEvent]:
@@ -208,6 +234,8 @@ def payload_for(row, bar, confirmed_at: int, event_id: str, condition) -> dict:
 
 
 def commit_evaluation(row, through: int, events: list[dict]):
+    from app.services.alert_routing import enqueue
+
     with get_db() as connection:
         result = connection.execute(
             """UPDATE workspace_alerts SET evaluated_through=?, last_error=NULL,
@@ -218,13 +246,16 @@ def commit_evaluation(row, through: int, events: list[dict]):
         if not result.rowcount:
             return
         status = "pending" if row["webhook_url_enc"] else "local"
-        connection.executemany(
-            """INSERT OR IGNORE INTO workspace_alert_events (id, alert_id, bar_timestamp, timestamp, payload_json, status, next_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            [(event["event_id"], row["id"], event["bar_timestamp"], event["timestamp"],
-              json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False), status,
-              now_ms() if status == "pending" else None) for event in events],
-        )
+        for event in events:
+            inserted = connection.execute(
+                """INSERT OR IGNORE INTO workspace_alert_events (id,alert_id,bar_timestamp,timestamp,payload_json,status,next_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (event["event_id"], row["id"], event["bar_timestamp"], event["timestamp"],
+                 json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False), status,
+                 now_ms() if status == "pending" else None),
+            )
+            if inserted.rowcount:
+                enqueue(connection, row["user_id"], event["event_id"])
 
 
 def record_error(row, message: str):

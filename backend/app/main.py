@@ -5,7 +5,8 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -13,9 +14,10 @@ from app.core.config import settings
 from app.core.database import ensure_storage, init_db
 from app.core.logging_config import setup_logging
 from app.core.scheduler import init_scheduler, shutdown_scheduler
+from app.api.deps import access_user
 from app.api.routes import market, news, watchlist, ws as ws_routes
-from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts
-from app.api.routes import research, microstructure, trading
+from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
+from app.api.routes import cloud_workspace, delta_sync, grounded_report, knowledge, research, microstructure, trading
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
 from app.services.auth_service import AuthService
@@ -54,9 +56,12 @@ async def lifespan(app: FastAPI):
     logger.info("Scheduler initialized")
 
     # Initialize stock lists in background
+    from app.services.indicator_process import indicator_workers
+    from app.services.knowledge_store import lifespan as knowledge_lifespan
     stock_lists = asyncio.create_task(_init_stock_list_bg())
     try:
-        yield
+        async with indicator_workers(), knowledge_lifespan():
+            yield
     finally:
         stock_lists.cancel()
         await asyncio.gather(stock_lists, return_exceptions=True)
@@ -89,12 +94,31 @@ async def _init_stock_list_bg():
 
 app = FastAPI(title="Trade Dashboard", version="0.2.0", lifespan=lifespan)
 
+
+@app.middleware("http")
+async def verify_workspace_owner(request: Request, call_next):
+    owner = request.headers.get("x-workspace-user")
+    path = request.url.path
+    if owner and path.startswith("/api/"):
+        user = await asyncio.to_thread(access_user, request)
+        if user is None:
+            return JSONResponse({"detail": "Authentication required."}, status_code=401)
+        if user.id != owner:
+            return JSONResponse({"detail": "The browser account changed."}, status_code=409,
+                                headers={"X-Workspace-Account-Changed": "1"})
+    response = await call_next(request)
+    if owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/drawings", "/api/watchlist")):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[o.strip() for o in settings.cors_origins.split(",")],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Workspace-Account-Changed"],
 )
 
 # Market routes (already prefixed with /api/...)
@@ -108,11 +132,16 @@ app.include_router(market_series.router)
 app.include_router(drawings.router)
 app.include_router(indicator.router)
 app.include_router(indicator_studio.router)
+app.include_router(canvas_agent.router)
 app.include_router(replay.router)
 app.include_router(workspace_alerts.router)
 app.include_router(research.router)
 app.include_router(microstructure.router)
 app.include_router(trading.router)
+app.include_router(cloud_workspace.router)
+app.include_router(delta_sync.router)
+app.include_router(knowledge.router)
+app.include_router(grounded_report.router)
 
 # Chat / Auth routes
 app.include_router(auth.router, prefix="/api", tags=["auth"])

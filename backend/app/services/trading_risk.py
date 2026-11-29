@@ -9,7 +9,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
-from app.core.database import get_db
+from app.services.cloud_workspace import flatten_watchlist
 from app.schemas.trading import Asset, CorrelationMatrix, RiskCheck
 from app.services import ta
 from app.services.indicator_clock import confirmed_bars
@@ -77,9 +77,8 @@ def matrix_for(assets, histories, method, cutoff):
     return CorrelationMatrix(method=method, assets=assets, coefficients=numbers, samples=sizes)
 
 
-def watch_assets():
-    with get_db() as connection:
-        rows = connection.execute("SELECT code,market FROM watchlist ORDER BY rowid DESC LIMIT 24").fetchall()
+def watch_assets(owner):
+    rows = flatten_watchlist(owner)[:24]
     markets = {"SZ": "CN", "SH": "CN", "BJ": "CN", "CN": "CN", "HK": "HK", "US": "US", "CRYPTO": "CRYPTO"}
     assets = []
     for row in rows:
@@ -94,8 +93,8 @@ def watch_assets():
     return assets
 
 
-async def correlation(account, request):
-    choices = [*account.positions, *request.assets, *watch_assets()]
+async def correlation(account, request, owner):
+    choices = [*account.positions, *request.assets, *watch_assets(owner)]
     keys = dict.fromkeys((row.market, row.symbol) for row in choices)
     assets = [Asset(market=m, symbol=s) for m, s in keys]
     barsets = await histories(assets)

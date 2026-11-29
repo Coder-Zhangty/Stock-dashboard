@@ -1,0 +1,316 @@
+# 系统架构与工程技术规格书（System Prompt v4.0）：全端账号云同步、数据锚定型 Hybrid RAG 与双层图解知识库
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼全栈量化系统工程师**。请严格依据本技术规格书中的架构拓扑、数据库模型、JSON 数据契约与交互规范，为跨平台（Web 端、Windows/macOS 桌面端、iOS/Android 移动端）金融看盘与 AI 投研终端编写后端服务与前端核心组件。所有实现必须遵循“离线优先与增量同步、确定性事实前置、一库两用知识图谱、微剧本矢量动画渲染”四大工程准则。
+
+---
+
+## 1. 全端账号体系与多端实时状态同步（Web / Desktop / Mobile）
+
+系统需支持多终端并发在线与弱网离线操作，确保自选列表、多图布局快照、手绘图形、自定义脚本及模拟/实盘偏好在三端之间保持最终一致性。
+
+### 1.1 统一身份认证与多端会话安全（Auth & Device Management）
+
+1. **多协议统一认证网关：**
+* 基于 `OAuth2 / OIDC` 构建统一认证中心，支持手机号短信验证码、邮箱密码（`Argon2id` 哈希存储）、第三方快捷登录（微信 / Apple / Google）以及端侧生物识别快捷登录（移动端 FaceID/指纹、桌面端 Passkey）。
+
+
+2. **双令牌机制与设备管控：**
+* 登录时采集端侧唯一指纹生成 `device_id`（区分 `WEB`、`DESKTOP`、`MOBILE`），签发短期 `Access Token`（JWT，有效期 15 分钟）与支持单次轮换（Token Rotation）的 `Refresh Token`（有效期 30 天）。
+* 提供设备会话管理接口，用户可在任意终端查看当前账号的所有活跃设备、IP 归属地及最近活跃时间，并支持远程强制下线指定设备。
+
+
+3. **订阅分级与算力配额中间件（RBAC Quota）：**
+* 按用户等级（`FREE`、`PRO`、`ELITE`）在 API 网关层动态校验：同屏最大分屏数（1 / 4 / 8 屏）、云端活跃警报上限、每日 AI 深度分析配额及全市场截面扫描并发数。
+
+
+
+### 1.2 离线优先与版本向量增量同步引擎（Offline-First Delta Sync）
+
+1. **端云双层存储架构：**
+* Web 端使用 `IndexedDB`，桌面端（Tauri / Electron）与移动端（Flutter / React Native）本地内置轻量级 `SQLite` 数据库，保证断网或弱网环境下仍可流畅浏览缓存行情与编辑画线。
+
+
+2. **细粒度冲突解决策略（Version Vector & Field-Level Merge）：**
+* 摒弃整块工作区 JSON 全量覆盖（易导致手机端修改自选股覆盖桌面端新画的趋势线），将用户状态拆解为独立实体粒度（`watchlist_item`、`drawing_object`、`workspace_layout`、`custom_script`）。
+* 每个实体维护单调递增的逻辑版本号 `revision` 与 `updated_at` 时间戳。端侧本地修改先写入本地操作队列（`Outbox Queue`），经 `800ms` 防抖合并后批量推送至云端 `/api/v1/sync/push`；云端按实体 ID 合并后，通过 WebSocket 向同一 `user_id` 下的其他在线设备广播轻量级增量更新通知（`SYNC_DELTA_AVAILABLE`）。
+
+
+
+### 1.3 三端统一智能警报路由网关（Presence-Aware Alert Router）
+
+1. **在线状态感知分发：** 云端警报引擎触发条件后，查询用户各端 WebSocket 心跳状态：
+* 若桌面端或 Web 端处于前台活跃状态，直接通过 WebSocket 下发桌面级强提醒弹窗与提示音。
+* 若桌面端离线或移动端处于后台，自动路由至移动推送网关（iOS 走 **APNs**、海外 Android 走 **FCM**、国内 Android 走厂商系统级通道）。
+
+
+2. **深度链接直达（Deep Linking）：** 推送载荷携带标准路由协议（如 `app://chart?symbol=NVDA&timeframe=15m&alert_id=alt_901`），用户点击通知后自动唤起对应终端并定位至触发警报的精确 K 线时刻。
+
+---
+
+## 2. 数据锚定型 Hybrid RAG AI 分析管线
+
+为显著降低通用大模型在金融分析中常见的算术错误、形态误判与主观臆断风险，系统强制实施“确定性计算前置 $\rightarrow$ 混合 RAG 知识召回 $\rightarrow$ 证据链引用约束”的三段式推理管线。
+
+### 2.1 第一层：确定性盘面事实清单生成器（`DeterministicFactSheet`）
+
+在调用大模型之前，后端量化计算内核先对当前标的与周期执行客观计算，生成结构化的《盘面客观事实清单》作为模型的唯一数值依据：
+
+1. **精确指标与斜率计算：** 由 Python 计算引擎输出当前激活指标的最新 5 期精确数值、一阶导数斜率方向（上升 / 走平 / 拐头向下）、均线多空排列状态及近期触发的金叉/死叉/背离事件。
+2. **形态几何与量能确认状态：** 运行规则引擎检测当前窗口内已识别的 K 线形态与结构边界（如支撑阻力位、VPVR 控制点 POC），并明确标记“已收盘确认（CONFIRMED）”**或**“盘中未收盘演变中（PENDING_CLOSE）”。
+3. **硬性约束指令：** System Prompt 明确规定大模型**禁止自行心算或推测未提供的技术指标数值**，所有数字引用必须严格源自 `DeterministicFactSheet`。
+
+### 2.2 第二层：结构化混合检索（`PostgreSQL + pgvector` Hybrid RAG）
+
+当系统检测到当前盘面存在特定指标组合或 K 线形态（例如：`低位看涨吞没` + `RSI(14) 处于超卖区` + `成交量放大`）时，检索引擎执行多路召回与重排：
+
+1. **精确元数据过滤（Structured Filter）：** 按 `pattern_id`、`indicator_id`、`trend_context`（如 `downtrend_support`）从关系表中精准提取对应的权威词条。
+2. **向量语义与关键词混合检索（Dense + Sparse Retrieval）：** 将用户提问与盘面事实摘要编码为稠密向量，在 `pgvector` 索引上计算余弦相似度，同时结合 PostgreSQL 全文检索（BM25/tsvector）召回相关共振验证规则、常见假信号陷阱及风控标准，合并注入上下文窗口。
+
+### 2.3 第三层：证据链结构化输出规范
+
+模型输出的研报必须包含以下四个强制区块，确保分析逻辑可追溯、可验证：
+
+1. **客观盘面诊断（附数值锚点）：** 每项结论必须引用具体指标读数或量比倍数作为支撑。
+2. **多指标与形态共振评估：** 依据 RAG 召回的知识库规则，核验当前条件是否满足该形态/指标的经典确认要求（如放量倍数、位置要求）。
+3. **假信号风险与失效防线（Invalidation Level）：** 明确指出在何种价格跌破/突破或指标走坏情况下，当前分析逻辑宣告失效。
+4. **数据时效与未收盘声明：** 显式标注所分析数据的最新时间戳及当前 K 线是否已收盘确认。
+
+---
+
+## 3. 500+ 指标与 500+ K线形态“一库两用”双层图解知识库
+
+系统构建统一的结构化知识图谱，实现“同一份底层数据，前端驱动小白可视化学习、后端驱动 AI 专业推理”的闭环。
+
+### 3.1 “一库两用”双层内容结构
+
+每张知识卡片（无论是技术指标还是 K 线形态）均包含两个严格分离的语义层：
+
+1. **小白直觉教学层（`intuitive_guide`）：**
+* **生活化比喻（Analogy）：** 用日常物理或博弈现象解释抽象概念（例如将 `RSI` 比作“弹簧拉伸程度”，将 `十字星` 比作“拔河比赛势均力敌”）。
+* **底层供需与多空心理（Why It Works）：** 用通俗语言讲透价格背后买卖双方的资金博弈与被套盘止损机制，而非仅罗列表面特征。
+* **微剧本动态 K 线动画（`animation_script`）：** 驱动前端迷你画布逐根演示形态演变过程与关键买卖防线。
+
+
+2. **量化与 AI RAG 专业层（`quant_rag_spec`）：**
+* **严谨几何与数学定义：** 可直接映射为代码或规则验证的精确条件。
+* **配套共振技术指标（Synergy Rules）：** 明确指出该形态或指标在何种趋势位置、搭配哪些辅助指标（如量比、MACD 背离、布林带位置）过滤噪音最有效。
+* **标准入场触发与失效止损锚点：** 定义确认入场时机（`entry_trigger`）与形态失效止损价位（`invalidation_stop`）。
+
+
+
+### 3.2 500+ 指标与 500+ 形态的科学分类体系
+
+#### A. 500+ 技术与估值指标注册体系（`IndicatorCatalog`）
+
+| 一级分类 | 底层引擎来源 | 核心覆盖内容 | 目标条目数 |
+| --- | --- | --- | --- |
+| **经典技术指标与蜡烛图算子** | `TA-Lib` 反射封装 | 各类移动平均线（SMA/EMA/WMA/KAMA/MAMA）、MACD、RSI、BOLL、ATR、ADX、OBV 及 60+ 基础蜡烛图识别函数 | 约 210 个 |
+| **现代量化与统计扩展指标** | `pandas-ta` 标准化适配 | Hull 均线（HMA）、零滞后均线（ZLEMA）、费舍尔变换、考夫曼效率比、蔡金资金流（CMF）、肯特纳与唐奇安通道等 | 约 160 个 |
+| **社区明星策略与结构指标** | 手工向量化精编 | SuperTrend（超级趋势）、Ichimoku（一目均衡表）、TTM 挤压动量、Anchored VWAP、SMC 订单块/FVG、缠论自动分型/笔/中枢 | 约 90 个 |
+| **基本面与财务估值序列** | 财务数据库适配器 | 动态市盈率（PE-TTM）、市净率（PB）、ROE、单季营收/净利同比增速、自由现金流及股息率副图曲线 | 约 50 个 |
+
+#### B. 500+ K线与图表形态图谱（`PatternCatalog`）
+
+为避免生造缺乏实战意义的伪概念，采用“基础形态原子 $\times$ 趋势位置 $\times$ 量能/指标共振变体”的组合分类矩阵，确保每个词条均具备明确的交易区分度：
+
+| 一级分类 | 核心形态原型 | 实战变体细分维度（位置 + 量能 + 指标共振） | 目标条目数 |
+| --- | --- | --- | --- |
+| **1. 单根 K 线微观博弈形态** | 十字星、锤子线、上吊线、流星线、光头大阳/大阴、纺锤线、T字线 | 按**所处趋势位置**（连续下跌末期 / 上涨高位 / 关键均线支撑处）与**量能状态**（缩量止跌 vs 放量换手）细分 | 约 120 种 |
+| **2. 双根与三根 K 线组合** | 吞没、孕线、乌云盖顶、刺透、启明星、黄昏星、红三兵、三只乌鸦、上升/下降三法 | 区分**实体包裹比例**、**跳空缺口强度**以及与 **布林带上下轨突破 / RSI 背离** 的组合确认形态 | 约 150 种 |
+| **3. 经典几何结构与中继形态** | 头肩顶/底、W底/M顶、三重顶底、对称/上升/下降三角形、旗形、楔形、矩形箱体、杯柄形态 | 拆分为**缩量整理蓄势阶段**、**放量突破颈线瞬间**以及突破后回踩颈线确认（Throwback）三类实战场景 | 约 110 种 |
+| **4. 谐波与价格行为学（PA/SMC）** | 加特利（Gartley）、蝙蝠、蝴蝶、螃蟹形态；看涨/看跌订单块（OB）、FVG 缺口、流动性猎杀 | 按**斐波那契精确回撤区间**及高周期定方向 + 低周期市场结构破坏（MSS）多周期共振细分 | 约 80 种 |
+| **5. 缺口与量价异动组合形态** | 突破缺口、持续缺口、竭尽缺口、岛形反转、天量见天价、地量见地价、量增价平滞涨 | 结合 **ATR 波动率扩张倍数** 与 **VPVR 筹码真空区穿越** 形成结构化量价词条 | 约 60 种 |
+
+### 3.3 微剧本动态 K 线动画规范（`AnimationMicroScript`）
+
+为兼顾手机端包体积控制（单条脚本一般仅 `2–3 KB`）与高清交互体验，前端复用轻量级 Canvas 渲染内核构建**微剧本动画播放器（Mini-Canvas Player）**：
+
+* **逐帧步进播放：** 支持按预设帧率（如每 `600ms` 演进一根 K 线）自动播放形态形成全过程，支持随时暂停、单步前进/后退及进度条拖拽。
+* **同步指标副图与教学气泡：** 每帧可绑定同步指标数值（如 `RSI`、`MACD` 柱状图变化）以及浮动注释气泡，在形态成型瞬间自动高亮关键 K 线并绘制**入场确认线（Entry）**与**失效止损线（Stop-Loss）**。
+* **正反案例一键切换：** 每张卡片支持配置 `bullish_success`（标准成功案例）与 `false_breakout_trap`（常见假突破陷阱对比案例）两套微剧本，帮助新手直观理解为何需要配合成交量或指标过滤假信号。
+
+---
+
+## 4. 数据库表结构（PostgreSQL + pgvector）与核心数据契约
+
+### 4.1 核心关系与向量存储 DDL
+
+```sql
+-- 启用 pgvector 扩展用于知识库语义检索
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- 1. 用户主表与订阅配额
+CREATE TABLE users (
+    user_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) UNIQUE,
+    phone VARCHAR(32) UNIQUE,
+    password_hash TEXT,
+    tier VARCHAR(20) NOT NULL DEFAULT 'FREE', -- FREE | PRO | ELITE
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. 多端登录设备与推送令牌表
+CREATE TABLE user_devices (
+    device_id VARCHAR(128) PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    platform VARCHAR(20) NOT NULL, -- WEB | DESKTOP | IOS | ANDROID
+    device_name VARCHAR(128),
+    push_token TEXT, -- APNs / FCM / 厂商推送 Token
+    refresh_token_hash TEXT NOT NULL,
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    is_revoked BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+-- 3. 多端离线优先增量同步实体表（支持画线、布局、自选等任意资源）
+CREATE TABLE sync_entities (
+    entity_id VARCHAR(128) NOT NULL,
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    entity_type VARCHAR(32) NOT NULL, -- WORKSPACE | DRAWING | WATCHLIST | SCRIPT
+    revision BIGINT NOT NULL DEFAULT 1,
+    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    payload JSONB NOT NULL,
+    updated_by_device VARCHAR(128),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (user_id, entity_type, entity_id)
+);
+CREATE INDEX idx_sync_entities_user_rev ON sync_entities (user_id, updated_at);
+
+-- 4. 500+ 指标与 500+ K线形态双层图解知识库（一库两用）
+CREATE TABLE knowledge_cards (
+    card_id VARCHAR(64) PRIMARY KEY,
+    card_type VARCHAR(20) NOT NULL, -- INDICATOR | PATTERN
+    name_zh VARCHAR(128) NOT NULL,
+    name_en VARCHAR(128) NOT NULL,
+    category VARCHAR(64) NOT NULL,
+    subcategory VARCHAR(64) NOT NULL,
+    difficulty VARCHAR(20) NOT NULL DEFAULT 'BEGINNER', -- BEGINNER | INTERMEDIATE | ADVANCED
+    tags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    intuitive_guide JSONB NOT NULL, -- 包含 analogy, why_it_works, animation_script
+    quant_rag_spec JSONB NOT NULL,  -- 包含 formula/rules, synergy_indicators, entry_and_stop
+    rag_search_text TEXT NOT NULL,  -- 拼接后的标准化检索文本
+    embedding vector(1536)          -- 稠密向量索引
+);
+CREATE INDEX idx_knowledge_tags ON knowledge_cards USING GIN (tags);
+CREATE INDEX idx_knowledge_embedding ON knowledge_cards USING hnsw (embedding vector_cosine_ops);
+
+```
+
+### 4.2 双层图解知识卡片标准契约（`KnowledgeCardSchema`）
+
+```json
+{
+  "card_id": "pat_bullish_engulfing_oversold_vol",
+  "card_type": "PATTERN",
+  "name_zh": "低位放量看涨吞没（强力反转型）",
+  "name_en": "High-Volume Bullish Engulfing at Support",
+  "category": "双根K线组合",
+  "subcategory": "底部反转",
+  "difficulty": "BEGINNER",
+  "tags": ["看涨吞没", "底部反转", "放量确认", "RSI超卖共振"],
+  "intuitive_guide": {
+    "analogy": "就像拔河比赛，前一天空方把绳子拉到了自家半场，第二天多方突然全员发力，不仅把绳子拉回中线，还直接把对手拖过了界。",
+    "why_it_works": "第一根阴线说明市场仍在惯性下跌；第二根大阳线开盘虽低，但盘中涌入大量承接买盘，收盘价完全吃掉前一日阴线实体。这导致前一天追空的人全部陷入亏损，后续空头止损平仓会转化为新的买盘推高价格。",
+    "animation_script": {
+      "default_scenario": "bullish_success",
+      "scenarios": {
+        "bullish_success": {
+          "title": "标准成功案例：下跌末期 + 放量包裹",
+          "step_interval_ms": 600,
+          "bars": [
+            { "t": 1, "o": 106.0, "h": 106.5, "l": 102.0, "c": 102.5, "v": 1050, "rsi": 34.2 },
+            { "t": 2, "o": 102.5, "h": 103.0, "l": 98.2, "c": 98.6, "v": 1120, "rsi": 26.8 },
+            { "t": 3, "o": 98.1, "h": 103.8, "l": 97.8, "c": 103.4, "v": 2580, "rsi": 44.5 },
+            { "t": 4, "o": 103.5, "h": 106.2, "l": 102.8, "c": 105.9, "v": 2100, "rsi": 52.1 }
+          ],
+          "annotations": [
+            { "bar_index": 1, "type": "callout", "text": "连续下跌后空头力竭，RSI 进入 30 以下超卖区" },
+            { "bar_index": 2, "type": "callout", "text": "关键信号：大阳线实体完全吞没前日阴线，且成交量翻倍" }
+          ],
+          "key_levels": [
+            { "type": "entry", "price": 103.4, "label": "确认入场参考线 (103.4)" },
+            { "type": "stop_loss", "price": 97.8, "label": "形态失效止损位 (97.8)" }
+          ]
+        },
+        "false_breakout_trap": {
+          "title": "假信号陷阱：下跌中继缩量吞没（无量诱多）",
+          "step_interval_ms": 600,
+          "bars": [
+            { "t": 1, "o": 110.0, "h": 110.2, "l": 105.0, "c": 105.4, "v": 1800, "rsi": 45.0 },
+            { "t": 2, "o": 105.4, "h": 105.8, "l": 101.0, "c": 101.5, "v": 1750, "rsi": 38.2 },
+            { "t": 3, "o": 101.3, "h": 105.7, "l": 101.0, "c": 105.6, "v": 720, "rsi": 46.1 },
+            { "t": 4, "o": 105.0, "h": 105.2, "l": 98.5, "c": 99.0, "v": 2300, "rsi": 31.4 }
+          ],
+          "annotations": [
+            { "bar_index": 2, "type": "warning", "text": "警惕：虽然实体包裹，但成交量大幅萎缩，缺乏资金承接" },
+            { "bar_index": 3, "type": "callout", "text": "次日放量跌破最低点，多头陷阱确认" }
+          ],
+          "key_levels": []
+        }
+      }
+    }
+  },
+  "quant_rag_spec": {
+    "geometric_rules": "Bar[t].open <= Bar[t-1].close AND Bar[t].close >= Bar[t-1].open AND Body[t] >= 1.3 * Body[t-1]",
+    "synergy_indicators": [
+      "成交量需大于过去 20 日均量的 1.5 倍以上，否则存在无量诱多风险",
+      "若同时伴随 RSI(14) 小于 30 超卖区拐头向上，或价格回踩 EMA(60) 关键支撑线，反转可靠性显著提高"
+    ],
+    "entry_and_stop": {
+      "entry_trigger": "吞没阳线收盘确认后，或次日回踩阳线实体 50% 分位企稳时",
+      "invalidation_stop": "收盘价有效跌破吞没阳线最低价（Stop-loss level）则底部反转逻辑失效"
+    }
+  }
+}
+
+```
+
+### 4.3 确定性盘面事实清单（`DeterministicFactSheet`，输入给 LLM）
+
+```json
+{
+  "symbol": "NVDA",
+  "timeframe": "1D",
+  "as_of_timestamp": 1780240000000,
+  "latest_bar_status": "CONFIRMED_CLOSED",
+  "price_summary": {
+    "open": 131.20,
+    "high": 136.40,
+    "low": 130.80,
+    "close": 135.95,
+    "volume": 68400000,
+    "volume_ratio_20d": 2.15
+  },
+  "active_indicators": [
+    { "indicator_id": "talib_ema_20", "value": 134.10, "slope": "TURNING_UP", "relation_to_price": "PRICE_ABOVE" },
+    { "indicator_id": "talib_rsi_14", "value": 33.80, "prev_value": 27.40, "zone": "EXITING_OVERSOLD" },
+    { "indicator_id": "talib_macd", "dif": -1.25, "dea": -1.68, "hist": 0.43, "event": "GOLDEN_CROSS_BELOW_ZERO" }
+  ],
+  "detected_patterns": [
+    {
+      "pattern_id": "pat_bullish_engulfing_oversold_vol",
+      "status": "CONFIRMED_CLOSED",
+      "anchor_bar_timestamp": 1780240000000,
+      "invalidation_price": 130.80
+    }
+  ],
+  "structural_levels": {
+    "vpvr_poc": 135.20,
+    "nearest_resistance": 140.00,
+    "nearest_support": 130.80
+  }
+}
+
+```
+
+---
+
+## 5. 分阶段研发路线图与交付标准
+
+请按以下四个研发里程碑（Milestone）逐步输出后端接口、数据库迁移脚本与前端组件代码：
+
+* **Milestone 1（统一认证与三端增量同步底座）：** 实现 `OAuth2/OIDC` 双令牌认证、`user_devices` 多端设备管控、基于 `revision` 版本向量的 `/api/v1/sync/push` 与 `/pull` 增量同步接口，以及 WebSocket 在线状态感知警报路由。
+* **Milestone 2（双层知识库与微剧本动画播放器）：** 建立 `PostgreSQL + pgvector` 知识卡片存储与批量导入管线（覆盖 500+ 指标与 500+ 形态），开发前端跨端复用的 `MiniCanvasAnimationPlayer` 组件（支持逐帧步进、气泡注释、入场/止损线渲染与正反案例切换）。
+* **Milestone 3（确定性 FactSheet 与 Hybrid RAG 投研管线）：** 完成从实时指标计算引擎到 `DeterministicFactSheet` 的结构化抽取器，搭建元数据过滤 + `pgvector` 混合检索引擎，并实现带数值引用校验与未收盘状态声明的 AI 研报生成接口。
+* **Milestone 4（三端客户端整合与自动化压测）：** 集成 Web、桌面端（Tauri/Electron）与移动端（Flutter/React Native）本地 `SQLite/IndexedDB` 离线存储层，执行弱网断连同步冲突测试与 AI 事实锚定一致性回归测试。

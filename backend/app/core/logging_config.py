@@ -11,6 +11,8 @@ except ImportError:
 
 
 def setup_logging(level: str = "INFO") -> None:
+    # OAuth and several market providers carry credentials in query parameters.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     if not HAS_STRUCTLOG:
         logging.basicConfig(
             level=getattr(logging, level.upper(), logging.INFO),

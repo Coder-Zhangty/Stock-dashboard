@@ -35,7 +35,7 @@ Return only JSON (no Markdown). If the rule needs any unsupported operation or i
 {"error":"brief explanation in the user's language"} rather than approximating a different rule.
 Only use the chart's current OHLCV, no other timeframes, instruments, dates or external data.
 The `code` string contains `def calculate(bars, params):`, with at most 25 straight-line local assignments
-and a final literal dictionary. Optional imports: `import ta`, `import numpy as np`. No other syntax or APIs.
+and a final literal dictionary. No imports. The listed ta and np functions are already available.
 Read bars["open"], ["high"], ["low"], ["close"], ["volume"], ["hl2"], ["hlc3"]; read params by literal input ID.
 For a configurable source, params["source"] itself resolves to the selected vector; do not index bars with it.
 Expressions permit finite numeric and boolean constants, + - * /, comparisons, & | ~, and simple tuple unpacking.
@@ -73,9 +73,7 @@ EXAMPLE = GeneratedDraft(
         {"id": "sell_signal", "title": "Exit signal", "type": "marker", "pane": "main",
          "color": "#DF7181", "shape": "arrowDown", "position": "aboveBar"},
     ],
-    code="""import ta
-
-def calculate(bars, params):
+    code="""def calculate(bars, params):
     close = bars["close"]
     fast = ta.sma(close, params["fast"])
     slow = ta.sma(close, params["slow"])
@@ -117,25 +115,35 @@ def get_saved(user_id: str, indicator_id: str) -> GeneratedIndicator:
     return GeneratedIndicator.model_validate_json(row["definition_json"])
 
 
-def remove_saved(user_id: str, indicator_id: str):
+def remove_saved(user_id: str, indicator_id: str, *, device=None):
+    from app.services.cloud_workspace import record_object
+
     with get_db() as connection:
-        cursor = connection.execute(
-            "DELETE FROM generated_indicators WHERE user_id=? AND indicator_id=?", (user_id, indicator_id),
-        )
-        if not cursor.rowcount:
+        row = connection.execute(
+            "DELETE FROM generated_indicators WHERE user_id=? AND indicator_id=? RETURNING definition_json", (user_id, indicator_id),
+        ).fetchone()
+        if not row:
             raise IndicatorNotFound("Generated indicator not found")
+        record_object(connection, user_id, "scripts", indicator_id, row["definition_json"], None, device=device)
 
 
-def _save(user_id: str, definition: GeneratedIndicator):
+def _save(user_id: str, definition: GeneratedIndicator, *, device=None):
     with get_db() as connection:
-        cursor = connection.execute(
-            """INSERT INTO generated_indicators (user_id, indicator_id, definition_json, created_at)
-               SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM generated_indicators WHERE user_id=?) < ?""",
-            (user_id, definition.manifest.indicator_id, definition.model_dump_json(), datetime.now(timezone.utc).isoformat(),
-             user_id, MAX_SAVED),
-        )
-        if not cursor.rowcount:
-            raise ValueError(f"Delete an existing indicator before exceeding {MAX_SAVED} saved indicators")
+        save_definition(connection, user_id, definition, device=device)
+
+
+def save_definition(connection, user_id: str, definition: GeneratedIndicator, *, device=None):
+    from app.services.cloud_workspace import record_object
+
+    data = definition.model_dump_json()
+    cursor = connection.execute(
+        """INSERT INTO generated_indicators (user_id, indicator_id, definition_json, created_at)
+           SELECT ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM generated_indicators WHERE user_id=?) < ?""",
+        (user_id, definition.manifest.indicator_id, data, datetime.now(timezone.utc).isoformat(), user_id, MAX_SAVED),
+    )
+    if not cursor.rowcount:
+        raise ValueError(f"Delete an existing indicator before exceeding {MAX_SAVED} saved indicators")
+    record_object(connection, user_id, "scripts", definition.manifest.indicator_id, None, data, device=device)
 
 
 def _output_types(plots, has_strategy: bool) -> dict[str, str]:
@@ -165,8 +173,7 @@ def _payload(definition: GeneratedIndicator, bars: list[OHLCVBar], values: dict)
     return serialize_payload(definition.manifest, [bar.timestamp for bar in bars], numbers)
 
 
-async def _install(user: SessionUser, request: ChartContext | GenerationRequest,
-                   draft: GeneratedDraft, provider_model: str) -> GeneratedIndicator:
+async def prepare_definition(draft: GeneratedDraft, provider_model: str, history: StandardOHLCV) -> GeneratedIndicator:
     outputs = _output_types(draft.plots, draft.has_strategy)
     _, needs_volume = validate_program(draft.code, {field.id for field in draft.inputs}, set(outputs))
     needs_volume |= any("volume" in (field.options or []) for field in draft.inputs)
@@ -177,11 +184,26 @@ async def _install(user: SessionUser, request: ChartContext | GenerationRequest,
     params = validate_params(manifest, {})
     definition = GeneratedIndicator(manifest=manifest, description=draft.description, has_strategy=draft.has_strategy,
                                     provider_model=provider_model, code=draft.code)
-    history = await load_series(request.symbol, request.market, request.timeframe, 390)
     values = await evaluate_definition(definition, history, params)
     _payload(definition, history.bars, values)
-    _save(user.id, definition)
     return definition
+
+
+async def _install(user: SessionUser, request: ChartContext | GenerationRequest,
+                   draft: GeneratedDraft, provider_model: str) -> GeneratedIndicator:
+    history = await load_series(request.symbol, request.market, request.timeframe, 390)
+    definition = await prepare_definition(draft, provider_model, history)
+    _save(user.id, definition, device=user.session_id)
+    return definition
+
+
+async def prepare_from_prompt(user: SessionUser, request: GenerationRequest, history: StandardOHLCV, prior=None):
+    draft, model = await _compile(user, request, prior)
+    try:
+        return await prepare_definition(draft, model, history)
+    except SandboxError as exc:
+        draft, model = await _compile(user, request, prior, repair=(draft, str(exc)))
+        return await prepare_definition(draft, model, history)
 
 
 async def _compile(user: SessionUser, request: GenerationRequest, prior: GeneratedIndicator | None,
@@ -257,18 +279,26 @@ async def generate(user: SessionUser, request: GenerationRequest) -> GeneratedIn
             raise ValueError(f"Delete an existing indicator before exceeding {MAX_SAVED} saved indicators")
         prior = get_saved(user.id, request.parent_id) if request.parent_id else None
         async with asyncio.timeout(65):
-            draft, model = await _compile(user, request, prior)
-            try:
-                return await _install(user, request, draft, model)
-            except SandboxError as exc:
-                draft, model = await _compile(user, request, prior, repair=(draft, str(exc)))
-                return await _install(user, request, draft, model)
+            history = await load_series(request.symbol, request.market, request.timeframe, 390)
+            definition = await prepare_from_prompt(user, request, history, prior)
+            _save(user.id, definition, device=user.session_id)
+            return definition
     finally:
         _generating.discard(user.id)
 
 
 async def install_example(user: SessionUser, request: ChartContext) -> GeneratedIndicator:
     return await _install(user, request, EXAMPLE, "example")
+
+
+async def install_manual(user: SessionUser, request) -> GeneratedIndicator:
+    if user.id in _generating or len(_generating) >= 4:
+        raise GenerationBusy("A script is already being saved; retry shortly")
+    _generating.add(user.id)
+    try:
+        return await _install(user, request, request.draft, "manual")
+    finally:
+        _generating.discard(user.id)
 
 
 async def calculate_saved(user: SessionUser, request: IndicatorCalculation) -> IndicatorPayload:

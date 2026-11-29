@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { buildVolumeProfile } from '../../lib/volumeProfile'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { PROFILE_BUCKETS, VolumeProfileIndex } from '../../lib/volumeProfile'
 import { requestJson, toErrorMessage } from '../../services/api'
 import type { IndicatorBar, IndicatorPayload, PlotPayload } from '../../types/indicator'
 import type { OptionWalls, OrderFlow, PatternMatching } from '../../types/microstructure'
@@ -24,7 +24,7 @@ export function useMicrostructure(symbol: WorkspaceSymbol, timeframe: Timeframe,
   const [optionsResult, setOptions] = useState<{ key: string; data?: OptionWalls; error?: string }>()
   const [projection, setProjection] = useState<PatternMatching>()
   const [showCone, setShowCone] = useState(true)
-  const [count, setCount] = useState(28)
+  const [count, setCount] = useState(PROFILE_BUCKETS)
   const { code, market, expression } = symbol
   const flowKey = !expression && (showCvd || profileMode !== 'off') ? `${market}:${code}:${timeframe}:${flowMode}` : ''
   const optionKey = !expression && showOptions && (market === 'US' || market === 'CRYPTO' && /^(BTC|ETH)-USD$/.test(code))
@@ -72,11 +72,19 @@ export function useMicrostructure(symbol: WorkspaceSymbol, timeframe: Timeframe,
   const options = optionsResult?.key === optionKey ? optionsResult.data : undefined
   const optionWall = options?.expirations.find((item) => item.expiration === expiry) ?? options?.expirations[0]
   const bounds = profileMode === 'fixed' ? fixed : visible
+  const profileEnabled = profileMode !== 'off' || selecting
+  const previousProfile = useRef<VolumeProfileIndex | null>(null)
+  const profileIndex = useMemo(() => profileEnabled && bars.length
+    ? new VolumeProfileIndex(bars, count, adjustment === 'forward' || market === 'CN' && adjustment === undefined ? undefined : flow,
+      previousProfile.current)
+    : null, [profileEnabled, bars, count, adjustment, market, flow])
+  useEffect(() => { previousProfile.current = profileIndex }, [profileIndex])
   const profile = useMemo(() => {
     if (profileMode === 'off' || profileMode === 'fixed' && !bounds) return null
-    const sample = bounds ? bars.filter((bar) => bar.timestamp >= bounds[0] && bar.timestamp <= bounds[1]) : bars.slice(-100)
-    return buildVolumeProfile(sample, adjustment === 'forward' || market === 'CN' && adjustment === undefined ? undefined : flow, count)
-  }, [profileMode, bounds, bars, flow, count, adjustment, market])
+    const window: [number, number] | undefined = bounds ?? (bars.length
+      ? [bars[Math.max(0, bars.length - 100)].timestamp, bars[bars.length - 1].timestamp] : undefined)
+    return profileIndex?.profile(window) ?? null
+  }, [profileMode, bounds, bars, profileIndex])
   const payload = useMemo((): IndicatorPayload[] => {
     if (!showCvd || !flow?.bars.length || !bars.length) return []
     const byTime = new Map(flow.bars.map((item) => [item.timestamp, item]))

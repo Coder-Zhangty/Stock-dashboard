@@ -4,13 +4,15 @@ from __future__ import annotations
 import asyncio
 import math
 from datetime import datetime, timezone
+from functools import lru_cache
 
 import numpy as np
 
-from app.schemas.indicator import IndicatorCalculation, IndicatorInput, IndicatorManifest, IndicatorPayload, PlotPayload, PlotSpec
+from app.schemas.indicator import IndicatorCalculation, IndicatorCatalogItem, IndicatorInput, IndicatorManifest, IndicatorPayload, PlotPayload, PlotSpec
 from app.schemas.market_series import StandardOHLCV
-from app.services import ta
-from app.services.indicator_clock import DAY_MS, MINUTES, TIMEFRAME_ORDER, align_confirmed, bar_bounds
+from app.services import indicator_financials, indicator_libraries, indicator_structures, indicator_tradingview, ta
+from app.services.indicator_catalog import frame_for
+from app.services.indicator_clock import DAY_MS, MINUTES, TIMEFRAME_ORDER, align_confirmed, bar_bounds, confirmed_bars, containing_bar, missing_open
 from app.services.market_gateway import load_series, series_markets
 
 SOURCES = ["open", "high", "low", "close", "hl2", "hlc3"]
@@ -74,8 +76,42 @@ REGISTRY = {item.indicator_id: item for item in (
              [select("timeframe", "高一级周期", "Higher timeframe", "1D", TIMEFRAME_ORDER[1:]),
               select("method", "引用值", "Value", "EMA", ["EMA", "High"]),
               number("length", "EMA 周期", 20, en="EMA length")],
-             [plot("confirmed", "Confirmed HTF", ORANGE, lineStyle="dashed")], execution="server"),
+              [plot("confirmed", "Confirmed HTF", ORANGE, lineStyle="dashed")], execution="server"),
+    manifest("intrabar_mtf", "盘中合成跨周期", "Intrabar synthetic higher timeframe",
+             [select("timeframe", "高一级周期", "Higher timeframe", "1D", TIMEFRAME_ORDER[1:]),
+              select("method", "引用值", "Value", "EMA", ["EMA", "High"]), number("length", "EMA 周期", 20, en="EMA length")],
+             [plot("virtual", "Virtual HTF", PURPLE, lineStyle="dotted")], execution="server"),
 )}
+STUDIES = {item.manifest.indicator_id: item for item in (
+    *indicator_libraries.native_studies(), *indicator_libraries.pandas_studies(), *indicator_libraries.finta_studies(),
+    *indicator_tradingview.studies(), *indicator_structures.studies(),
+)}
+CLASSIC_DETAILS = {
+    "ma": ("MA", "Trend", ["均线", "sma", "ema", "wma", "yj"], "对选定价格序列进行简单、指数或加权平均。"),
+    "boll": ("BOLL", "Volatility", ["bbands", "布林", "bl", "bollinger", "bulin"], "以移动平均为中轨，用标准差描绘价格区间。"),
+    "macd": ("MACD", "Momentum", ["指数平滑异同均线", "dif", "dea"], "快慢均线差、信号线和差值柱显示动能变化。"),
+    "rsi": ("RSI", "Momentum", ["相对强弱", "xq"], "以上下行平滑幅度计算 0–100 的相对强弱。"),
+    "kdj": ("KDJ", "Momentum", ["随机指标", "stochastic"], "对区间位置做两级平滑，并显示更敏感的 J 线。"),
+    "atr": ("ATR", "Volatility", ["平均真实波幅", "atr"], "真实波幅平滑曲线，包含跳空。"),
+    "vwap": ("VWAP", "Volume", ["成交量加权", "均价"], "按盘中交易日累积成交量加权价格。"),
+    "volume": ("VOL", "Volume", ["成交量", "量能"], "显示每根 K 线的实际成交量。"),
+    "channel": ("Channel", "Trend", ["最高最低", "高低通道"], "用滚动最高价与最低价描绘交易区间。"),
+    "ma_cross": ("MA Cross", "Strategies", ["均线交叉", "金叉", "死叉"], "两条均线相互穿越时在主图标记。"),
+    "confirmed_mtf": ("MTF", "Trend", ["多周期", "跨周期", "htf"], "只引用当前柱开盘前已收盘的高周期指标。"),
+    "intrabar_mtf": ("Virtual HTF", "Trend", ["动态跨周期", "虚拟高周期", "intrabar"], "只用当前周期已到达的低周期柱合成高周期高点或 EMA；用于观察盘中变化。"),
+}
+for key, entry in tuple(REGISTRY.items()):
+    short, group, aliases, desc = CLASSIC_DETAILS[key]
+    REGISTRY[key] = entry.model_copy(update={"short_name": short, "subcategory": group, "aliases": aliases, "description": desc,
+                                            "description_en": entry.name_en, "has_signals": key == "ma_cross"})
+REGISTRY.update({key: item.manifest for key, item in STUDIES.items()})
+REGISTRY.update({item.indicator_id: item for item in indicator_financials.manifests()})
+
+
+@lru_cache(maxsize=1)
+def catalog():
+    return [IndicatorCatalogItem(**entry.model_dump(), name_zh=entry.name, inputs_schema=entry.inputs)
+            for entry in REGISTRY.values()]
 
 
 def validate_params(entry: IndicatorManifest, supplied: dict) -> dict:
@@ -110,6 +146,9 @@ def columns(market: StandardOHLCV):
 
 
 def compute_builtin(id: str, market: StandardOHLCV, p: dict) -> dict:
+    if id in STUDIES:
+        with np.errstate(all="ignore"):
+            return STUDIES[id].compute(frame_for(market), p)
     data = columns(market)
     high, low, close, volume = (data[key] for key in ("high", "low", "close", "volume"))
     src = data[p.get("source", "close")]
@@ -162,6 +201,46 @@ def compute_confirmed(request: IndicatorCalculation, base: StandardOHLCV, higher
     return {"confirmed": align_confirmed(opens, [close for close, _ in closed], values)}
 
 
+def compute_intrabar(request: IndicatorCalculation, base: StandardOHLCV, higher: StandardOHLCV, p: dict,
+                     now_ms: int) -> dict:
+    """Read completed HTF history and append a virtual close without committing it."""
+    markets = series_markets(request.symbol, request.market)
+    closed = sorted((span[1], bar.close) for bar, span in confirmed_bars(higher, markets, now_ms))
+    closes = [value for _, value in closed]
+    length = p["length"]
+    seeds = ta.ema(ta.series(closes), length)
+    result = np.full(len(base.bars), np.nan)
+    last_group, maximum, prior, covered = None, -np.inf, 0, False
+    previous_end = None
+    for i, bar in enumerate(base.bars):
+        lower = bar_bounds(markets, base.timeframe, bar.timestamp)
+        if lower is None or lower[0] > now_ms:
+            continue
+        upper = containing_bar(markets, higher.timeframe, lower[0])
+        if upper is None or lower[1] > upper[1]:
+            continue
+        if upper != last_group:
+            last_group, maximum = upper, -np.inf
+            covered = lower[0] == upper[0]
+            while prior < len(closed) and closed[prior][0] <= upper[0]:
+                prior += 1
+        elif previous_end is not None and lower[0] > previous_end:
+            if missing_open(markets, base.timeframe, previous_end, lower[0]):
+                covered = False
+        previous_end = lower[1]
+        if not covered:
+            continue
+        maximum = max(maximum, bar.high)
+        if p["method"] == "High":
+            result[i] = maximum
+        elif prior >= length:
+            previous = seeds[prior - 1]
+            result[i] = previous + 2 / (length + 1) * (bar.close - previous)
+        elif prior == length - 1:
+            result[i] = (sum(closes[:prior]) + bar.close) / length
+    return {"virtual": result}
+
+
 def serialize_payload(entry: IndicatorManifest, timestamps: list[int], computed: dict, params: dict | None = None) -> IndicatorPayload:
     plots = []
     for spec in entry.plots:
@@ -171,10 +250,12 @@ def serialize_payload(entry: IndicatorManifest, timestamps: list[int], computed:
         if spec.type == "band":
             encoded = [{"upper": float(upper), "lower": float(lower)}
                        if np.isfinite(upper) and np.isfinite(lower) else None for upper, lower in zip(*values, strict=True)]
+        elif spec.type in {"segments", "zones"}:
+            encoded = values
         elif spec.type == "marker":
             encoded = [bool(value) if np.isfinite(value) else None for value in values]
         else:
-            encoded = [float(value) if np.isfinite(value) else None for value in values]
+            encoded = [float(value) if value is not None and np.isfinite(value) else None for value in values]
         options = spec.model_dump()
         if spec.type == "histogram" and params is not None and "graduated" in params:
             options["graduated"] = params["graduated"]
@@ -183,23 +264,79 @@ def serialize_payload(entry: IndicatorManifest, timestamps: list[int], computed:
                             inputs=entry.inputs, timestamps=timestamps, plots=plots)
 
 
-async def calculate(request: IndicatorCalculation) -> IndicatorPayload:
+async def calculate(request: IndicatorCalculation, *, base=None, as_of=None) -> IndicatorPayload:
     entry = REGISTRY[request.indicator_id]
     p = validate_params(entry, request.params)
     options = {"adjustment": request.adjustment} if request.adjustment else {}
-    if entry.execution == "server":
+    if entry.category == "Financials":
+        if request.market not in entry.markets or request.timeframe not in entry.timeframes:
+            raise ValueError("This financial indicator is unavailable for this market or timeframe")
+        if base is None or base.adjustment != "unadjusted":
+            base, financial = await asyncio.gather(
+                load_series(request.symbol, request.market, request.timeframe, request.count, adjustment="unadjusted"),
+                indicator_financials.source_data(request.market, request.symbol),
+            )
+        else:
+            financial = await indicator_financials.source_data(request.market, request.symbol)
+        if as_of is not None:
+            base = base.model_copy(update={"bars": [bar for bar in base.bars if bar.timestamp <= as_of]})
+        source, rows, actions = financial
+        key = entry.indicator_id.removeprefix("fin_")
+        if request.market == "CN":
+            data = await asyncio.to_thread(indicator_financials.china_point_in_time, rows, base.bars,
+                                           timeframe=request.timeframe, dividends=actions)
+        else:
+            def sec_series():
+                observations = indicator_financials.sec_observations(rows)
+                return indicator_financials.point_in_time_series(observations, base.bars, actions, timeframe=request.timeframe)
+            data = await asyncio.to_thread(sec_series)
+            if actions is None and entry.subcategory == "Valuation":
+                data[key] = [None] * len(base.bars)
+        result = serialize_payload(entry, [bar.timestamp for bar in base.bars], {"value": data[key]}, p)
+        return result.model_copy(update={"source": source})
+    if entry.indicator_id in {"confirmed_mtf", "intrabar_mtf"}:
         timeframe = p["timeframe"]
         if TIMEFRAME_ORDER.index(timeframe) <= TIMEFRAME_ORDER.index(request.timeframe):
             raise ValueError("Choose a timeframe higher than the chart period")
-        base, higher = await asyncio.gather(
-            load_series(request.symbol, request.market, request.timeframe, request.count, **options),
-            load_series(request.symbol, request.market, timeframe, 500, **options),
-        )
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        computed = await asyncio.to_thread(compute_confirmed, request, base, higher, p, now_ms)
+        if base is None:
+            base, higher = await asyncio.gather(
+                load_series(request.symbol, request.market, request.timeframe, request.count, **options),
+                load_series(request.symbol, request.market, timeframe, 500, **options),
+            )
+        else:
+            higher = await load_series(request.symbol, request.market, timeframe, 500, **options)
+        now_ms = as_of if as_of is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
+        compute = compute_confirmed if entry.indicator_id == "confirmed_mtf" else compute_intrabar
+        computed = await asyncio.to_thread(compute, request, base, higher, p, now_ms)
     else:
-        base = await load_series(request.symbol, request.market, request.timeframe, request.count, **options)
-        if entry.needs_volume and base.volume_unit in {"none", "provider"}:
-            raise ValueError("This indicator requires a known volume unit")
-        computed = await asyncio.to_thread(compute_builtin, request.indicator_id, base, p)
+        if base is None:
+            base = await load_series(request.symbol, request.market, request.timeframe, request.count, **options)
+        return await asyncio.to_thread(evaluate_series, entry, base, p, as_of=as_of)
     return serialize_payload(entry, [bar.timestamp for bar in base.bars], computed, p)
+
+
+def evaluate_series(entry, history, params, *, as_of=None):
+    if entry.needs_volume and history.volume_unit in {"none", "provider"}:
+        raise ValueError("This indicator requires a known volume unit")
+    if entry.category == "Financials" or entry.indicator_id in {"confirmed_mtf", "intrabar_mtf"}:
+        raise ValueError("This indicator requires server-fetched data")
+    if not history.bars:
+        return serialize_payload(entry, [], {}, params)
+    if entry.indicator_id.startswith("talib_") and entry.indicator_id in STUDIES and history.source == "chart":
+        from app.services.indicator_native_window import stream_native
+
+        computed = stream_native(STUDIES[entry.indicator_id], history, params)
+    else:
+        computed = compute_builtin(entry.indicator_id, history, params)
+    if entry.indicator_id in STUDIES and (entry.has_signals or entry.subcategory == "Structure"):
+        now = as_of if as_of is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
+        markets = series_markets(history.symbol, history.market)
+        mask = {bar.timestamp for bar, _ in confirmed_bars(history, markets, now)}
+        for spec in entry.plots:
+            if spec.id not in computed:
+                continue
+            if spec.type in {"segments", "zones"}:
+                computed[spec.id] = [value if bar.timestamp in mask else None for bar, value in zip(history.bars, computed[spec.id], strict=True)]
+            elif spec.type == "marker":
+                computed[spec.id] = [value if bar.timestamp in mask else np.nan for bar, value in zip(history.bars, computed[spec.id], strict=True)]
+    return serialize_payload(entry, [bar.timestamp for bar in history.bars], computed, params)

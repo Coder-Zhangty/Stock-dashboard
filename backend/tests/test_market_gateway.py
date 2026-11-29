@@ -46,13 +46,15 @@ def test_synthetic_bounds_join_and_indicators(monkeypatch):
     result = asyncio.run(gateway.load_series("NVDA / QQQ", "US", "1D", 50, True))
     assert result.market == "SYNTHETIC"
     assert result.volume_unit == "none"
-    assert len(result.bars) == 26
+    # The fixture includes weekends and US holidays; only actual joint sessions are eligible.
+    assert len(result.bars) == 17
     assert result.bars[0].close == 2
     assert result.bars[0].high == pytest.approx(21 / 9)
     assert result.bars[0].low == pytest.approx(19 / 11)
     assert all(bar.volume == 0 for bar in result.bars)
     assert all(len(series) == len(result.bars) for series in result.indicators.values())
     assert result.indicators["ma5"][:4] == [None] * 4
+    assert result.breaks
 
 
 def test_operator_precedence_and_invalid_denominators(monkeypatch):

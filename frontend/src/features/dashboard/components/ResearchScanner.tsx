@@ -84,9 +84,9 @@ export default function ResearchScanner({ onSelection, watchlist, initialIndicat
   }, [])
 
   const choices: Choice[] = [...builtins, ...library.entries.map((entry) => entry.manifest)]
-    .filter((item) => item.indicator_id !== 'confirmed_mtf')
+    .filter((item) => !['confirmed_mtf', 'intrabar_mtf'].includes(item.indicator_id) && item.category !== 'Financials')
     .flatMap((manifest) => {
-      const plots = manifest.plots.filter((plot) => plot.type !== 'band').map((plot) => ({
+      const plots = manifest.plots.filter((plot) => !['band', 'segments', 'zones'].includes(plot.type)).map((plot) => ({
         id: plot.id, title: plot.title, marker: plot.type === 'marker',
       }))
       if (library.entries.some((entry) => entry.manifest.indicator_id === manifest.indicator_id && entry.has_strategy)) {

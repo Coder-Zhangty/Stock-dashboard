@@ -10,7 +10,7 @@ import { STUDIO_HEADERS, type BacktestReport, type GeneratedSummary } from '../u
 import { useIndicators } from '../useIndicators'
 import { chartRows } from '../useWorkspaceSeries'
 import type { WorkspaceSymbol } from '../workspacePreferences'
-import IndicatorMenu from './IndicatorMenu'
+import IndicatorCatalog from './IndicatorCatalog'
 import { BacktestResult } from './IndicatorStudio'
 
 type Action = 'step' | 'reset' | 'finish' | 'cancel' | 'buy_close' | 'sell_close' | 'buy_open' | 'sell_open' | 'risk'
@@ -43,7 +43,7 @@ interface Props {
   adjustment?: Adjustment
   prices: { up: string; down: string }
   preferences: IndicatorPreferences
-  onIndicator: (id: string, value: IndicatorPreference) => void
+  onIndicator: (id: string, value: IndicatorPreference | null) => void
   close: () => void
 }
 
@@ -76,6 +76,17 @@ export default function ReplayWorkspace({ symbol, timeframe, cutoff, adjustment,
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(1)
   const [volume, setVolume] = useState(true)
+  const [indicatorsOpen, setIndicatorsOpen] = useState(false)
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable], dialog')) return
+      event.preventDefault()
+      setIndicatorsOpen(true)
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
   const [stop, setStop] = useState('')
   const [target, setTarget] = useState('')
   const [height, setHeight] = useState(420)
@@ -160,11 +171,8 @@ export default function ReplayWorkspace({ symbol, timeframe, cutoff, adjustment,
         {SPEEDS.map((value) => <option key={value} value={value}>{value}×</option>)}</select></label>
       <button className="workspace-tool" type="button" disabled={!state || busy} onClick={() => { setPlaying(false); void act('reset') }}>
         <RotateCcw size={14} />{t('replay.reset')}</button>
-      <details className="workspace-menu">
-        <summary className="workspace-tool">{t('stockdetail.chart.indicator')}</summary>
-        <IndicatorMenu engine={engine} preferences={preferences} onChange={onIndicator}
-          volume={volume} onVolume={setVolume} volumeVisible={state?.volume_unit !== 'none' && !!state} />
-      </details>
+       <button className="workspace-tool" type="button" aria-label={t('catalog.title')} onClick={() => setIndicatorsOpen(true)}>
+         <span className="catalog-fx">ƒx</span>{t('stockdetail.chart.indicator')}</button>
       <button className="workspace-tool replay-close" type="button" onClick={close}><X size={15} />{t('replay.close')}</button>
     </header>
     <div className="workspace-body replay-body">
@@ -213,5 +221,7 @@ export default function ReplayWorkspace({ symbol, timeframe, cutoff, adjustment,
         </div>
       </aside>
     </div>
+    {indicatorsOpen && <IndicatorCatalog engine={engine} preferences={preferences} onChange={onIndicator}
+      pane={0} close={() => setIndicatorsOpen(false)} showVolume={volume} onVolume={setVolume} />}
   </>
 }

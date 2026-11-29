@@ -10,7 +10,7 @@ from app.schemas.indicator import IndicatorCalculation
 from app.schemas.market_series import OHLCVBar, StandardOHLCV
 from app.services import ta
 from app.services.indicator_clock import bar_bounds
-from app.services.indicator_engine import REGISTRY, compute_builtin, compute_confirmed, serialize_payload, validate_params
+from app.services.indicator_engine import REGISTRY, compute_builtin, compute_confirmed, compute_intrabar, serialize_payload, validate_params
 
 
 def ms(iso):
@@ -102,6 +102,23 @@ def test_intraday_value_only_available_to_next_lower_bar():
     params = validate_params(REGISTRY["confirmed_mtf"], {"method": "High", "timeframe": "15m"})
     output = compute_confirmed(request, base, higher, params, ms("2026-11-27T14:56:00+00:00"))
     np.testing.assert_allclose(output["confirmed"], [np.nan, np.nan, np.nan, 21, 21, 21])
+
+
+def test_virtual_mtf_uses_only_arrived_lower_bars_and_previous_completed_seeds():
+    stamps = [ms(f"2026-11-27T14:{minute}:00+00:00") for minute in (30, 35, 40, 45, 50, 55)]
+    base = market(stamps, "5m", prices=[20, 17, 23, 10, 12, 9])
+    higher = market(stamps[::3], "15m", prices=[90, 99])
+    request = IndicatorCalculation(indicator_id="intrabar_mtf", symbol="NVDA", market="US", timeframe="5m")
+    params = validate_params(REGISTRY[request.indicator_id], {"method": "High", "timeframe": "15m"})
+    full = compute_intrabar(request, base, higher, params, stamps[-1] + 300_000)["virtual"]
+    np.testing.assert_allclose(full, [21, 21, 24, 11, 13, 13])
+    for size in range(1, len(stamps)):
+        sliced = base.model_copy(update={"bars": base.bars[:size]})
+        np.testing.assert_allclose(compute_intrabar(request, sliced, higher, params, stamps[size - 1])["virtual"], full[:size])
+    partial = base.model_copy(update={"bars": base.bars[1:]})
+    assert np.isnan(compute_intrabar(request, partial, higher, params, stamps[-1])["virtual"][:2]).all()
+    ema = compute_intrabar(request, base, higher, {**params, "method": "EMA", "length": 2}, stamps[-1])["virtual"]
+    np.testing.assert_allclose(ema, [np.nan] * 3 + [50, 51, 49.5])
 
 
 def test_api_parameters_are_strict(monkeypatch):

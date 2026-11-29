@@ -96,7 +96,7 @@ export interface ExtractedArticle {
 }
 
 export interface WatchlistItem {
-  id: number
+  id?: number
   code: string
   name: string
   market: string

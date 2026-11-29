@@ -7,6 +7,7 @@ from app.api.routes.drawings import require_workspace_header
 from app.schemas.market_series import Market, Timeframe
 from app.schemas.microstructure import AgentUpdate, AnalogsRequest, OptionWalls, OrderFlow, PatternMatching, ReviewRequest
 from app.services import chart_review, historical_analogs, option_walls, order_flow
+from app.services.workspace_quota import use_deep_agent
 
 router = APIRouter(prefix="/api/microstructure", tags=["microstructure"])
 write = [Depends(require_workspace_header)]
@@ -45,6 +46,7 @@ async def analogs(request: AnalogsRequest):
 
 @router.post("/review", dependencies=write)
 async def review(request: ReviewRequest, user: SessionUser = Depends(get_current_user)):
+    use_deep_agent(user)
     async def events():
         try:
             async for result in chart_review.review(user, request):

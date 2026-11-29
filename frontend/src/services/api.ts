@@ -84,19 +84,53 @@ type RequestOptions = RequestInit & {
   token?: string | null
 }
 
-const readCookie = (name: string) => {
-  if (typeof document === 'undefined') return null
-  const cookie = document.cookie
-    .split('; ')
-    .find((entry) => entry.startsWith(`${name}=`))
-  return cookie ? decodeURIComponent(cookie.slice(name.length + 1)) : null
-}
-
 const buildHeaders = (options: RequestOptions) => {
   return new Headers(options.headers)
 }
 
 export const getApiBaseUrl = () => configuredBaseUrl
+export const WORKSPACE_HEADERS = { 'X-Workspace-Request': '1', 'Content-Type': 'application/json' }
+export const SESSION_CHANGE = 'trade-dashboard:session-change'
+let expectedUser: string | null = null
+let refreshFlight: Promise<boolean> | undefined
+
+export function bindApiSession(userId: string | null) {
+  expectedUser = userId
+}
+
+export function refreshSession(baseUrl = configuredBaseUrl) {
+  if (!refreshFlight) {
+    async function recover() {
+      // Another tab may already have refreshed the shared cookies.
+      const active = await fetch(`${baseUrl}/api/auth/session`, { credentials: 'include', cache: 'no-store' })
+      if (active.ok && (await active.json()).authenticated) return true
+      const response = await fetch(`${baseUrl}/api/auth/refresh`, {
+        method: 'POST', credentials: 'include', headers: WORKSPACE_HEADERS, cache: 'no-store',
+      })
+      return response.ok
+    }
+    const pending = typeof navigator !== 'undefined' && navigator.locks
+      ? navigator.locks.request('trade-dashboard-refresh-session', recover)
+      : recover()
+    refreshFlight = pending.finally(() => { refreshFlight = undefined })
+  }
+  return refreshFlight
+}
+
+export async function fetchWithSession(baseUrl: string, path: string, init: RequestInit) {
+  const anonymous = path.startsWith('/api/auth/') && !/^\/api\/auth\/(?:devices|device-authorize|passkeys\/register)/.test(path)
+  const headers = new Headers(init.headers)
+  const owner = expectedUser
+  if (!anonymous && owner && !headers.has('X-Workspace-User')) headers.set('X-Workspace-User', owner)
+  const send = () => fetch(`${baseUrl}${path}`, { ...init, credentials: 'include', headers })
+  let response = await send()
+  if (!anonymous && response.status === 401 && !init.signal?.aborted) {
+    if (await refreshSession(baseUrl)) response = await send()
+    else if (owner) window.dispatchEvent(new Event(SESSION_CHANGE))
+  }
+  if (response.headers.get('X-Workspace-Account-Changed') === '1') window.dispatchEvent(new Event(SESSION_CHANGE))
+  return response
+}
 
 // Simple request dedup: same GET URL within same tick shares the fetch
 const _pending = new Map<string, Promise<any>>()
@@ -136,7 +170,7 @@ const _doRequestJson = async <T>(path: string, options: RequestOptions = {}) => 
 
   for (const baseUrl of getCandidateBaseUrls()) {
     try {
-      const response = await fetch(`${baseUrl}${path}`, {
+      const response = await fetchWithSession(baseUrl, path, {
         ...options,
         credentials: 'include',
         headers: buildHeaders(options),
@@ -190,7 +224,7 @@ export const streamSse = async (
 
   for (const baseUrl of getCandidateBaseUrls()) {
     try {
-      response = await fetch(`${baseUrl}${path}`, {
+      response = await fetchWithSession(baseUrl, path, {
         method: 'POST',
         signal: options.signal,
         credentials: 'include',

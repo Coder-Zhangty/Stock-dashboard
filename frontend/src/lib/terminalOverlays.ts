@@ -2,7 +2,71 @@ import type { IChartApi, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedPa
 import type { PatternMatching, VolumeProfile } from '../types/microstructure'
 import type { TradingLine } from '../types/trading'
 
-type Layer = { profile?: VolumeProfile | null; fixed?: [number, number] | null; cone?: PatternMatching | null; latest?: UTCTimestamp }
+type Layer = { profile?: VolumeProfile | null; fixed?: [number, number] | null; cone?: PatternMatching | null; latest?: UTCTimestamp; breaks?: number[] }
+
+function drawProfile(context: CanvasRenderingContext2D, width: number, height: number, profile: VolumeProfile,
+  y: (price: number) => number | null) {
+  const peak = Math.max(...profile.bins.map((bin) => bin.buy_vol + bin.sell_vol))
+  const barWidth = Math.min(width * .30, 220)
+  const right = width - 4
+  const topValue = y(profile.vah_price), bottomValue = y(profile.val_price)
+  if (topValue != null && bottomValue != null) {
+    context.fillStyle = '#6f89ec14'
+    context.fillRect(0, topValue, width, bottomValue - topValue)
+  }
+  const nodeLabels: { name: string; left: number; level: number; color: string; volume: number }[] = []
+  for (const bin of profile.bins) {
+    const upper = y(bin.price_high), lower = y(bin.price_low)
+    if (upper == null || lower == null || lower < 0 || upper > height) continue
+    const buy = bin.buy_vol / peak * barWidth
+    const sell = bin.sell_vol / peak * barWidth
+    const thickness = Math.max(.35, lower - upper - Math.min(.65, (lower - upper) * .12))
+    const valueArea = bin.price_low >= profile.val_price && bin.price_high <= profile.vah_price
+    const left = right - buy - sell
+    context.fillStyle = valueArea ? '#e7b756d9' : '#e7b75666'
+    context.fillRect(left, upper, sell, thickness)
+    context.fillStyle = valueArea ? '#6b98f0e0' : '#6b98f06b'
+    context.fillRect(right - buy, upper, buy, thickness)
+    if (bin.node_type === 'HVN' || bin.node_type === 'LVN') {
+      const color = bin.node_type === 'HVN' ? '#f2c979' : '#b0c6ef'
+      context.fillStyle = color
+      context.fillRect(left - 3, upper, 2, thickness)
+      nodeLabels.push({ name: bin.node_type, left, level: (upper + lower) / 2, color, volume: buy + sell })
+    }
+  }
+
+  const labelRows: number[] = []
+  context.font = '600 10px Inter, sans-serif'
+  function label(text: string, x: number, level: number, color: string) {
+    const row = Math.min(height - 9, Math.max(9, level))
+    if (labelRows.some((position) => Math.abs(row - position) < 15)) return
+    labelRows.push(row)
+    const length = context.measureText(text).width + 10
+    const left = Math.max(1, x - length)
+    context.fillStyle = '#151825e9'
+    context.fillRect(left, row - 7, length, 14)
+    context.fillStyle = color
+    context.fillText(text, left + 5, row + 3.5)
+  }
+  for (const [name, price, color] of [
+    ['POC', profile.poc_price, '#ff806e'], ['VAH', profile.vah_price, '#94b5ff'], ['VAL', profile.val_price, '#94b5ff'],
+  ] as const) {
+    const level = y(price)
+    if (level == null || level < 0 || level > height) continue
+    context.lineWidth = name === 'POC' ? 1.35 : 1
+    context.strokeStyle = color
+    context.setLineDash(name === 'POC' ? [] : [5, 4])
+    context.beginPath()
+    context.moveTo(0, level)
+    context.lineTo(width, level)
+    context.stroke()
+    label(name, right - barWidth - 4, level, color)
+  }
+  context.setLineDash([])
+  const highNodes = nodeLabels.filter((node) => node.name === 'HVN').sort((a, b) => b.volume - a.volume).slice(0, 3)
+  const lowNodes = nodeLabels.filter((node) => node.name === 'LVN').sort((a, b) => a.volume - b.volume).slice(0, 3)
+  for (const node of [...highNodes, ...lowNodes]) label(node.name, node.left - 7, node.level, node.color)
+}
 
 export class TerminalOverlay implements ISeriesPrimitive {
   private repaint?: () => void
@@ -38,6 +102,21 @@ export class TerminalOverlay implements ISeriesPrimitive {
         const y = (price: number) => this.series.priceToCoordinate(price)
         const width = mediaSize.width
         context.save()
+        if (this.layer.breaks?.length) {
+          context.strokeStyle = '#8c85b356'
+          context.setLineDash([2, 4])
+          context.beginPath()
+          for (const stamp of this.layer.breaks) {
+            const next = time.timeToCoordinate((stamp / 1000) as UTCTimestamp)
+            if (next == null) continue
+            const x = next - time.options().barSpacing / 2
+            if (x < 0 || x > width) continue
+            context.moveTo(x, 0)
+            context.lineTo(x, mediaSize.height)
+          }
+          context.stroke()
+          context.setLineDash([])
+        }
         if (this.layer.fixed) {
           const [start, end] = this.layer.fixed.map((stamp) => time.timeToCoordinate((stamp / 1000) as UTCTimestamp))
           if (start != null && end != null) {
@@ -45,27 +124,7 @@ export class TerminalOverlay implements ISeriesPrimitive {
             context.fillRect(Math.min(start, end), 0, Math.abs(end - start), mediaSize.height)
           }
         }
-        if (p) {
-          const peak = Math.max(...p.bins.map((bin) => bin.buy_vol + bin.sell_vol))
-          const barWidth = Math.min(width * .24, 170)
-          const right = width - 4
-          for (const bin of p.bins) {
-            const upper = y(bin.price_high), lower = y(bin.price_low)
-            if (upper == null || lower == null || lower < 0 || upper > mediaSize.height) continue
-            const buy = bin.buy_vol / peak * barWidth
-            const sell = bin.sell_vol / peak * barWidth
-            const height = Math.max(1, lower - upper - 1)
-            const valueArea = bin.price_low >= p.val_price && bin.price_high <= p.vah_price
-            context.fillStyle = valueArea ? '#4dbaaaaf' : '#4dbaaa64'
-            context.fillRect(right - buy - sell, upper, buy, height)
-            context.fillStyle = valueArea ? '#d17791af' : '#d1779164'
-            context.fillRect(right - sell, upper, sell, height)
-            if (bin.node_type) {
-              context.fillStyle = bin.node_type === 'POC' ? '#ffcf83' : bin.node_type === 'HVN' ? '#80e9d4' : '#b4b1c4'
-              context.fillRect(right - Math.max(2, buy + sell) - 3, upper, 2, height)
-            }
-          }
-        }
+        if (p) drawProfile(context, width, mediaSize.height, p, y)
         const cone = this.layer.cone
         const last = cone ? time.timeToCoordinate((cone.query_end / 1000) as UTCTimestamp) : null
         if (cone && last != null && cone.projection_cone.length) {

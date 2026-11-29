@@ -8,11 +8,12 @@ from app.api.deps import SessionUser, get_current_user
 from app.api.routes.drawings import require_workspace_header
 from app.schemas.indicator import IndicatorCalculation, IndicatorPayload
 from app.schemas.indicator_studio import (
-    GENERATED_ID, BacktestReport, BacktestRequest, ChartContext, GeneratedIndicator, GeneratedSummary, GenerationRequest,
+    GENERATED_ID, BacktestReport, BacktestRequest, ChartContext, GeneratedIndicator, GeneratedSummary, GenerationRequest, ManualScriptRequest,
 )
 from app.services import indicator_studio as studio
 from app.services.indicator_process import SandboxTimeout
 from app.services.market_gateway import MarketUnavailable
+from app.services.workspace_quota import use_deep_agent
 
 router = APIRouter(prefix="/api/indicator-studio", tags=["indicator studio"])
 User = Annotated[SessionUser, Depends(get_current_user)]
@@ -50,12 +51,18 @@ def list_indicators(user: User, response: Response):
 
 @router.post("/generate", response_model=GeneratedIndicator, dependencies=workspace_request, status_code=201)
 async def generate(request: GenerationRequest, user: User):
+    use_deep_agent(user)
     return await resolve(studio.generate(user, request))
 
 
 @router.post("/example", response_model=GeneratedIndicator, dependencies=workspace_request, status_code=201)
 async def example(request: ChartContext, user: User):
     return await resolve(studio.install_example(user, request))
+
+
+@router.post("/manual", response_model=GeneratedIndicator, dependencies=workspace_request, status_code=201)
+async def save_manual(request: ManualScriptRequest, user: User):
+    return await resolve(studio.install_manual(user, request))
 
 
 @router.post("/calculate", response_model=IndicatorPayload, response_model_exclude_none=True, dependencies=workspace_request)
@@ -80,7 +87,7 @@ def get_indicator(indicator_id: IndicatorId, user: User, response: Response):
 @router.delete("/{indicator_id}", status_code=204, dependencies=workspace_request)
 def delete_indicator(indicator_id: IndicatorId, user: User):
     try:
-        studio.remove_saved(user.id, indicator_id)
+        studio.remove_saved(user.id, indicator_id, device=user.session_id)
     except studio.IndicatorNotFound as exc:
         raise HTTPException(404, str(exc)) from exc
     return Response(status_code=204)

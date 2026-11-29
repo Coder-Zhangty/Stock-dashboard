@@ -1,0 +1,445 @@
+# 实时金融行情与高并发指标计算流式架构技术规格书
+
+* **文档编号：** `TDD-FIN-RT-2026-V5`
+* **文档密级：** 内部研发核心规格（Engineering Specification）
+* **适用范围：** 远端实时行情网关、二进制增量通信协议、跨三端（Web / Desktop / Mobile）原生计算内核、零拷贝内存环形缓冲区及前端帧锁定渲染调度器
+
+---
+
+## 1. 架构设计目标与核心解耦原则
+
+### 1.1 解决的核心工程痛点
+
+在高频实时行情场景下，传统看盘终端在盘中剧烈波动时出现界面卡顿、掉帧或服务器 CPU 飙升，根源在于“网络推送频率”与“指标计算频率”、“屏幕重绘频率”三者强耦合。具体表现为以下四类反模式：
+
+1. 在 UI 主线程中直接解析高频文本 JSON 并执行指标算术循环；
+2. 每次收到单笔 Tick 都对数万根历史 K 线数组执行全量重算（$O(N)$ 复杂度）；
+3. 后台计算线程与前端渲染线程之间通过结构化克隆（`postMessage`）反复深拷贝大数组；
+4. 每到达一笔网络数据包就立即触发 Canvas 全量重绘（`setData`），导致浏览器渲染管线积压丢帧。
+
+### 1.2 核心解耦原则
+
+本架构通过建立“服务端时间窗口微批聚合 $\rightarrow$ 跨端独立计算线程零拷贝共享内存 $\rightarrow$ 双态 $O(1)$ 增量状态机 $\rightarrow$ 渲染层 `requestAnimationFrame` 脏标记节流”的四级异步解耦流水线，使三者各自按最优频率独立运行：
+
+* **网络接收频率：** 按 `100ms–250ms` 微批节流聚合，消除瞬时脉冲流量；
+* **指标计算频率：** 随数据到达在后台线程以 $O(1)$ 常数时间原地更新内存；
+* **屏幕渲染频率：** 严格锁定显示器垂直同步刷新率（通常 `60Hz`，即每 `16.6ms` 最多重绘一次局部末端）。
+
+### 1.3 端到端性能设计基准
+
+| 评估维度 | 典型高负载场景 | 工程设计目标 | 核心保障机制 |
+| --- | --- | --- | --- |
+| **单帧网络包体积** | 单标的盘中实时 K 线增量更新 | `32 – 48 Bytes / 帧` | MessagePack / Protobuf 紧凑二进制编码（较 JSON 缩减约 80%） |
+| **客户端单 Tick 计算耗时** | 单屏挂载 15 个复杂技术指标 | 典型耗时小于 `1.0 ms` | Rust/WASM 独立线程 + $O(1)$ 递推与单调双端队列状态机 |
+| **跨线程内存传输开销** | Worker 计算结果同步至渲染线程 | 接近 `0 ms`（零拷贝） | `SharedArrayBuffer` 映射共享 `Float64Array` + `Atomics` 原子通知 |
+| **前端 UI 渲染帧率** | 4 分屏联动 + 每秒 50 笔突发 Tick | 稳定维持 `55 – 60 fps` | `requestAnimationFrame` 脏标记合并 + `series.update()` 局部增量刷图 |
+| **云端自定义沙箱负载** | 用户运行 AI 生成的 Python 指标 | 单实例重算上限 `2 次/秒` | 服务端 `500ms` 独立防抖节流 + 仅下发最近 2 点尾差（Tail Delta） |
+
+---
+
+## 2. 全链路五层流式流水线拓扑
+
+```text
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 远端服务器 (Server Cluster)                                                 │
+│                                                                             │
+│  [交易所/聚合行情源] ──► [1. 微批聚合网关 (100~250ms 窗口合并 + 序列号分配)]  │
+│                                │                                            │
+│           ┌────────────────────┴────────────────────┐                       │
+│           ▼                                         ▼                       │
+│  [二进制增量帧广播 (MessagePack)]         [7. AI 自定义指标 Python 沙箱]      │
+│  (仅推送最新 OHLCV 增量快照)              (500ms 独立节流，仅推送 Tail Delta)  │
+└───────────┼─────────────────────────────────────────┼───────────────────────┘
+            │ WebSocket (permessage-deflate)          │
+            ▼                                         ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 客户端运行时 (Web Worker / Desktop Tauri Native / Mobile Flutter Isolate)     │
+│                                                                             │
+│  [2. 二进制解码器] ──► [3. 环形缓冲区 (Ring Buffer) & 双态 O(1) 状态机]      │
+│                             │  • TICK_UPDATE: 读取固化快照，原地覆写末尾槽位  │
+│                             │  • BAR_CLOSE:   提交固化快照，写指针前移一位    │
+│                             ▼                                               │
+│  [4. 零拷贝共享内存区 (SharedArrayBuffer / Native FFI Pointer)]              │
+│      └── 写入最新值并置位 Atomics / 触发轻量级脏标记通知                      │
+└─────────────────────────────────────┼───────────────────────────────────────┘
+                                      │
+                                      ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ 客户端 UI 渲染主线程 (Main UI Thread)                                        │
+│                                                                             │
+│  [5. rAF 帧锁定调度器] ──► 检查 isDirty && !isHidden                        │
+│                             │                                               │
+│                             ├──► series.update(latestCandle)  (仅重绘末根K线) │
+│                             └──► indicator.update(tailPoint)  (仅重绘末段折线) │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+```
+
+---
+
+## 3. 服务端行情微批聚合与二进制增量协议
+
+### 3.1 时间窗口微批合并（Time-Window Micro-Batching）
+
+远端行情网关在接收到上游交易所或聚合源的逐笔成交（Tick）后，**严禁直接透传给下游 WebSocket 连接**，而是在内存中为每个活跃订阅标的维护一个 `150ms`（可配置 `100ms–250ms`）的合并桶：
+
+1. **桶内原地聚合：** 在同一时间窗口内到达的多笔成交，直接在内存中更新当前周期 K 线的极值与累计量：
+
+$$\text{High}_{\text{curr}} = \max(\text{High}_{\text{curr}}, P_{\text{tick}}), \quad \text{Low}_{\text{curr}} = \min(\text{Low}_{\text{curr}}, P_{\text{tick}}), \quad \text{Close}_{\text{curr}} = P_{\text{tick}}, \quad \text{Vol}_{\text{curr}} \mathrel{+}= V_{\text{tick}}$$
+
+
+2. **周期跨越自动切分：** 若窗口内某笔 Tick 的时间戳跨越了当前 K 线周期边界（如 `15m` 整点），网关立即封存上一根已收盘 K 线并放入待发队列，同时开启新 K 线累加器。
+3. **定时冲刷与单调序列号：** 每隔 `150ms` 定时器触发冲刷，为每条增量消息分配严格单调递增的 `seq_id`（用于客户端检测丢包与乱序），序列化为二进制帧广播给订阅了该标的的连接。
+
+### 3.2 紧凑二进制线协议定义（Protobuf / MessagePack Schema）
+
+摒弃包含重复键名的文本 JSON，采用以下紧凑字段结构进行网络传输（开启 WebSocket `permessage-deflate` 压缩）：
+
+```protobuf
+syntax = "proto3";
+package fin.realtime.v1;
+
+enum BarEventType {
+  TICK_UPDATE = 0; // 当前周期未收盘实时更新
+  BAR_CLOSE   = 1; // 当前周期已收盘确认
+}
+
+message MarketDeltaFrame {
+  uint32 symbol_id   = 1; // 映射后的整型标的 ID（替代长字符串代码）
+  uint32 timeframe_s = 2; // 周期秒数（如 60, 900, 86400）
+  uint64 seq_id      = 3; // 单调递增序列号，用于丢包检测
+  uint64 bar_ts_ms   = 4; // 当前 K 线开盘时间戳（UTC 毫秒）
+  BarEventType event = 5; // 状态事件类型
+  double open        = 6;
+  double high        = 7;
+  double low         = 8;
+  double close       = 9;
+  double volume      = 10;
+}
+
+```
+
+---
+
+## 4. 跨三端统一计算内核与零拷贝共享内存模型
+
+### 4.1 跨平台内核复用架构（Rust $\rightarrow$ WASM + Native FFI）
+
+为保证 Web 端、桌面端（Windows/macOS）与移动端（iOS/Android）的指标计算结果在浮点精度上完全一致，同时避免用三门语言重复维护 500 个增量算子，核心计算内核统一采用 **Rust** 编写：
+
+* **Web 端：** 编译为 **WebAssembly（WASM）** 模块，加载运行于浏览器专用 `Web Worker` 线程中；
+* **桌面端（Tauri / Electron）：** 编译为原生动态链接库（`.dll` / `.dylib` / `.so`），通过 Rust 原生进程或 Node-API 在独立工作线程调用；
+* **移动端（Flutter / React Native）：** 编译为 iOS Static Framework 与 Android JNI `.so` 库，运行于 Dart Isolate 或原生后台线程中。
+
+### 4.2 零拷贝共享内存环形缓冲区（Zero-Copy Ring Buffer Layout）
+
+在 Web 端，主线程与 `IndicatorWorker` 之间通过 `SharedArrayBuffer` 映射同一块连续物理内存，彻底消除高频更新时的序列化与内存拷贝开销：
+
+```text
+SharedArrayBuffer 连续内存布局 (容量 Capacity = 10,000 Bars):
+┌────────────────────┬───────────────────┬───────────────────┬───────────────────┐
+│ Header Meta (64 B) │ OHLCV Ring (5×N)  │ Indicator 0 (1×N) │ Indicator K (1×N) │
+│ • write_cursor     │ • Float64Array    │ • Float64Array    │ • Float64Array    │
+│ • seq_id           │   [O, H, L, C, V] │   [val_0..val_N]  │   [val_0..val_N]  │
+│ • dirty_bitmask    │                   │                   │                   │
+└────────────────────┴───────────────────┴───────────────────┴───────────────────┘
+       ▲                                                            │
+       │ 1. Worker 原地覆写末尾槽位并执行 Atomics.or(dirty_bitmask)   │
+       └─────────────────── 2. 主线程 rAF 直接读取最新槽位渲染 ───────┘
+
+```
+
+---
+
+## 5. 双态 $O(1)$ 增量指标状态机规范
+
+### 5.1 状态机流转规则（Commit / Rollback Contract）
+
+每个技术指标算子实例在内存中维护两份状态：**已固化快照（`committed_state`，对应上一根已收盘 K 线）**与**当前临时输出（`ephemeral_value`，对应正在跳动的未收盘 K 线）**。
+
+1. **收到 `TICK_UPDATE`（`event.bar_ts_ms == current_bar_ts`）：**
+* 引擎以只读方式读取 `committed_state`；
+* 代入最新 Tick 价格计算当前未收盘 K 线的瞬时指标值，**原地覆盖**环形缓冲区当前 `write_cursor` 处的输出槽位；
+* **严禁修改 `committed_state`，严禁移动 `write_cursor**`，确保下一次 Tick 到达时仍从同一根已收盘 K 线的基准状态重新推演。
+
+
+2. **收到 `BAR_CLOSE`（`event.bar_ts_ms > current_bar_ts` 或显式收盘标记）：**
+* 将刚刚完结的 K 线最终指标状态正式写入 `committed_state`；
+* 将环形缓冲区的 `write_cursor` 向前推进一位（`(write_cursor + 1) % capacity`）；
+* 以更新后的 `committed_state` 为基准，初始化新一根 K 线的计算槽位。
+
+
+
+### 5.2 核心算子 $O(1)$ 增量实现参考（TypeScript / WASM 逻辑范式）
+
+以下完整代码展示了支持未收盘覆写与收盘固化的环形缓冲区及三大典型增量算子（`EMA`、Wilder `RSI`、基于单调双端队列的 `Highest`）：
+
+```typescript
+export interface BarInput {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  isClosed: boolean;
+}
+
+/**
+ * 1. O(1) 增量指数移动平均线 (EMA)
+ */
+export class IncrementalEMA {
+  private readonly alpha: number;
+  private committedEma: number | null = null;
+  private currentEma: number | null = null;
+
+  constructor(private readonly period: number) {
+    this.alpha = 2 / (period + 1);
+  }
+
+  public update(bar: BarInput): number {
+    if (this.committedEma === null) {
+      // 首根 K 线初始化
+      this.currentEma = bar.close;
+    } else {
+      // 基于上一根已收盘 EMA 状态做 O(1) 递推，不污染 committedEma
+      this.currentEma = (bar.close - this.committedEma) * this.alpha + this.committedEma;
+    }
+
+    if (bar.isClosed) {
+      this.committedEma = this.currentEma;
+    }
+    return this.currentEma;
+  }
+}
+
+/**
+ * 2. O(1) 增量 Wilder 平滑相对强弱指数 (RSI)
+ */
+export class IncrementalRSI {
+  private committedClose: number | null = null;
+  private committedAvgGain = 0;
+  private committedAvgLoss = 0;
+  private closedCount = 0;
+  private currentRsi = Number.NaN;
+
+  constructor(private readonly period: number = 14) {}
+
+  public update(bar: BarInput): number {
+    if (this.committedClose === null) {
+      if (bar.isClosed) {
+        this.committedClose = bar.close;
+        this.closedCount = 1;
+      }
+      return Number.NaN;
+    }
+
+    const delta = bar.close - this.committedClose;
+    const gain = delta > 0 ? delta : 0;
+    const loss = delta < 0 ? -delta : 0;
+
+    if (this.closedCount < this.period) {
+      // 初始预热窗口累加阶段
+      if (bar.isClosed) {
+        this.committedAvgGain += gain / this.period;
+        this.committedAvgLoss += loss / this.period;
+        this.committedClose = bar.close;
+        this.closedCount += 1;
+        if (this.closedCount === this.period) {
+          this.currentRsi = this.computeRsi(this.committedAvgGain, this.committedAvgLoss);
+        }
+      }
+      return this.currentRsi;
+    }
+
+    // 正式进入 O(1) Wilder 增量平滑状态
+    const ephemeralAvgGain = (this.committedAvgGain * (this.period - 1) + gain) / this.period;
+    const ephemeralAvgLoss = (this.committedAvgLoss * (this.period - 1) + loss) / this.period;
+    this.currentRsi = this.computeRsi(ephemeralAvgGain, ephemeralAvgLoss);
+
+    if (bar.isClosed) {
+      this.committedAvgGain = ephemeralAvgGain;
+      this.committedAvgLoss = ephemeralAvgLoss;
+      this.committedClose = bar.close;
+      this.closedCount += 1;
+    }
+
+    return this.currentRsi;
+  }
+
+  private computeRsi(avgGain: number, avgLoss: number): number {
+    if (avgLoss === 0) return 100;
+    const rs = avgGain / avgLoss;
+    return 100 - 100 / (1 + rs);
+  }
+}
+
+/**
+ * 3. 均摊 O(1) 滑动窗口最大值 (基于单调双端队列 Monotonic Deque)
+ * 适用于通道突破、Stochastic KD、Williams %R 等窗口极值指标
+ */
+export class IncrementalHighest {
+  // 存储已收盘 K 线的单调递减索引与对应值
+  private deque: Array<{ index: number; value: number }> = [];
+  private closedBarIndex = 0;
+
+  constructor(private readonly windowSize: number) {}
+
+  public update(bar: BarInput): number {
+    const activeIndex = this.closedBarIndex;
+
+    // 1. 剔除超出滑动窗口左侧边界的过期元素
+    while (this.deque.length > 0 && this.deque[0].index <= activeIndex - this.windowSize) {
+      if (bar.isClosed) {
+        this.deque.shift();
+      } else {
+        break; // 未收盘状态不破坏队列结构，仅在读取时跳过过期队首
+      }
+    }
+
+    // 寻找当前有效窗口内的历史最大已收盘值
+    let validHistoricalMax = -Infinity;
+    for (const item of this.deque) {
+      if (item.index > activeIndex - this.windowSize) {
+        validHistoricalMax = item.value;
+        break;
+      }
+    }
+
+    // 当前实时最大值 = max(历史有效窗口最大值, 当前跳动中的 K 线最高价)
+    const currentHighest = Math.max(validHistoricalMax, bar.high);
+
+    // 2. 若当前 K 线正式收盘，维护单调递减队列并提交索引
+    if (bar.isClosed) {
+      while (this.deque.length > 0 && this.deque[this.deque.length - 1].value <= bar.high) {
+        this.deque.pop();
+      }
+      this.deque.push({ index: activeIndex, value: bar.high });
+      this.closedBarIndex += 1;
+    }
+
+    return currentHighest;
+  }
+}
+
+```
+
+---
+
+## 6. 渲染调度层：`requestAnimationFrame` 脏标记节流与离屏休眠
+
+为彻底避免高频 Tick 引发浏览器主线程重排或 Canvas 指令队列阻塞，UI 渲染层严格遵循**拉取式（Pull-based）渲染调度模型**：
+
+1. **脏标记合并（Dirty-Flag Conflation）：** 后台计算线程每完成一次 Tick 计算，仅将对应 Pane 的 `isDirty` 标记置为 `true`。若在同一个 `16.6ms` 渲染周期内连续到达 20 笔 Tick，前 19 笔的中间画面自动合并丢弃，仅在垂直同步信号到来时渲染第 20 笔的最新状态。
+2. **禁止全量重绘接口：** 盘中更新必须调用图表底层的时间序列局部增量接口 `series.update(point)`（仅重绘最右侧 1 根 K 线与折线末端线段），严禁调用重置全量数据的 `series.setData(allBars)`。
+3. **离屏与折叠区域休眠（Off-Screen Culling）：** 监听 `document.hidden` 页面可见性事件及副图折叠状态。当浏览器标签页处于后台或某副图被用户折叠隐藏时，后台计算线程继续保持环形缓冲区与状态机更新（确保数据不断档），但**完全跳过主线程的 Canvas 绘制调用**；一旦用户切回前台，立即触发一次同步渲染恢复画面。
+
+```typescript
+export interface ChartPoint {
+  time: number; // UTC 秒级时间戳
+  value: number;
+}
+
+export interface CandlePoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export class FrameLockedRenderScheduler {
+  private isDirty = false;
+  private rafId: number | null = null;
+  private pendingCandle: CandlePoint | null = null;
+  private pendingIndicators: Map<string, ChartPoint> = new Map();
+
+  constructor(
+    private readonly candleSeries: { update: (bar: CandlePoint) => void },
+    private readonly indicatorSeriesRegistry: Map<string, { update: (pt: ChartPoint) => void }>
+  ) {
+    this.bindVisibilityListener();
+    this.startLoop();
+  }
+
+  /**
+   * 接收来自 Worker / 共享内存的最新增量快照（高频调用，O(1) 轻量赋值）
+   */
+  public onTickComputed(candle: CandlePoint, indicatorValues: Record<string, number>): void {
+    this.pendingCandle = candle;
+    for (const [indicatorId, val] of Object.entries(indicatorValues)) {
+      if (!Number.isNaN(val)) {
+        this.pendingIndicators.set(indicatorId, { time: candle.time, value: val });
+      }
+    }
+    this.isDirty = true;
+  }
+
+  /**
+   * 锁定显示器刷新率的渲染主循环
+   */
+  private startLoop = (): void => {
+    if (this.isDirty && !document.hidden && this.pendingCandle) {
+      // 1. 局部刷新主图 K 线末端
+      this.candleSeries.update(this.pendingCandle);
+
+      // 2. 局部刷新所有激活指标折线/柱状图末端
+      for (const [indicatorId, point] of this.pendingIndicators.entries()) {
+        const seriesApi = this.indicatorSeriesRegistry.get(indicatorId);
+        if (seriesApi) {
+          seriesApi.update(point);
+        }
+      }
+
+      this.isDirty = false;
+    }
+    this.rafId = requestAnimationFrame(this.startLoop);
+  };
+
+  private bindVisibilityListener(): void {
+    document.addEventListener('visibilitychange', () => {
+      // 用户从后台切回前台时，若存在挂起的最新数据则立即触发重绘
+      if (!document.hidden && this.pendingCandle) {
+        this.isDirty = true;
+      }
+    });
+  }
+
+  public destroy(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+    }
+  }
+}
+
+```
+
+---
+
+## 7. 云端 AI 自定义指标的“端云双轨尾差”调度策略
+
+对于用户通过自然语言现场生成的 Python 自定义指标，以及需要跨品种全市场联动的复杂策略指标，因无法直接下沉至客户端执行，系统采用“端云混合双轨调度”以兼顾服务端算力成本与前端操作跟手度：
+
+1. **冷启动全量下发：** 用户首次加载或修改 AI 自定义指标参数时，远端 AST 安全沙箱对历史序列执行一次完整计算，将全量 `Plots` 序列推送至前端渲染。
+2. **服务端独立防抖节流（`500ms` Interval）：** 盘中实时行情持续跳动时，服务端不为每笔 Tick 唤醒 Python 沙箱进程，而是为每个活跃的自定义指标实例设置 `500ms` 的最小重算间隔（即每秒最多重算 2 次），合并区间内的最新收盘价后再执行计算。
+3. **仅推送最后 2 个时间点的尾差（Tail Delta Packet）：** 沙箱计算完成后，服务端仅截取最新 2 根 K 线（覆盖当前未收盘 K 线及刚刚收盘确认的上一根 K 线）的指标输出值，通过 WebSocket 下发轻量级 `TailDelta` 包，前端复用第 6 节的 `series.update()` 局部刷新。主图 K 线价格依然保持毫秒级实时跳动，自定义指标则以每秒 2 次的平滑节奏紧随更新。
+
+---
+
+## 8. 异常恢复、丢包补偿与工程验收压测标准
+
+### 8.1 序列号连续性校验与断点自动回补
+
+在移动网络（4G/5G 切换）或弱网环境下，WebSocket 可能发生短暂断连或丢帧：
+
+1. **断序检测：** 客户端解码 `MarketDeltaFrame` 时校验 `frame.seq_id === last_seq_id + 1`。
+2. **增量缺口回补：** 一旦检测到 `frame.seq_id > last_seq_id + 1`，客户端立即挂起当前指标状态机更新，向后端 `/api/v1/market/gap-fill?symbol_id=...&from_seq=...` 发起一次轻量级区间补齐请求；补齐中间缺失的已收盘 Bar 并按顺序喂入状态机完成状态对齐后，恢复实时流式更新，确保指标曲线不因网络抖动产生永久性累计误差。
+
+### 8.2 工程上线压测验收清单
+
+在发布至远端生产环境前，必须通过以下四项自动化性能验收基线：
+
+* **突发脉冲抗压测试：** 使用压测脚本向客户端模拟以 `100 帧/秒` 的速率连续推送 60 秒实时 Tick（4 分屏同时挂载 15 个指标），监测 UI 主线程长任务（Long Task 超过 `50ms`）次数，要求帧率波动中位数维持在 `55 fps` 以上。
+* **增量与全量零误差校验：** 在连续运行 5,000 次 `TICK_UPDATE` 与 500 次 `BAR_CLOSE` 状态切换后，将客户端增量状态机输出数组与后端 `TA-Lib` 全量重算结果逐元素比对，要求最大浮点偏差小于 $10^{-9}$。
+* **切后台休眠与恢复测试：** 将 Web / 移动 App 切入后台运行 10 分钟期间持续接收实时行情，切回前台瞬间验证主图 K 线与所有副图指标在 `100ms` 内无撕裂完整对齐。
+* **服务端沙箱并发节流验证：** 模拟 200 个并发用户同时开启 AI 自定义 Python 指标盯盘，验证服务端沙箱 Worker 进程 CPU 占用率平稳可控，无进程堆积或内存泄漏现象。

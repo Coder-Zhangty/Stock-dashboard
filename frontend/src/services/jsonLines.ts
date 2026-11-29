@@ -1,7 +1,7 @@
-import { ApiError, getApiBaseUrl } from './api'
+import { ApiError, fetchWithSession, getApiBaseUrl } from './api'
 
 export async function streamJsonLines<T>(path: string, init: RequestInit, receive: (event: T) => void) {
-  const reply = await fetch(`${getApiBaseUrl()}${path}`, { ...init, credentials: 'include' })
+  const reply = await fetchWithSession(getApiBaseUrl(), path, init)
   if (!reply.ok || !reply.body) {
     const detail = await reply.json().catch(() => null)
     throw new ApiError(typeof detail?.detail === 'string' ? detail.detail : `HTTP ${reply.status}`, reply.status)

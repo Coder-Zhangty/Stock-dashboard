@@ -33,6 +33,21 @@ export function toChartTime(date: string | KLineItem): UTCTimestamp {
 }
 
 const MINUTES: Partial<Record<Timeframe, number>> = { '5m': 5, '15m': 15, '30m': 30, '1H': 60 }
+export function chartBarAt(data: readonly KLineItem[], time: number) {
+  const bar = data[chartBarIndex(data, time)]
+  return bar && toChartTime(bar) === time ? bar : undefined
+}
+
+export function chartBarIndex(data: readonly KLineItem[], time: number, inclusive = false) {
+  let low = 0, high = data.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    const stamp = toChartTime(data[middle])
+    if (stamp < time || inclusive && stamp === time) low = middle + 1
+    else high = middle
+  }
+  return low
+}
 const DAY = 86_400
 const midnight = (time: number) => Math.floor(time / DAY) * DAY
 
@@ -48,16 +63,11 @@ export function matchingBar(data: KLineItem[], cursor: ChartCursor, timeframe: T
   if (!MINUTES[cursor.timeframe] && MINUTES[timeframe]) {
     const start = midnight(cursor.time)
     const end = periodEnd(start, cursor.timeframe)
-    return data.findIndex((bar) => {
-      const time = toChartTime(bar)
-      return time >= start && time < end
-    })
+    const index = chartBarIndex(data, start)
+    return index < data.length && toChartTime(data[index]) < end ? index : -1
   }
-  for (let index = data.length - 1; index >= 0; index--) {
-    const time = toChartTime(data[index])
-    if (time <= cursor.time) return cursor.time < periodEnd(time, timeframe) ? index : -1
-  }
-  return -1
+  const index = chartBarIndex(data, cursor.time, true) - 1
+  return index >= 0 && cursor.time < periodEnd(toChartTime(data[index]), timeframe) ? index : -1
 }
 
 export function normalizedComparisons(primary: KLineItem[], comparisons: { label: string; data: KLineItem[] }[]) {

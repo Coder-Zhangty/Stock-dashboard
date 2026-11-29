@@ -9,7 +9,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
 from app.services import news_service, market_service
-from app.services import option_walls, research_radar, trading_gateway
+from app.services import alert_routing, option_walls, research_radar, trading_gateway
 from app.services.workspace_alerts import dispatch_alerts, poll_alerts
 
 logger = logging.getLogger(__name__)
@@ -48,6 +48,8 @@ def init_scheduler():
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=8), replace_existing=True, max_instances=1)
     for job, seconds in ((poll_alerts, 60), (dispatch_alerts, 5)):
         scheduler.add_job(job, IntervalTrigger(seconds=seconds), id=job.__name__, replace_existing=True, max_instances=1)
+    scheduler.add_job(alert_routing.dispatch, IntervalTrigger(seconds=2), id="alert_notifications",
+                      replace_existing=True, max_instances=1)
 
     # Refresh all news sources every 3 minutes
     scheduler.add_job(

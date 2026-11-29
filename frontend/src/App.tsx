@@ -4,12 +4,17 @@ import Dashboard from './features/dashboard/Dashboard'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { useAuth } from './hooks/useAuth'
 import { ChatProvider, useChatContext } from './contexts/ChatContext'
+import { CloudWorkspaceProvider, useCloudWorkspace } from './contexts/CloudWorkspaceContext'
+import { alertTarget } from './services/alertLinks'
+import { useI18n } from './i18n/I18nProvider'
+import type { AuthSession } from './types/auth'
 import type { MarketContext } from './types'
 import { SkeletonChart } from './components/common/Skeleton'
 import { readWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type WorkspaceSymbol } from './features/dashboard/workspacePreferences'
 import { TIMEFRAMES } from './features/dashboard/chartPeriods'
 import { readIndicatorPreferences, saveIndicatorPreferences } from './features/dashboard/useIndicators'
 import type { ScanMatch, ScanSelection } from './types/research'
+import type { IndicatorPreferences } from './types/indicator'
 
 const StockDetail = lazy(() => import('./features/dashboard/StockDetail'))
 const ChartWorkspace = lazy(() => import('./features/dashboard/ChartWorkspace'))
@@ -28,26 +33,36 @@ function StockDetailFallback() {
   )
 }
 
-type Login = ReturnType<typeof useAuth>['login']
-type Page = { view: 'chart' | 'screener' | 'detail'; stock: WorkspaceSymbol; period?: string; scanIndicator?: string }
+type Page = { view: 'chart' | 'screener' | 'detail'; stock: WorkspaceSymbol; period?: string; scanIndicator?: string;
+  chartRequest?: { period?: string; indicators?: IndicatorPreferences; alert?: { timestamp: number; event?: string } } }
 
-function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: {
+function pageForAlert(url: URL): Page | undefined {
+  const target = alertTarget(url)
+  return target ? { view: 'chart', stock: target.symbol, period: target.period,
+    chartRequest: { period: target.period, alert: { timestamp: target.timestamp, event: target.event } } } : undefined
+}
+
+function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession, logout, authLoading }: {
   page: Page
   setPage: (page: Page) => void
   chatOpen: boolean
   setChatOpen: (open: boolean) => void
-  login: Login
+  session: AuthSession | null
+  acceptSession: (session: AuthSession) => void
+  logout: () => Promise<void>
   authLoading: boolean
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [scanSelection, setScanSelection] = useState<ScanSelection>()
   const { view, stock, period } = page
   const { setMarketContext } = useChatContext()
+  const { notice, noticeCount, dismissNotice } = useCloudWorkspace()
+  const { t } = useI18n()
   const closeChat = () => setChatOpen(false)
   const toggleChat = () => setChatOpen(!chatOpen)
   const chat = chatOpen && (
     <Suspense fallback={null}>
-      <FloatingChatOverlay open={chatOpen} setOpen={setChatOpen} onLogin={login} authLoading={authLoading}
+      <FloatingChatOverlay open={chatOpen} setOpen={setChatOpen} onSession={acceptSession} authLoading={authLoading}
         showTrigger={false} docked={view === 'chart'} />
     </Suspense>
   )
@@ -62,14 +77,14 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: 
   }
 
   const openScanned = (selection: ScanSelection, row: ScanMatch = selection.row) => {
-    const settings = readIndicatorPreferences()
+    const settings = session ? {} as IndicatorPreferences : readIndicatorPreferences()
     for (const factor of selection.factors) {
       settings[factor.indicator_id] = { enabled: true, params: factor.params, colors: settings[factor.indicator_id]?.colors ?? {} }
     }
-    saveIndicatorPreferences(settings)
+    if (!session) saveIndicatorPreferences(settings)
     setScanSelection(selection)
-    setPage({ view: 'chart', stock: { market: row.market, code: row.symbol },
-      period: Object.entries(TIMEFRAMES).find(([, timeframe]) => timeframe === selection.timeframe)?.[0] })
+    const period = Object.entries(TIMEFRAMES).find(([, timeframe]) => timeframe === selection.timeframe)?.[0]
+    setPage({ view: 'chart', stock: { market: row.market, code: row.symbol }, period, chartRequest: { period, indicators: settings } })
   }
 
   return (
@@ -79,12 +94,14 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: 
         onOpenChat={toggleChat} onOpenSettings={() => setSettingsOpen(true)}>
         <Suspense fallback={<StockDetailFallback />}>
           {view === 'chart' && <ChartWorkspace symbol={stock} onSelectSymbol={openSymbol} initialPeriod={period}
+            chartRequest={page.chartRequest}
+            session={session} logout={logout}
             scanRows={scanSelection?.rows} onScanSymbol={(row) => { if (scanSelection) openScanned(scanSelection, row) }}
             chatPanel={chat} onCloseChat={closeChat} onToggleChat={toggleChat}
             onOpenDetails={() => setPage({ view: 'detail', stock })} onOpenScreener={(scanIndicator) => setPage({ view: 'screener', stock, scanIndicator })}
             onChatWithAI={handleOpenChatForStock} />}
           {view === 'detail' && stock.market !== 'CRYPTO' && !stock.expression && <StockDetail key={workspaceSymbolKey(stock)} code={stock.code} market={stock.market} onBack={() => openSymbol(stock)}
-            onOpenChart={(period) => setPage({ view: 'chart', stock, period })} onChatWithAI={handleOpenChatForStock} />}
+             onOpenChart={(period) => setPage({ view: 'chart', stock, period, chartRequest: { period } })} onChatWithAI={handleOpenChatForStock} />}
           {view === 'screener' && <Dashboard initialIndicator={page.scanIndicator} onScanSelection={openScanned} onSelectStock={(code, market) => {
             setScanSelection(undefined)
             openSymbol({ code, market: market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(market) })
@@ -92,6 +109,19 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: 
         </Suspense>
       </Layout>
       {view !== 'chart' && chat}
+      {notice && <aside role="alert" className="fixed top-16 right-4 z-50 w-80 max-w-[calc(100%-2rem)] rounded-lg border border-border-color bg-bg-card p-4">
+        <strong>{notice.title}{noticeCount > 1 && ` (${noticeCount})`}</strong><p className="my-2 break-words">{notice.message}</p>
+        <button type="button" className="workspace-tool" onClick={() => {
+          const url = new URL(notice.deep_link)
+          const target = pageForAlert(url)
+          if (target) {
+            window.history.replaceState(null, '', `/${url.search}`)
+            setPage(target)
+          }
+          dismissNotice()
+        }}>{t('cloud.openAlert')}</button>
+        <button type="button" className="workspace-tool ml-1" onClick={dismissNotice}>{t('workspace.close')}</button>
+      </aside>}
       <Suspense fallback={null}>
         <SettingsDrawer
           open={settingsOpen}
@@ -103,20 +133,23 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, login, authLoading }: 
 }
 
 function App() {
-  const { session, login, isLoading } = useAuth()
-  const [page, setPage] = useState<Page>(() => ({
+  const { session, acceptSession, logout, isLoading } = useAuth()
+  const [page, setPage] = useState<Page>(() => pageForAlert(new URL(location.href)) ?? ({
     view: new URLSearchParams(location.search).get('view') === 'screener' ? 'screener' : 'chart',
     stock: readWorkspacePreferences().symbol,
   }))
-  const [chatOpen, setChatOpen] = useState(() => new URLSearchParams(location.search).get('panel') === 'ai')
+  const [chatOpen, setChatOpen] = useState(() => {
+    const query = new URLSearchParams(location.search)
+    return query.get('panel') === 'ai' || query.has('device')
+  })
 
   return (
     <ErrorBoundary>
-      <ChatProvider session={session}>
-        <AppInner
-          page={page} setPage={setPage}
-          chatOpen={chatOpen} setChatOpen={setChatOpen} login={login} authLoading={isLoading}
-        />
+      <ChatProvider key={session?.userId ?? 'guest'} session={session}>
+        <CloudWorkspaceProvider userId={session?.userId ?? null}>
+          <AppInner page={page} setPage={setPage} chatOpen={chatOpen} setChatOpen={setChatOpen}
+            session={session} acceptSession={acceptSession} logout={logout} authLoading={isLoading} />
+        </CloudWorkspaceProvider>
       </ChatProvider>
     </ErrorBoundary>
   )

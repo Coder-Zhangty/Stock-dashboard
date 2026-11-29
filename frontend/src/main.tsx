@@ -14,3 +14,12 @@ createRoot(document.getElementById('root')!).render(
     </I18nProvider>
   </StrictMode>,
 )
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('/workspace-offline.js').then(() => navigator.serviceWorker.ready).then((registration) => {
+      const assets = performance.getEntriesByType('resource').map((entry) => entry.name)
+      registration.active?.postMessage({ type: 'CACHE_WORKSPACE_SHELL', assets })
+    }).catch(() => {})
+  }, { once: true })
+}

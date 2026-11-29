@@ -17,8 +17,9 @@ from app.services import indicator_studio, market_service, research_store
 from app.services.indicator_clock import MINUTES, bar_bounds, confirmed_bars, session
 from app.services.indicator_engine import REGISTRY, compute_builtin, validate_params
 from app.services.market_gateway import ADAPTERS, Instrument, load_series, parse_expression
+from app.services.market_tensor import factors_on_tensor, tensor_factor
 
-ACTIVE_SCANS = asyncio.Semaphore(2)
+ACTIVE_SCANS = asyncio.Semaphore(4)
 UNIVERSES: dict = {}
 
 
@@ -80,11 +81,11 @@ def resolve_factors(request: ScanRequest, user_id: str | None):
                 raise PermissionError("Sign in to scan with a saved indicator")
             custom = indicator_studio.get_saved(user_id, factor.indicator_id)
         manifest = custom.manifest if custom else REGISTRY.get(factor.indicator_id)
-        if not manifest or manifest.indicator_id == "confirmed_mtf":
+        if not manifest or manifest.indicator_id in {"confirmed_mtf", "intrabar_mtf"} or manifest.category == "Financials":
             raise ValueError("Choose an indicator using the scan timeframe")
         plot = next((plot for plot in manifest.plots if plot.id == factor.plot_id), None)
         strategy_signal = custom and custom.has_strategy and factor.plot_id in {"entry", "exit"}
-        if not strategy_signal and (plot is None or plot.type == "band"):
+        if not strategy_signal and (plot is None or plot.type in {"band", "segments", "zones"}):
             raise ValueError("Choose a numeric or Boolean output")
         marker = bool(strategy_signal or plot.type == "marker")
         if marker != (factor.operator in {"true", "false"}):
@@ -111,26 +112,44 @@ def latest_expected_close(market, timeframe, cutoff):
 
 
 def builtin_matrix(factors, histories):
-    """Vectorized MA and volume across instruments; other definitions reuse the canonical kernels."""
-    result = {}
-    for _, manifest, custom, params, _ in factors:
-        indicator = manifest.indicator_id
-        key = (indicator, tuple(sorted(params.items())))
-        if key in result or custom or not histories:
-            continue
-        if indicator == "volume":
-            result[key] = {"volume": [history.bars[-1].volume for history in histories]}
-        elif indicator == "ma" and params["method"] in {"SMA", "WMA"}:
-            n, source = params["length"], params["source"]
-            samples = np.full((len(histories), n), np.nan)
-            for idx, history in enumerate(histories):
-                bars = history.bars[-n:]
-                prices = [((bar.high + bar.low) / 2 if source == "hl2" else (bar.high + bar.low + bar.close) / 3
-                           if source == "hlc3" else getattr(bar, source)) for bar in bars]
-                samples[idx, -len(prices):] = prices
-            weights = np.arange(1, n + 1, dtype=float) if params["method"] == "WMA" else np.ones(n)
-            result[key] = {"average": samples @ weights / weights.sum()}
-    return result
+    return factors_on_tensor(factors, histories)
+
+
+def match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar):
+    sizes = np.count_nonzero(snapshot.closes <= cutoff, axis=1).astype(np.int32)
+    if not np.any(sizes):
+        return [], len(members)
+    rows = np.arange(len(members))
+    confirmed_at = snapshot.closes[rows, np.maximum(0, sizes - 1)]
+    age_sensitive = np.asarray([timeframe == "1D" or market == "CRYPTO" for market, _, _ in members])
+    eligible = ((sizes > 0) & (snapshot.fetched_at >= as_of - freshness) & (snapshot.fetched_at <= as_of)
+                & (~age_sensitive | (confirmed_at >= as_of - oldest_bar)))
+    unavailable = len(members) - int(eligible.sum())
+    sizes[~eligible] = 0
+    matrix = factors_on_tensor(factors, tensor=snapshot.tensor, lengths=sizes)
+    readings = []
+    comparisons = {"gt": np.greater, "gte": np.greater_equal, "lt": np.less, "lte": np.less_equal,
+                   "true": np.not_equal, "false": np.equal}
+    for factor, manifest, _, params, marker in factors:
+        values = matrix[manifest.indicator_id, tuple(sorted(params.items()))][factor.plot_id]
+        known = np.isfinite(values)
+        if manifest.needs_volume:
+            known &= snapshot.traded_volume
+        unavailable += int((eligible & ~known).sum())
+        eligible &= known & comparisons[factor.operator](values, 0 if marker else factor.threshold)
+        readings.append((values, bool if marker else float))
+    return [
+        ScanMatch(market=members[row][0], symbol=members[row][1], name=members[row][2], confirmed_at=int(confirmed_at[row]),
+                  values=[convert(series[row]) for series, convert in readings])
+        for row in np.flatnonzero(eligible)
+    ], unavailable
+
+
+def scan_resident_tensor(members, timeframe, factors, cutoff, as_of, freshness, oldest_bar):
+    # A provider snapshot may update a row in place; keep it stable for the compiled scan.
+    with research_store.LOCK:
+        snapshot = research_store.get_tensor([(market, symbol) for market, symbol, _ in members], timeframe)
+        return match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar)
 
 
 async def factor_match(history, factors, matrix, index):
@@ -179,6 +198,14 @@ async def scan(request: ScanRequest, user_id: str | None):
         oldest_bar = 5 * 86_400_000 if request.timeframe == "1D" else 30 * 60_000
         processed = unavailable = 0
         yield ScanUpdate(status="running", total=total, processed=0, unavailable=0, matches=[])
+        if not request.refresh_missing and not request.min_float_cap_cny and all(map(tensor_factor, factors)):
+            matches, unavailable = await asyncio.to_thread(scan_resident_tensor, members, request.timeframe, factors,
+                                                           cutoff, as_of, freshness, oldest_bar)
+            for offset in range(0, len(matches), 512):
+                yield ScanUpdate(status="running", total=total, processed=total, unavailable=unavailable,
+                                 matches=matches[offset:offset + 512])
+            yield ScanUpdate(status="done", total=total, processed=total, unavailable=unavailable, matches=[])
+            return
         network = asyncio.Semaphore(6)
 
         async def fetch(market, symbol):
@@ -194,8 +221,10 @@ async def scan(request: ScanRequest, user_id: str | None):
                 except (ValueError, RuntimeError, httpx.HTTPError, TimeoutError):
                     return None
 
-        for offset in range(0, total, 48):
-            batch = members[offset:offset + 48]
+        # Warm cache scans use a larger contiguous batch. Network fetches stay bounded and progressive.
+        chunk = 48 if request.refresh_missing or request.min_float_cap_cny else 512
+        for offset in range(0, total, chunk):
+            batch = members[offset:offset + chunk]
             keys = [(market, symbol) for market, symbol, _ in batch]
             stored = await asyncio.to_thread(research_store.get, keys, request.timeframe, as_of - freshness, as_of)
             if request.refresh_missing:
@@ -238,7 +267,7 @@ async def scan(request: ScanRequest, user_id: str | None):
                 try:
                     async with workers:
                         result = await factor_match(history, factors, matrix, index)
-                except (ValueError, RuntimeError, KeyError):
+                except (ValueError, RuntimeError, KeyError, IndexError, TypeError, ArithmeticError):
                     return None
                 if not result:
                     return result

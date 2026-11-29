@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from app.core.config import settings
+from app.core.security import hash_opaque_token
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -435,6 +436,105 @@ def init_db() -> None:
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
 
+            CREATE TABLE IF NOT EXISTS auth_login_codes (
+                target TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL,
+                sent_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS auth_external_identities (
+                provider TEXT NOT NULL, subject TEXT NOT NULL, user_id TEXT NOT NULL REFERENCES users(id),
+                PRIMARY KEY(provider, subject)
+            );
+            CREATE TABLE IF NOT EXISTS auth_oauth_states (
+                digest TEXT PRIMARY KEY, provider TEXT NOT NULL, verifier TEXT NOT NULL,
+                user_id TEXT REFERENCES users(id), expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_device_codes (
+                digest TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE,
+                device_json TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+                expires INTEGER NOT NULL, next_poll INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_passkeys (
+                credential_id BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                public_key BLOB NOT NULL, sign_count INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_passkeys_user ON auth_passkeys(user_id);
+            CREATE TABLE IF NOT EXISTS auth_passkey_challenges (
+                id TEXT PRIMARY KEY, challenge BLOB NOT NULL, purpose TEXT NOT NULL,
+                session_id TEXT REFERENCES user_sessions(id) ON DELETE CASCADE, expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS cloud_workspaces (
+                user_id TEXT NOT NULL REFERENCES users(id), workspace_id TEXT NOT NULL,
+                name TEXT NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                snapshot_json TEXT NOT NULL, PRIMARY KEY(user_id, workspace_id)
+            );
+            CREATE TABLE IF NOT EXISTS cloud_workspace_versions (
+                user_id TEXT NOT NULL, workspace_id TEXT NOT NULL, version INTEGER NOT NULL,
+                name TEXT NOT NULL, updated_at INTEGER NOT NULL, snapshot_json TEXT NOT NULL,
+                PRIMARY KEY(user_id, workspace_id, version),
+                FOREIGN KEY(user_id, workspace_id) REFERENCES cloud_workspaces(user_id, workspace_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS cloud_changes (
+                cursor INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id),
+                kind TEXT NOT NULL, resource TEXT NOT NULL, created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_cloud_changes_owner ON cloud_changes(user_id,cursor);
+            CREATE TABLE IF NOT EXISTS sync_accounts (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                cursor INTEGER NOT NULL DEFAULT 0,
+                initialized INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS sync_entities (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                cursor INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by_device TEXT,
+                payload_json TEXT, field_revisions_json TEXT NOT NULL, lifecycle_revision INTEGER NOT NULL,
+                PRIMARY KEY(user_id,entity_type,entity_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_sync_entities_cursor ON sync_entities(user_id,cursor);
+            CREATE TABLE IF NOT EXISTS sync_operations (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, operation_id TEXT NOT NULL,
+                digest TEXT NOT NULL, result_json TEXT NOT NULL, PRIMARY KEY(user_id,operation_id)
+            );
+            CREATE TABLE IF NOT EXISTS device_presence (
+                connection_id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
+                foreground INTEGER NOT NULL, expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_device_presence ON device_presence(session_id,expires_at);
+            CREATE TABLE IF NOT EXISTS alert_notifications (
+                event_id TEXT PRIMARY KEY REFERENCES workspace_alert_events(id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                next_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', attempts INTEGER NOT NULL DEFAULT 0,
+                lease TEXT, delivered_json TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE INDEX IF NOT EXISTS idx_alert_notifications ON alert_notifications(state,next_at);
+            CREATE TABLE IF NOT EXISTS cloud_object_versions (
+                user_id TEXT NOT NULL REFERENCES users(id), kind TEXT NOT NULL, resource TEXT NOT NULL,
+                version INTEGER NOT NULL, updated_at INTEGER NOT NULL, object_json TEXT,
+                PRIMARY KEY(user_id,kind,resource,version)
+            );
+            CREATE TABLE IF NOT EXISTS cloud_daily_usage (
+                user_id TEXT NOT NULL REFERENCES users(id), day TEXT NOT NULL, used INTEGER NOT NULL,
+                PRIMARY KEY(user_id, day)
+            );
+            CREATE TABLE IF NOT EXISTS cloud_scan_leases (
+                id TEXT PRIMARY KEY, owner TEXT NOT NULL, expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS indicator_popularity (
+                indicator_id TEXT NOT NULL, day TEXT NOT NULL, visitor TEXT NOT NULL,
+                PRIMARY KEY(indicator_id,day,visitor)
+            );
+            CREATE INDEX IF NOT EXISTS idx_indicator_popularity_day ON indicator_popularity(day);
+            CREATE TABLE IF NOT EXISTS canvas_transactions (
+                transaction_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                objects_json TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                active INTEGER NOT NULL DEFAULT 0,
+                ever_applied INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_canvas_transactions_expiry ON canvas_transactions(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_cloud_scan_owner ON cloud_scan_leases(owner,expires);
+
             CREATE TABLE IF NOT EXISTS email_verification_tokens (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -861,6 +961,7 @@ def init_db() -> None:
         _ensure_column(conn, "users", "mfa_secret_encrypted", "TEXT")
         _ensure_column(conn, "users", "failed_login_count", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(conn, "users", "locked_until", "TEXT")
+        _ensure_column(conn, "users", "workspace_tier", "TEXT NOT NULL DEFAULT 'FREE'")
         _ensure_column(conn, "providers", "visible_to_users", "INTEGER NOT NULL DEFAULT 1")
         _ensure_column(conn, "providers", "last_synced_at", "TEXT")
         _ensure_column(conn, "providers", "sync_status", "TEXT")
@@ -872,6 +973,19 @@ def init_db() -> None:
         _ensure_column(conn, "chat_usage_events", "selected_strategy", "TEXT")
         _ensure_column(conn, "user_sessions", "session_token_hash", "TEXT")
         _ensure_column(conn, "user_sessions", "last_seen_at", "TEXT")
+        _ensure_column(conn, "user_sessions", "rotation", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(conn, "user_sessions", "platform", "TEXT NOT NULL DEFAULT 'WEB'")
+        _ensure_column(conn, "user_sessions", "installation_id", "TEXT")
+        _ensure_column(conn, "user_sessions", "device_name", "TEXT")
+        _ensure_column(conn, "user_sessions", "push_channel", "TEXT")
+        _ensure_column(conn, "user_sessions", "push_token_enc", "TEXT")
+        _ensure_column(conn, "auth_oauth_states", "session_id", "TEXT")
+        legacy_sessions = conn.execute(
+            "SELECT id,refresh_token_hash FROM user_sessions WHERE rotation=0 AND length(refresh_token_hash)=43",
+        ).fetchall()
+        conn.executemany("UPDATE user_sessions SET refresh_token_hash=? WHERE id=? AND rotation=0",
+                         [(hash_opaque_token(row["refresh_token_hash"]), row["id"]) for row in legacy_sessions])
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_session_refresh ON user_sessions(refresh_token_hash)")
         _ensure_column(conn, "audit_logs", "email", "TEXT")
         _ensure_column(conn, "audit_logs", "ip_address", "TEXT")
         _ensure_column(conn, "audit_logs", "user_agent", "TEXT")

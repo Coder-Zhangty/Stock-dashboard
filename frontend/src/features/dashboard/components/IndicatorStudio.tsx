@@ -150,7 +150,7 @@ export default function IndicatorStudio({ library, symbol, timeframe, preference
       <div className="studio-actions">
         <button type="button" className="workspace-tool" disabled={!!busy} aria-expanded={source?.manifest.indicator_id === id}
           onClick={() => source?.manifest.indicator_id === id ? setSource(undefined) : void run('source', async (signal) => {
-            const entry = await requestJson<GeneratedIndicator>(`${STUDIO_API}/${id}`, { signal, cache: 'no-store' })
+             const entry = await library.get(id, signal)
             if (!signal.aborted) setSource(entry)
           })}>{t('studio.source')}</button>
         <button type="button" className="workspace-tool" disabled={!!busy}
@@ -161,7 +161,7 @@ export default function IndicatorStudio({ library, symbol, timeframe, preference
           <button type="button" className="workspace-tool" disabled={!!busy} onClick={() => onScan(id)}>{t('research.scan')}</button>}
         {remove && <button type="button" className="workspace-tool studio-error" disabled={!!busy}
           onClick={() => void run('delete', async () => {
-            await requestJson(`${STUDIO_API}/${id}`, { method: 'DELETE', headers: STUDIO_HEADERS })
+             await library.delete(id)
             library.remove(id)
             setRemove(false)
           })}>{t('studio.confirmDelete')}</button>}

@@ -58,6 +58,13 @@ def test_scan_filters_confirmed_data_and_reuses_columnar_snapshot(tmp_path, monk
     cached = research_store.get([("CRYPTO", "BTC-USD")], "1D", as_of - DAY, as_of)
     assert cached["CRYPTO", "BTC-USD"].source == "fixture"
     assert cached["CRYPTO", "BTC-USD"].bars[-1].close == 105
+    keys = [("CRYPTO", "BTC-USD")]
+    resident = research_store.get_tensor(keys, "1D")
+    revised = history(observed.bars[:5] + [bar(START + 5 * DAY, 106, 145)])
+    research_store.put([revised], as_of)
+    assert research_store.get_tensor(keys, "1D") is resident
+    assert resident.tensor.values[0, 5, 3:].tolist() == [106, 145]
+    assert asyncio.run(run(False))[1].matches[0].values == [105.0, 145.0]
 
 
 def test_radar_uses_same_session_slot_without_current_volume_in_baseline():

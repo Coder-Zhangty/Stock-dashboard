@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ShieldCheck } from 'lucide-react'
 import { useChatContext } from '../../../contexts/ChatContext'
+import { useCloudWorkspace } from '../../../contexts/CloudWorkspaceContext'
 import { useI18n } from '../../../i18n/I18nProvider'
 import type { Drawing } from '../../../lib/chartDrawings'
 import { requestJson, toErrorMessage } from '../../../services/api'
@@ -13,6 +14,7 @@ export default function TradingPanel({ trade, symbol, marks, drawing, signIn }: 
   trade: ReturnType<typeof useTrading>; symbol: WorkspaceSymbol; marks?: number; drawing?: Drawing; signIn: () => void
 }) {
   const { isLoggedIn } = useChatContext()
+  const { assets, editAssets } = useCloudWorkspace()
   const { t, locale } = useI18n()
   const [side, setSide] = useState<Side>('BUY')
   const [kind, setKind] = useState<OrderType>('LIMIT')
@@ -21,7 +23,9 @@ export default function TradingPanel({ trade, symbol, marks, drawing, signIn }: 
   const [entry, setEntry] = useState('')
   const [stop, setStop] = useState('')
   const [target, setTarget] = useState('')
-  const [budget, setBudget] = useState('1')
+  const riskPercent = assets?.trading.risk_percent ?? 1
+  const [budget, setBudget] = useState(String(riskPercent))
+  useEffect(() => { setBudget(String(riskPercent)) }, [riskPercent])
   const [risk, setRisk] = useState<{ key: string; result?: RiskCheck; error?: string }>()
   const [preview, setPreview] = useState<{ key: string; result: TradePreview }>()
   const [confirmLive, setConfirmLive] = useState(false)
@@ -183,7 +187,12 @@ export default function TradingPanel({ trade, symbol, marks, drawing, signIn }: 
           <label className="studio-field">{t('replay.target')}<input type="number" step="any" min="0.000001" value={target}
             onChange={(event) => setTarget(event.target.value)} /></label>
           <label className="studio-field">{t('trade.budget')}<input required type="number" min=".01" max="5" step="any" value={budget}
-            onChange={(event) => setBudget(event.target.value)} /></label>
+            onChange={(event) => {
+              const value = event.target.value
+              setBudget(value)
+              const risk_percent = Number(value)
+              if (risk_percent >= .01 && risk_percent <= 5) editAssets((previous) => ({ ...previous, trading: { ...previous.trading, risk_percent } }))
+            }} /></label>
         </>}
       </div>
       <label className="studio-refine"><input type="checkbox" checked={reduce} onChange={(event) => setReduce(event.target.checked)} />{t('trade.reduce')}</label>

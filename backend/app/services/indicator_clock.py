@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
+from itertools import product
 
 import exchange_calendars
 import numpy as np
@@ -76,7 +77,47 @@ def bar_bounds(markets: tuple[Market, ...], timeframe: Timeframe, timestamp: int
 
 def confirmed_bars(series: StandardOHLCV, markets: tuple[Market, ...], as_of: int) -> list[tuple[OHLCVBar, tuple[int, int]]]:
     return [(bar, span) for bar in series.bars
-            if (span := bar_bounds(markets, series.timeframe, bar.timestamp)) and span[1] <= as_of]
+             if (span := bar_bounds(markets, series.timeframe, bar.timestamp)) and span[1] <= as_of]
+
+
+def containing_bar(markets: tuple[Market, ...], timeframe: Timeframe, stamp: int) -> tuple[int, int] | None:
+    day = datetime.fromtimestamp(stamp / 1000, timezone.utc).date()
+    if timeframe in MINUTES:
+        segment_bounds = [next(((start, end) for start, end in session(market, day) if start <= stamp < end), None)
+                          for market in markets]
+        if any(span is None for span in segment_bounds):
+            return None
+        start = max(span[0] for span in segment_bounds)
+        end = min(span[1] for span in segment_bounds)
+        width = MINUTES[timeframe] * 60_000
+        opening = start + (stamp - start) // width * width
+        return opening, min(end, opening + width)
+    if timeframe == "1W":
+        day -= timedelta(days=day.weekday())
+    elif timeframe == "1M":
+        day = day.replace(day=1)
+    return bar_bounds(markets, timeframe, (day - date(1970, 1, 1)).days * DAY_MS)
+
+
+def missing_open(markets: tuple[Market, ...], timeframe: Timeframe, after: int, before: int) -> bool:
+    """Tell an expected observation from a legitimate lunch, holiday, or overnight gap."""
+    opening = datetime.fromtimestamp(after / 1000, timezone.utc).date()
+    closing = datetime.fromtimestamp(before / 1000, timezone.utc).date()
+    while opening <= closing:
+        if timeframe in MINUTES:
+            width = MINUTES[timeframe] * 60_000
+            for spans in product(*(session(market, opening) for market in markets)):
+                start = max(left for left, _ in spans)
+                end = min(right for _, right in spans)
+                first = start + max(0, (after - start + width - 1) // width) * width
+                if first < min(end, before):
+                    return True
+        elif timeframe == "1D" or timeframe == "1W" and opening.weekday() == 0:
+            span = bar_bounds(markets, timeframe, (opening - date(1970, 1, 1)).days * DAY_MS)
+            if span and after <= span[0] < before:
+                return True
+        opening += timedelta(days=1)
+    return False
 
 
 def align_confirmed(lower_opens: list[int | None], higher_closes: list[int], values: np.ndarray) -> np.ndarray:

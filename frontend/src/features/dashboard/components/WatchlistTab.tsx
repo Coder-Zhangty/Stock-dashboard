@@ -51,7 +51,7 @@ export function WatchlistTab({ watchlist, loading, quotes, connected, onSelect, 
             const pct = q?.change_pct ?? 0
             return (
               <tr
-                key={item.code}
+                key={`${item.market}:${item.code}`}
                 onClick={() => onSelect(item.code, item.market)}
               >
                 <td>

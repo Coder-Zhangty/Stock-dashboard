@@ -142,6 +142,7 @@ class UserGovernanceService:
                         updated_at
                     )
                     VALUES (?, ?, ?, 0, ?, ?, ?, 1, 1, 0, 0, 'notify', NULL, ?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO NOTHING
                     """,
                     (
                         user_id,

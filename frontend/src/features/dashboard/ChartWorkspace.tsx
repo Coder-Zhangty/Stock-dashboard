@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { ArrowDownRight, ArrowUpRight, BarChart3, Camera, ChartCandlestick, ChartLine, ChartNoAxesCombined, ChevronDown, CirclePlay, Crosshair, Eye, EyeOff, Grid2X2, Layers, Maximize2, Minimize2, Minus, MoveUpRight, Plus, Search, SlidersHorizontal, Square, Undo2, X } from 'lucide-react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { ArrowDownRight, ArrowUpRight, BarChart3, BookOpen, Camera, ChartCandlestick, ChartLine, ChevronDown, CirclePlay, Cloud, Crosshair, Eye, EyeOff, Grid2X2, Layers, Maximize2, Minimize2, Minus, MoveUpRight, Plus, Search, SlidersHorizontal, Square, Undo2, X } from 'lucide-react'
 import { PriceScaleMode, type IChartApi } from 'lightweight-charts'
 import KLineChart, { toChartTime } from '../../components/KLineChart'
 import { ExchangeClock } from '../../components/Layout'
@@ -7,18 +7,22 @@ import { useStockQuote, useWatchlist } from '../../hooks/useMarket'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useToast } from '../../components/Toast'
 import { useChatContext } from '../../contexts/ChatContext'
+import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
 import { TRADING_COLORS } from '../../lib/chartTheme'
 import { NEEDS_THIRD, validPosition, type DrawingPoint, type DrawingTool } from '../../lib/chartDrawings'
 import { ChartSync, normalizedComparisons } from '../../lib/chartSync'
 import type { MarketContext } from '../../types'
-import type { IndicatorPreference, IndicatorPreferences } from '../../types/indicator'
+import type { IndicatorBar, IndicatorPreference, IndicatorPreferences } from '../../types/indicator'
+import { requestJson } from '../../services/api'
 import type { Adjustment, ScanMatch } from '../../types/research'
-import { chartPeriods, toTimeframe } from './chartPeriods'
-import { LAYOUTS, readGridPreferences, saveGridPreferences } from './multiChartPreferences'
-import { useWorkspaceSeries } from './useWorkspaceSeries'
+import type { AuthSession } from '../../types/auth'
+import type { WorkspaceLayout, IndicatorInstance } from '../../types/cloudWorkspace'
+import { chartPeriods, TIMEFRAMES, toTimeframe } from './chartPeriods'
+import { EMPTY_PREFERENCES, GRID_NAMES, LAYOUTS, PANES_BY_GRID, readGridPreferences, saveGridPreferences, type Pane } from './multiChartPreferences'
+import { chartRows, useWorkspaceSeries } from './useWorkspaceSeries'
 import { useWorkspaceDrawings } from './useWorkspaceDrawings'
 import SecondaryChart from './components/SecondaryChart'
-import IndicatorMenu from './components/IndicatorMenu'
+import IndicatorCatalog from './components/IndicatorCatalog'
 import IndicatorStudio from './components/IndicatorStudio'
 import AlertsPanel, { type AlertSeed } from './components/AlertsPanel'
 import ReplayWorkspace from './components/ReplayWorkspace'
@@ -26,19 +30,27 @@ import TimelinePanel, { IMPORTANCE, timelinePlots, useEventTimeline } from './co
 import ResearchRadar from './components/ResearchRadar'
 import MicrostructurePanel from './components/MicrostructurePanel'
 import TradingPanel from './components/TradingPanel'
+import CloudWorkspacePanel from './components/CloudWorkspacePanel'
+import { useCloudLayout } from './useCloudLayout'
 import { EMPTY_BARS, useMicrostructure } from './useMicrostructure'
 import { useTrading } from './useTrading'
 import type { Drawing } from '../../lib/chartDrawings'
 import { useIndicatorStudio, type GeneratedSummary } from './useIndicatorStudio'
-import { readIndicatorPreferences, saveIndicatorPreferences, useIndicators } from './useIndicators'
+import { changeIndicator, readIndicatorPreferences, saveIndicatorPreferences, useIndicators } from './useIndicators'
+import { CanvasAgentContext, periodForCanvas, snapshotCanvas, useCanvasAgent, useCanvasPane } from './useCanvasAgent'
 import SymbolPicker from './components/SymbolPicker'
 import WorkspaceSidebar, { WORKSPACE_PANELS, direction, valueText, type WorkspacePanel } from './components/WorkspaceSidebar'
-import { readWorkspacePreferences, saveWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type ChartStyle, type WorkspaceSymbol } from './workspacePreferences'
+import { parseWorkspaceSymbol, readWorkspacePreferences, saveWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type ChartStyle, type WorkspaceSymbol } from './workspacePreferences'
+
+const KnowledgeLibrary = lazy(() => import('../knowledge/KnowledgeLibrary'))
 
 interface Props {
   symbol: WorkspaceSymbol
   initialPeriod?: string
-  onSelectSymbol: (symbol: WorkspaceSymbol) => void
+  chartRequest?: { period?: string; indicators?: IndicatorPreferences; alert?: { timestamp: number; event?: string } }
+  onSelectSymbol: (symbol: WorkspaceSymbol, period?: string) => void
+  session: AuthSession | null
+  logout: () => Promise<void>
   onOpenDetails: () => void
   onOpenScreener: (indicatorId?: string) => void
   onChatWithAI: (context: MarketContext) => void
@@ -67,10 +79,25 @@ const TOOLS = [
 const RANGE_DAYS = { '1D': 1, '1M': 30, '3M': 90, '6M': 182, YTD: 0, '1Y': 365, ALL: 0 } as const
 type ChartRange = keyof typeof RANGE_DAYS
 
+const ratioDefault = .72
+const fromTimeframe = (timeframe: string) => Object.entries(TIMEFRAMES).find(([, value]) => value === timeframe)?.[0] ?? 'daily'
+const serializeIndicators = (preferences: IndicatorPreferences = EMPTY_PREFERENCES): IndicatorInstance[] =>
+  Object.entries(preferences).map(([id, setting]) => ({
+    instance_id: id, indicator_id: setting.indicatorId ?? id, enabled: setting.enabled, params: setting.params, colors: setting.colors ?? {},
+  }))
+const paneSettings = (pane: NonNullable<WorkspaceLayout['panes'][number]>): Pane => ({
+  symbol: pane.symbol ? parseWorkspaceSymbol(pane.symbol, pane.market) : null,
+  period: fromTimeframe(pane.timeframe),
+  indicators: Object.fromEntries(pane.active_indicators.map((item) =>
+    [item.instance_id, { indicatorId: item.indicator_id, enabled: item.enabled, params: item.params, colors: item.colors }])),
+  adjustment: pane.adjustment ?? undefined, ratio: pane.main_pane_ratio,
+})
+
 export default function ChartWorkspace(props: Props) {
   const { symbol, initialPeriod, chatPanel } = props
   const { t } = useI18n()
   const { userId } = useChatContext()
+  const cloud = useCloudWorkspace()
   const studioLibrary = useIndicatorStudio(userId)
   const [period, setPeriod] = useState(() => initialPeriod ?? readWorkspacePreferences().period)
   const [grid, setGrid] = useState(readGridPreferences)
@@ -78,6 +105,10 @@ export default function ChartWorkspace(props: Props) {
   const [chartStyle, setChartStyle] = useState(() => readWorkspacePreferences().style)
   const [showVolume, setShowVolume] = useState(true)
   const [indicatorPreferences, setIndicatorPreferences] = useState(readIndicatorPreferences)
+  const [primaryRatio, setPrimaryRatio] = useState(ratioDefault)
+  const [adjustmentChoice, setAdjustment] = useState<Adjustment>()
+  const [cloudOpen, setCloudOpen] = useState(() => !!props.session && new URLSearchParams(location.search).has('device'))
+  const appliedRequest = useRef<Props['chartRequest']>(undefined)
   const [panelPreference, setPanel] = useState<WorkspacePanel | null | undefined>(() => props.scanRows?.length ? 'scan' : undefined)
   const [wide, setWide] = useState(() => matchMedia('(min-width: 680px)').matches)
   const panel = panelPreference === undefined ? wide ? 'watchlist' : null : panelPreference
@@ -89,14 +120,64 @@ export default function ChartWorkspace(props: Props) {
   const cutoff = replay?.key === symbolKey ? replay.cutoff : null
   const periods = chartPeriods(symbol.market, true)
   const actualPeriod = periods.includes(period) ? period : 'daily'
+  const adjustment = !actualPeriod.endsWith('min') && symbol.market !== 'CRYPTO' && !symbol.expression ? adjustmentChoice : undefined
+  const draft: WorkspaceLayout = {
+    layout_grid: GRID_NAMES[grid.count], crosshair: grid.crosshair, shared_time_axis: grid.sharedAxis, symbol_link: grid.linked,
+    red_up: redUp, chart_style: chartStyle, show_volume: showVolume,
+    panes: [
+      { pane_index: 0, symbol: symbol.code, market: symbol.market, timeframe: toTimeframe(actualPeriod), adjustment: adjustment ?? null,
+        active_indicators: serializeIndicators(indicatorPreferences), main_pane_ratio: primaryRatio },
+      ...grid.panes.slice(0, grid.count - 1).map((pane, index) => {
+        const instrument = pane.symbol ?? symbol
+        const selectedPeriod = chartPeriods(instrument.market, true).includes(pane.period) ? pane.period : 'daily'
+        return { pane_index: index + 1, symbol: pane.symbol?.code ?? null, market: pane.symbol?.market ?? instrument.market,
+          timeframe: toTimeframe(selectedPeriod),
+          adjustment: instrument.market !== 'CRYPTO' && !instrument.expression && !selectedPeriod.endsWith('min') ? pane.adjustment ?? null : null,
+          active_indicators: serializeIndicators(pane.indicators), main_pane_ratio: pane.ratio ?? ratioDefault }
+      }),
+    ],
+  }
+  const layout = useCloudLayout(draft, (snapshot) => {
+    const [main, ...others] = [...snapshot.panes].sort((a, b) => a.pane_index - b.pane_index).map(paneSettings)
+    if (!main.symbol) return
+    setPeriod(main.period)
+    setIndicatorPreferences(main.indicators ?? {})
+    setPrimaryRatio(main.ratio ?? ratioDefault)
+    setAdjustment(main.adjustment)
+    setChartStyle(snapshot.chart_style)
+    setRedUp(snapshot.red_up)
+    setShowVolume(snapshot.show_volume)
+    setGrid({ count: PANES_BY_GRID[snapshot.layout_grid], crosshair: snapshot.crosshair, linked: snapshot.symbol_link,
+      sharedAxis: snapshot.shared_time_axis === true,
+      panes: readGridPreferences().panes.map((fallback, index) => others[index] ?? { symbol: null, period: fallback.period }) })
+    setReplay(null)
+    if (props.chartRequest && appliedRequest.current !== props.chartRequest) {
+      setPeriod(props.chartRequest.period ?? main.period)
+      if (props.chartRequest.indicators) setIndicatorPreferences({ ...main.indicators, ...props.chartRequest.indicators })
+      appliedRequest.current = props.chartRequest
+    } else {
+      props.onSelectSymbol(main.symbol)
+    }
+  }, t('cloud.defaultLayout'))
+  const canvasAgent = useCanvasAgent(layout.active?.workspace_id)
 
   useEffect(() => {
-    saveWorkspacePreferences(symbol, actualPeriod, redUp, chartStyle)
-  }, [symbol, actualPeriod, redUp, chartStyle])
+    if (!userId) saveWorkspacePreferences(symbol, actualPeriod, redUp, chartStyle)
+  }, [symbol, actualPeriod, redUp, chartStyle, userId])
 
-  useEffect(() => { saveGridPreferences(grid) }, [grid])
-  useEffect(() => { saveIndicatorPreferences(indicatorPreferences) }, [indicatorPreferences])
+  useEffect(() => { if (!userId) saveGridPreferences(grid) }, [grid, userId])
+  useEffect(() => { if (!userId) saveIndicatorPreferences(indicatorPreferences) }, [indicatorPreferences, userId])
+  useEffect(() => {
+    const requested = props.chartRequest
+    if (!requested || appliedRequest.current === requested || userId && !layout.active) return
+    appliedRequest.current = requested
+    if (requested.period) setPeriod(requested.period)
+    if (requested.indicators) setIndicatorPreferences((previous) => ({ ...previous, ...requested.indicators }))
+  }, [props.chartRequest, userId, !!layout.active])
   useEffect(() => { setReplay((current) => current?.key === symbolKey ? current : null) }, [symbolKey])
+  useEffect(() => {
+    if (props.chartRequest?.alert) setReplay(null)
+  }, [props.chartRequest])
 
   useEffect(() => {
     const rule = matchMedia('(min-width: 680px)')
@@ -109,9 +190,9 @@ export default function ChartWorkspace(props: Props) {
   useEffect(() => {
     if (cutoff !== null) return
     const shortcut = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.defaultPrevented || event.altKey) return
       if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], dialog')) return
-      if (event.key === '/') {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPickerOpen(true)
       }
@@ -120,9 +201,10 @@ export default function ChartWorkspace(props: Props) {
     return () => window.removeEventListener('keydown', shortcut)
   }, [cutoff])
 
-  const onIndicator = (key: string, value: IndicatorPreference) => setIndicatorPreferences((previous) => ({ ...previous, [key]: value }))
+  const onIndicator = (key: string, value: IndicatorPreference | null) => setIndicatorPreferences((previous) => changeIndicator(previous, key, value))
 
   return (
+    <CanvasAgentContext.Provider value={canvasAgent}>
     <section className="workspace" aria-label={t('chart.workspace')} data-focus={focusMode && !chatPanel && cutoff == null} data-red-up={redUp}>
       {cutoff !== null ? <ReplayWorkspace key={`${symbolKey}:${cutoff}`} symbol={symbol} timeframe={toTimeframe(actualPeriod)}
         cutoff={cutoff} adjustment={replay?.adjustment} prices={redUp ? RED_UP_COLORS : PRICE_COLORS} preferences={indicatorPreferences} onIndicator={onIndicator}
@@ -139,8 +221,18 @@ export default function ChartWorkspace(props: Props) {
         redUp={redUp} setRedUp={setRedUp} chartStyle={chartStyle} setChartStyle={setChartStyle}
         panel={panel} setPanel={setPanel} focusMode={focusMode && !chatPanel}
         research={research} setResearch={setResearch}
+         paneLimit={userId ? layout.maxPanes : 8} primaryRatio={primaryRatio} setPrimaryRatio={setPrimaryRatio}
+         adjustment={adjustment} setAdjustment={setAdjustment} setPrimaryPreferences={setIndicatorPreferences}
+         openCloud={() => setCloudOpen(true)} cloudStatus={userId ? layout.status : undefined}
          setFocusMode={setFocusMode} pickerOpen={pickerOpen} setPickerOpen={setPickerOpen} />}
+      {cloudOpen && <CloudWorkspacePanel session={props.session} logout={props.logout} layout={layout}
+        close={() => setCloudOpen(false)} signIn={props.onToggleChat} instrument={symbol.expression ? null : {
+          code: symbol.code, market: symbol.market, name: cloud.assets?.watch_groups.flatMap((group) => group.items)
+            .find((item) => item.code === symbol.code)?.name ?? symbol.code,
+          added_at: new Date().toISOString(), notes: '',
+        }} />}
     </section>
+    </CanvasAgentContext.Provider>
   )
 }
 
@@ -150,7 +242,7 @@ interface ChartProps extends Props {
   showVolume: boolean
   setShowVolume: (value: boolean) => void
   indicatorPreferences: IndicatorPreferences
-  onIndicator: (id: string, value: IndicatorPreference) => void
+  onIndicator: (id: string, value: IndicatorPreference | null) => void
   onReplay: (cutoff: number, adjustment?: Adjustment) => void
   studioLibrary: ReturnType<typeof useIndicatorStudio>
   onIndicatorInstalled: (entry: GeneratedSummary) => void
@@ -168,21 +260,38 @@ interface ChartProps extends Props {
   setResearch: (value: ChartProps['research']) => void
   grid: ReturnType<typeof readGridPreferences>
   setGrid: Dispatch<SetStateAction<ChartProps['grid']>>
+  paneLimit: number
+  primaryRatio: number
+  setPrimaryRatio: (ratio: number) => void
+  adjustment?: Adjustment
+  setAdjustment: (value?: Adjustment) => void
+  setPrimaryPreferences: (value: IndicatorPreferences) => void
+  openCloud: () => void
+  cloudStatus?: string
 }
 
 function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener, onChatWithAI, period, onPeriod,
   showVolume, setShowVolume, indicatorPreferences, onIndicator, onReplay, studioLibrary, onIndicatorInstalled, redUp, setRedUp, chartStyle, setChartStyle,
   panel, setPanel, focusMode, setFocusMode, pickerOpen, setPickerOpen, chatPanel, onToggleChat, onCloseChat, research, setResearch, grid, setGrid,
-  scanRows, onScanSymbol }: ChartProps) {
+  scanRows, onScanSymbol, paneLimit, primaryRatio, setPrimaryRatio, adjustment, setAdjustment, setPrimaryPreferences, openCloud, cloudStatus,
+  chartRequest }: ChartProps) {
   const { t } = useI18n()
   const { toast } = useToast()
   const { setMarketContext, userId } = useChatContext()
+  const [activePane, setActivePane] = useState(0)
+  const [indicatorPane, setIndicatorPane] = useState<number | null>(null)
+  const [knowledgeCard, setKnowledgeCard] = useState<string | null>(null)
   const isIntraday = period.endsWith('min')
   const timeframe = toTimeframe(period)
   const canAdjust = !isIntraday && symbol.market !== 'CRYPTO' && !symbol.expression
-  const [adjustmentChoice, setAdjustment] = useState<Adjustment>()
-  const adjustment = canAdjust ? adjustmentChoice : undefined
-  const { data, loading, error, series } = useWorkspaceSeries(symbol, period, adjustment)
+  const market = useWorkspaceSeries(symbol, period, adjustment, true)
+  const { loading, series } = market
+  const anchor = chartRequest?.period === period ? chartRequest?.alert : undefined
+  const [archived, setArchived] = useState<{ event: string; bar: IndicatorBar }>()
+  const marketHasAnchor = !!anchor && market.data.some((bar) => bar.timestamp === anchor.timestamp)
+  const snapshot = !marketHasAnchor && anchor?.event && archived?.event === anchor.event ? archived?.bar : undefined
+  const data = useMemo(() => snapshot ? chartRows([snapshot], timeframe) : market.data, [snapshot, timeframe, market.data])
+  const error = snapshot ? null : market.error
   const useLegacyQuote = symbol.market !== 'CRYPTO' && !symbol.expression
   const { quote, error: quoteError } = useStockQuote(symbol.market === 'CRYPTO' ? 'US' : symbol.market, symbol.code, useLegacyQuote)
   const { data: watchlist, loading: watchlistLoading, add } = useWatchlist()
@@ -202,17 +311,55 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   const [tool, setTool] = useState<DrawingTool | null>(null)
   const [start, setStart] = useState<DrawingPoint | null>(null)
   const [end, setEnd] = useState<DrawingPoint | null>(null)
-  const [logScale, setLogScale] = useState(false)
+  const [priceMode, setPriceMode] = useState(PriceScaleMode.Normal)
   const [range, setRange] = useState<ChartRange | null>(null)
   const [chooseReplay, setChooseReplay] = useState(false)
   const [alertSeed, setAlertSeed] = useState<{ value: AlertSeed; key: number }>()
   const chart = useRef<IChartApi | null>(null)
+  const [nativeChart, setNativeChart] = useState<IChartApi | null>(null)
   const surface = useRef<HTMLDivElement>(null)
   const toolbar = useRef<HTMLElement>(null)
   const [height, setHeight] = useState(420)
   const [controller] = useState(() => new ChartSync())
-  const sync = grid.crosshair ? controller : undefined
-  const count = focusMode ? 1 : grid.count
+  const count = focusMode ? 1 : Math.min(grid.count, paneLimit)
+  const stacked = grid.sharedAxis && count > 1 && (loading || data.length > 0)
+  const sync = grid.crosshair && !stacked ? controller : undefined
+  const targetPane = activePane < count ? activePane : 0
+
+  useEffect(() => {
+    if (!anchor?.event || loading || marketHasAnchor) return
+    const controller = new AbortController()
+    const event = anchor.event
+    void requestJson<IndicatorBar>(`/api/workspace-alerts/events/${event}/bar`, { signal: controller.signal, cache: 'no-store' })
+      .then((bar) => { if (!controller.signal.aborted && bar.timestamp === anchor.timestamp) setArchived({ event, bar }) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [anchor, loading, marketHasAnchor])
+
+  useEffect(() => {
+    if (!anchor || !nativeChart || loading) return
+    const index = data.findIndex((bar) => bar.timestamp === anchor.timestamp)
+    if (index < 0) return
+    const frame = requestAnimationFrame(() => {
+      if (chart.current !== nativeChart) return
+      nativeChart.timeScale().setVisibleLogicalRange({ from: index - 24, to: index + 14 })
+      const main = nativeChart.panes()[0]?.getSeries().find((item) => ['Candlestick', 'Line'].includes(item.seriesType()))
+      if (main) nativeChart.setCrosshairPosition(data[index].close, toChartTime(data[index]), main)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [anchor, data, loading, nativeChart])
+
+  useEffect(() => {
+    const openIndicators = (event: KeyboardEvent) => {
+      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], dialog')) return
+      if (document.querySelector('dialog[open]')) return
+      event.preventDefault()
+      setIndicatorPane(targetPane)
+    }
+    window.addEventListener('keydown', openIndicators)
+    return () => window.removeEventListener('keydown', openIndicators)
+  }, [targetPane])
   const colors = redUp ? RED_UP_COLORS : PRICE_COLORS
   const [comparePicker, setComparePicker] = useState(false)
   const [compared, setCompared] = useState<WorkspaceSymbol[]>([])
@@ -235,14 +382,14 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
     return Number.isFinite(high) && Number.isFinite(low) ? { high, low } : null
   }, [data, research.lookback])
   const priceLevels = useMemo(() => {
-    const levels = research.show && priceRange ? [
+    const levels: { price: number; color: string; title: string; lineVisible?: boolean }[] = research.show && priceRange ? [
       { price: priceRange.high, color: LEVEL_COLORS.high, title: t('workspace.rangeHigh') },
       { price: priceRange.low, color: LEVEL_COLORS.low, title: t('workspace.rangeLow') },
     ] : []
     if (micro.profile) levels.push(
-      { price: micro.profile.poc_price, color: '#e5b673c9', title: 'POC' },
-      { price: micro.profile.vah_price, color: '#78c5b793', title: 'VAH' },
-      { price: micro.profile.val_price, color: '#b496d593', title: 'VAL' },
+      { price: micro.profile.poc_price, color: '#ff806e', title: 'POC', lineVisible: false },
+      { price: micro.profile.vah_price, color: '#94b5ff', title: 'VAH', lineVisible: false },
+      { price: micro.profile.val_price, color: '#94b5ff', title: 'VAL', lineVisible: false },
     )
     if (micro.showOptions && micro.optionWall) {
       const wall = micro.optionWall
@@ -419,7 +566,25 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   const latest = data.at(-1)
   const change = quote?.change_pct
   const activeHint = tool && t(end ? 'workspace.thirdPoint' : start ? 'chart.secondPoint' : 'chart.firstPoint')
-  const visibleDrawings = drawings.filter((drawing) => !drawing.visible_timeframes?.length || drawing.visible_timeframes.includes(timeframe))
+  const visibleDrawings = useMemo(() => drawings.filter((drawing) =>
+    !drawing.visible_timeframes?.length || drawing.visible_timeframes.includes(timeframe)), [drawings, timeframe])
+  useCanvasPane({
+    pane: 0, active: targetPane === 0, canSwitchSymbol: !grid.linked || count <= 1,
+    view: { symbol: symbol.code, market: symbol.market, timeframe, adjustment }, preferences: indicatorPreferences,
+    snapshot: () => snapshotCanvas(0, symbol, timeframe, series, chart, indicatorPreferences, indicatorEngine, hidden ? [] : visibleDrawings),
+    update: (next, viewChanged) => {
+      if (next.preferences !== indicatorPreferences) setPrimaryPreferences(next.preferences)
+      if (viewChanged) {
+        const instrument = parseWorkspaceSymbol(next.view.symbol, next.view.market)
+        if (!instrument) return
+        setPeriod(periodForCanvas(next.view.timeframe))
+        setAdjustment(next.view.adjustment)
+        if (workspaceSymbolKey(instrument) !== workspaceSymbolKey(symbol)) onSelectSymbol(instrument)
+      }
+    },
+    onScript: studioLibrary.add,
+    refreshDrawings: retry,
+  })
   const indicatorCount = indicatorEngine.activeCount
 
   function togglePanel(next: WorkspacePanel) {
@@ -441,7 +606,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
     <>
       <header className="workspace-toolbar" ref={toolbar}>
         <button className="workspace-ticker" type="button" onClick={() => setPickerOpen(true)}
-          aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={`${t('workspace.symbolSearch')} (/)`}>
+           aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={`${t('workspace.symbolSearch')} (Ctrl/⌘+K)`}>
           <Search size={15} /> <strong>{title}</strong>{title !== symbol.code && <small>{displayCode}</small>}
         </button>
         <div className="workspace-toolbar-group workspace-periods" role="group" aria-label={t('workspace.interval')}>
@@ -470,14 +635,11 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
           onClick={() => { chooseTool(null); setChartStyle(chartStyle === 'line' ? 'candles' : 'line') }}>
           {chartStyle === 'line' ? <ChartLine size={17} /> : <ChartCandlestick size={17} />}
         </button>
-        <details className="workspace-menu">
-          <summary className="workspace-tool" aria-label={t('stockdetail.chart.indicator')} title={t('stockdetail.chart.indicator')}>
-            <ChartNoAxesCombined size={17} /> <span className="workspace-toolbar-label">{t('stockdetail.chart.indicator')}</span>
-            {indicatorCount > 0 && <small className="workspace-toolbar-label">{indicatorCount}</small>}
-          </summary>
-          <IndicatorMenu engine={indicatorEngine} preferences={indicatorPreferences} onChange={onIndicator}
-            volume={showVolume} onVolume={setShowVolume} volumeVisible={volumeVisible} />
-         </details>
+         <button type="button" className="workspace-tool workspace-indicator-trigger" aria-label={t('catalog.title')} title={`${t('catalog.title')} (/)`}
+           onClick={() => setIndicatorPane(targetPane)}>
+           <span className="catalog-fx" aria-hidden="true">ƒx</span> <span className="workspace-toolbar-label">{t('stockdetail.chart.indicator')}</span>
+           {targetPane === 0 && indicatorCount > 0 && <small className="workspace-toolbar-label">{indicatorCount}</small>}
+         </button>
          <button type="button" className="workspace-tool" disabled={!data.length} aria-pressed={chooseReplay}
            aria-label={t('replay.title')} title={t('replay.title')} onClick={() => { chooseTool(null); micro.cancelRange(); setChooseReplay(!chooseReplay) }}>
            <CirclePlay size={17} /> <span className="workspace-toolbar-label">{t('replay.title')}</span>
@@ -486,7 +648,11 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
           aria-pressed={sidebarOpen && !chatPanel && panel === 'research'} aria-label={t('workspace.research')} title={t('workspace.research')}>
           <BarChart3 size={16} /> <span className="workspace-toolbar-label">{t('workspace.research')}</span>
         </button>
-        <div className="workspace-toolbar-group workspace-toolbar-end">
+          <div className="workspace-toolbar-group workspace-toolbar-end">
+            <button type="button" className="workspace-tool" aria-label={t('knowledge.title')} title={t('knowledge.title')}
+              onClick={() => setKnowledgeCard('')}><BookOpen size={16} /><span className="workspace-toolbar-label">{t('knowledge.title')}</span></button>
+           <button type="button" className="workspace-tool cloud-toolbar-button" aria-label={t('cloud.title')} title={t('cloud.title')}
+             data-status={cloudStatus} onClick={openCloud}><Cloud size={17} /><span className="workspace-toolbar-label">{t('cloud.title')}</span></button>
           <details className="workspace-menu">
             <summary className="workspace-tool" aria-label={t('workspace.compare')} title={t('workspace.compare')} data-active={compared.length > 0}>
               <Plus size={16} /> <span className="workspace-toolbar-label">{t('workspace.compare')}</span>
@@ -509,7 +675,8 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
             </summary>
             <div className="workspace-menu-content workspace-menu-right">
               <div className="workspace-grid-options">
-                {LAYOUTS.map((value) => <button key={value} className="workspace-tool" type="button" aria-pressed={value === grid.count}
+                 {LAYOUTS.map((value) => <button key={value} className="workspace-tool" type="button" aria-pressed={value === grid.count}
+                   disabled={value > paneLimit}
                   aria-label={`${value} ${t('workspace.charts')}`} onClick={(event) => {
                     setGrid((previous) => ({
                       ...previous, count: value,
@@ -520,7 +687,10 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
                     if (menu) menu.open = false
                   }}>{value}</button>)}
               </div>
-              <label><input type="checkbox" checked={grid.crosshair} onChange={(event) => setGrid({ ...grid, crosshair: event.target.checked })} />{t('workspace.syncCrosshair')}</label>
+               <label><input type="checkbox" checked={grid.sharedAxis}
+                 onChange={(event) => setGrid({ ...grid, sharedAxis: event.target.checked })} />{t('workspace.sharedTimeAxis')}</label>
+               <label><input type="checkbox" checked={grid.crosshair || stacked} disabled={stacked}
+                 onChange={(event) => setGrid({ ...grid, crosshair: event.target.checked })} />{t('workspace.syncCrosshair')}</label>
               <label><input type="checkbox" checked={grid.linked} onChange={(event) => setGrid({ ...grid, linked: event.target.checked })} />{t('workspace.syncSymbol')}</label>
             </div>
           </details>
@@ -529,7 +699,9 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
               <SlidersHorizontal size={17} />
             </summary>
             <div className="workspace-menu-content workspace-menu-right">
-              <label><input type="checkbox" checked={redUp} onChange={(event) => setRedUp(event.target.checked)} />{t('workspace.redUp')}</label>
+               <label><input type="checkbox" checked={redUp} onChange={(event) => setRedUp(event.target.checked)} />{t('workspace.redUp')}</label>
+               <label className="studio-field">{t('cloud.paneRatio')}<input type="range" min=".45" max=".9" step=".01" value={primaryRatio}
+                 onChange={(event) => setPrimaryRatio(Number(event.target.value))} /></label>
               {canAdjust && <label>{t('research.adjustment')}
                 <select aria-label={t('research.adjustment')} value={adjustment ?? series?.adjustment ?? ''}
                   onChange={(event) => setAdjustment(event.target.value === '' ? undefined : event.target.value as Adjustment)}>
@@ -567,24 +739,30 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
             aria-label={t('chart.undo')} title={t('chart.undo')} onClick={() => { const last = drawings.at(-1); if (last) void write(last, true) }}><Undo2 size={19} /></button>
         </nav>}
         <div className="workspace-center">
-          <div className="workspace-chart-grid" data-count={count}>
-          <div className="workspace-canvas" ref={surface}>
+           <div className="workspace-chart-grid" data-count={count} data-shared-axis={stacked}>
+            <div className="workspace-canvas workspace-primary-canvas" ref={surface}
+              onPointerDown={stacked ? undefined : () => setActivePane(0)} data-active-pane={targetPane === 0}>
             {loading ? <div className="workspace-chart-placeholder">{t('workspace.loadingChart')}</div> : (
-              <KLineChart data={data} error={error} height={height} controls={chart} terminal priceLevels={priceLevels}
-                priceColors={colors} showVolume={showVolume && volumeVisible} chartStyle={chartStyle}
-                priceScaleMode={logScale && !comparison ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal}
+                <KLineChart data={data} error={error} height={height} controls={chart} terminal preserveRangeOnAppend priceLevels={priceLevels}
+                  chartHost={setNativeChart} sharedCount={stacked ? count : undefined} onPaneActivate={stacked ? () => setActivePane(0) : undefined}
+                 priceColors={colors} showVolume={showVolume && volumeVisible} chartStyle={chartStyle} mainPaneRatio={primaryRatio}
+                 priceScaleMode={comparison ? PriceScaleMode.Normal : priceMode}
                 comparison={comparison ?? undefined}
                 crosshairSync={sync ? { controller: sync, id: 0, timeframe } : undefined}
                 showMA={false} showBoll={false} subIndicators={[]} plotPayloads={[...indicatorEngine.payloads, ...eventPlots, ...micro.payload]}
-                volumeProfile={micro.profile} profileRange={micro.profileMode === 'fixed' ? micro.fixed : null}
+                 volumeProfile={micro.profile} profileRange={micro.profileMode === 'fixed' ? micro.fixed : null} sessionBreaks={series?.breaks}
                 projection={micro.showCone ? micro.projection : null} onVisibleBars={micro.profileMode === 'visible' ? micro.onVisible : undefined}
                 onProfilePick={micro.selecting ? micro.pickRange : undefined}
                 tradingLines={trading.lines} onTradeMove={chooseReplay || micro.selecting ? undefined : (id, price) => {
                   trading.amend(id, price); setPanel('trading'); onCloseChat(); if (focusMode) setFocusMode(false)
                 }}
-                drawings={hidden ? undefined : visibleDrawings} drawingTool={tool} drawingStart={start} drawingEnd={end} onDrawPoint={drawPoint}
-                legend={<>
-                  <div className="workspace-chart-symbol"><strong>{title}</strong><span>· {t(`stockdetail.period.${period}`)} · {symbol.market}</span></div>
+                 drawings={hidden ? undefined : visibleDrawings} drawingTool={tool} drawingStart={start} drawingEnd={end} onDrawPoint={drawPoint}
+                 onDrawingChange={ready && !chooseReplay && !micro.selecting ? (drawing) => void write(drawing) : undefined}
+                 legend={<>
+                   <div className="workspace-chart-symbol"><strong>{title}</strong><span>· {t(`stockdetail.period.${period}`)} · {symbol.market}</span></div>
+                   {anchor && data.some((bar) => bar.timestamp === anchor.timestamp) && <span>
+                     {t(snapshot ? 'cloud.archivedAlert' : 'cloud.openAlert')} · {new Date(anchor.timestamp).toLocaleString()}
+                   </span>}
                   {quote && <span className="workspace-legend-snapshot" data-direction={direction(change)}>
                     {t(quote.stale || quoteError ? 'quote.cached' : 'quote.snapshot')}
                   </span>}
@@ -593,7 +771,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
                 </>}
               />
             )}
-            {data.length > 0 && !error && !loading && <div className="workspace-watermark" aria-hidden="true">
+             {!stacked && data.length > 0 && !error && !loading && <div className="workspace-watermark" aria-hidden="true">
               <strong>{title}</strong><span>{displayCode} · {t(`stockdetail.period.${period}`)}</span>
             </div>}
             {compared.length > 0 && !comparison && <p className="workspace-compare-status" role="status">
@@ -611,23 +789,35 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
               {t(micro.anchor == null ? 'micro.first' : 'micro.second')} <button type="button" onClick={micro.cancelRange}>{t('studio.cancel')}</button>
             </p>}
           </div>
-          {grid.panes.slice(0, count - 1).map((pane, index) => {
+           <div className="workspace-secondary-group">{grid.panes.slice(0, count - 1).map((pane, index) => {
             const selected = grid.linked ? symbol : pane.symbol ?? symbol
             const selectedPeriod = chartPeriods(selected.market, true).includes(pane.period) ? pane.period : 'daily'
-            return <SecondaryChart key={`${index}:${workspaceSymbolKey(selected)}`} id={index + 1} symbol={selected}
-              period={selectedPeriod} prices={colors} sync={sync} watchlist={watchlist}
+             return <SecondaryChart key={`${index}:${workspaceSymbolKey(selected)}`} id={index + 1} symbol={selected}
+                period={selectedPeriod} prices={colors} sync={sync} watchlist={watchlist}
+                sharedChart={stacked ? nativeChart : undefined}
+               pane={pane} generated={studioLibrary.entries}
+                active={targetPane === index + 1} activate={() => setActivePane(index + 1)} linked={grid.linked}
+                catalogOpen={indicatorPane === index + 1} openCatalog={() => setIndicatorPane(index + 1)}
+                closeCatalog={() => setIndicatorPane(null)} onScriptSaved={studioLibrary.add}
+                openKnowledge={(card) => { setIndicatorPane(null); setKnowledgeCard(card) }}
+               adjustPane={(patch) => setGrid((previous) => ({ ...previous,
+                 panes: previous.panes.map((item, slot) => slot === index ? { ...item, ...patch } : item) }))}
               sharedDrawings={workspaceSymbolKey(selected) === workspaceSymbolKey(symbol) ? drawings : undefined}
               setSymbol={(next) => {
                 if (grid.linked) onSelectSymbol(next)
                 else setGrid((previous) => ({ ...previous, panes: previous.panes.map((item, slot) => slot === index ? { ...item, symbol: next } : item) }))
               }}
               setPeriod={(next) => setGrid((previous) => ({ ...previous, panes: previous.panes.map((item, slot) => slot === index ? { ...item, period: next } : item) }))}
-              promote={() => {
-                setGrid((previous) => ({ ...previous, panes: previous.panes.map((item, slot) => slot === index ? { symbol, period } : item) }))
-                setPeriod(selectedPeriod)
-                onSelectSymbol(selected)
+               promote={() => {
+                 setGrid((previous) => ({ ...previous, panes: previous.panes.map((item, slot) => slot === index
+                   ? { symbol, period, indicators: indicatorPreferences, ratio: primaryRatio, adjustment } : item) }))
+                 setPeriod(selectedPeriod)
+                 setPrimaryPreferences(pane.indicators ?? EMPTY_PREFERENCES)
+                 setPrimaryRatio(pane.ratio ?? ratioDefault)
+                 setAdjustment(pane.adjustment)
+                 onSelectSymbol(selected)
               }} />
-          })}
+           })}</div>
           </div>
           <footer className="workspace-footer">
             <div className="workspace-ranges" role="group" aria-label={t('workspace.dateRange')}>
@@ -638,8 +828,17 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
             </div>
             <div className="workspace-axis-tools">
               <ExchangeClock />
-              <button type="button" className="workspace-tool" aria-pressed={logScale && !comparison} disabled={!data.length || !!comparison}
-                aria-label={t('workspace.logScale')} title={t('workspace.logScale')} onClick={() => setLogScale(!logScale)}>log</button>
+               <button type="button" className="workspace-tool" aria-pressed={micro.profileMode === 'visible'} disabled={!data.length || !volumeVisible}
+                 aria-label={t('micro.profile.visible')} onClick={() => {
+                   micro.cancelRange()
+                   micro.setProfileMode(micro.profileMode === 'visible' ? 'off' : 'visible')
+                 }}>VPVR</button>
+               <button type="button" className="workspace-tool" aria-pressed={priceMode === PriceScaleMode.Logarithmic && !comparison}
+                 disabled={!data.length || !!comparison || data.some((bar) => bar.low <= 0)} aria-label={t('workspace.logScale')}
+                 onClick={() => setPriceMode(priceMode === PriceScaleMode.Logarithmic ? PriceScaleMode.Normal : PriceScaleMode.Logarithmic)}>log</button>
+               <button type="button" className="workspace-tool" aria-pressed={priceMode === PriceScaleMode.Percentage && !comparison}
+                 disabled={!data.length || !!comparison} aria-label={t('workspace.percentScale')}
+                 onClick={() => setPriceMode(priceMode === PriceScaleMode.Percentage ? PriceScaleMode.Normal : PriceScaleMode.Percentage)}>%</button>
               <button type="button" className="workspace-tool" disabled={!data.length} aria-label={t('workspace.autoScale')}
                 title={t('workspace.autoScale')} onClick={() => chart.current?.priceScale('right').setAutoScale(true)}>auto</button>
             </div>
@@ -721,11 +920,18 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
             aria-label={t('workspace.ai')} title={t('workspace.ai')} onClick={onToggleChat}><span>AI</span></button>
         </nav>}
       </div>
+      {indicatorPane === 0 && <IndicatorCatalog engine={indicatorEngine} preferences={indicatorPreferences} onChange={onIndicator}
+        close={() => setIndicatorPane(null)} pane={0} showVolume={showVolume && volumeVisible} onVolume={setShowVolume}
+        openKnowledge={(card) => { setIndicatorPane(null); setKnowledgeCard(card) }}
+        script={{ symbol, timeframe, onSaved: studioLibrary.add, openStudio: () => { setIndicatorPane(null); setPanel('studio'); if (focusMode) setFocusMode(false) } }} />}
       {pickerOpen && <SymbolPicker symbol={symbol} watchlist={watchlist} onSelect={onSelectSymbol} onClose={() => setPickerOpen(false)} />}
       {comparePicker && <SymbolPicker symbol={symbol} watchlist={watchlist} onClose={() => setComparePicker(false)} onSelect={(selected) => {
         const key = workspaceSymbolKey(selected)
         setCompared((previous) => key === workspaceSymbolKey(symbol) || previous.some((item) => workspaceSymbolKey(item) === key) ? previous : [...previous, selected].slice(0, 3))
       }} />}
+      {knowledgeCard !== null && <Suspense fallback={null}>
+        <KnowledgeLibrary initial={knowledgeCard || undefined} close={() => setKnowledgeCard(null)} />
+      </Suspense>}
     </>
   )
 }

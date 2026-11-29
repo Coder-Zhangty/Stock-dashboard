@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
 import { requestJson, toErrorMessage } from '../../services/api'
 import type { AccountSnapshot, Broker, ChartOrder, TradingLine } from '../../types/trading'
 import { STUDIO_HEADERS } from './useIndicatorStudio'
@@ -15,8 +16,11 @@ export function tradePost<T>(path: string, body: object, signal?: AbortSignal) {
 
 export function useTrading(userId: string | null, symbol: WorkspaceSymbol, open: boolean) {
   const [active, setActive] = useState(false)
-  const [broker, setBroker] = useState<Broker>('PAPER')
+  const { assets, editAssets } = useCloudWorkspace()
+  const [fallbackBroker, setFallbackBroker] = useState<Broker>('PAPER')
   const [brokers, setBrokers] = useState<Broker[]>(['PAPER'])
+  const preferredBroker = assets?.trading.broker ?? fallbackBroker
+  const broker = brokers.includes(preferredBroker) ? preferredBroker : 'PAPER'
   const [data, setData] = useState<{ key: string; account?: AccountSnapshot; orders?: ChartOrder[]; error?: string }>()
   const [version, setVersion] = useState(0)
   const [edit, setEdit] = useState<{ order: ChartOrder; price?: number; kind: 'modify' | 'cancel' | 'acknowledge' }>()
@@ -30,7 +34,6 @@ export function useTrading(userId: string | null, symbol: WorkspaceSymbol, open:
     requestJson<Broker[]>(`${TRADE}/brokers`, { signal: abort.signal, cache: 'no-store' }).then((result) => {
       if (!abort.signal.aborted) {
         setBrokers(result)
-        setBroker((old) => result.includes(old) ? old : 'PAPER')
       }
     }).catch(() => {})
     return () => abort.abort()
@@ -88,6 +91,10 @@ export function useTrading(userId: string | null, symbol: WorkspaceSymbol, open:
     const order = current?.orders?.find((item) => item.order_id === id)
     if (order) setEdit({ order, price: price ?? order.entry_price ?? undefined, kind: 'modify' })
   }
-  return { broker, setBroker: (next: Broker) => { setEdit(undefined); setBroker(next) }, brokers, current, lines, amend,
+  return { broker, setBroker: (next: Broker) => {
+    setEdit(undefined)
+    if (assets) editAssets((previous) => ({ ...previous, trading: { ...previous.trading, broker: next } }))
+    else setFallbackBroker(next)
+  }, brokers, current, lines, amend,
     edit, setEdit, reload: () => setVersion((old) => old + 1) }
 }

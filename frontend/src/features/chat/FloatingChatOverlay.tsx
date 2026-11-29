@@ -8,13 +8,17 @@ import { EmptyState } from '../../components/chat/EmptyState'
 import ContextIndicator from '../../components/chat/ContextIndicator'
 import { useI18n } from '../../i18n/I18nProvider'
 import type { ChatAttachment, ChatMessage } from '../../types/chat'
+import type { AuthSession } from '../../types/auth'
+import { useCanvasAgentContext } from '../dashboard/useCanvasAgent'
+import CanvasAgentPanel from './CanvasAgentPanel'
 
-const LoginForm = lazy(() => import('./ChatPanel').then(({ LoginForm }) => ({ default: LoginForm })))
+const LoginForm = lazy(() => import('./AccountSignIn'))
+const GroundedResearchPanel = lazy(() => import('../knowledge/GroundedResearchPanel'))
 
-export default function FloatingChatOverlay({ open, setOpen, onLogin, authLoading, showTrigger = true, docked = false }: {
+export default function FloatingChatOverlay({ open, setOpen, onSession, authLoading, showTrigger = true, docked = false }: {
   open: boolean
   setOpen: (open: boolean) => void
-  onLogin: (input: { email: string; password: string }) => Promise<void>
+  onSession: (session: AuthSession) => void
   authLoading: boolean
   showTrigger?: boolean
   docked?: boolean
@@ -25,7 +29,7 @@ export default function FloatingChatOverlay({ open, setOpen, onLogin, authLoadin
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open) setOpen(false)
+      if (e.key === 'Escape' && open && !e.defaultPrevented && !document.querySelector('dialog[open]')) setOpen(false)
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -36,7 +40,7 @@ export default function FloatingChatOverlay({ open, setOpen, onLogin, authLoadin
       {showTrigger && <FAB onClick={() => setOpen(true)} />}
       {open && (isLoggedIn ? <OverlayPanel onClose={close} docked={docked} /> : (
         <div role={docked ? undefined : 'dialog'} aria-label={docked ? undefined : '登录 AI 交易助手'}
-          className={docked ? 'workspace-chat-login' : 'fixed bottom-24 right-4 z-40 h-[340px] w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-border-color bg-bg-card shadow-xl'}>
+          className={docked ? 'workspace-chat-login' : 'fixed bottom-24 right-4 z-40 max-h-[min(72vh,550px)] overflow-auto w-[min(24rem,calc(100vw-2rem))] rounded-lg border border-border-color bg-bg-card shadow-xl'}>
           {docked ? (
             <header className="workspace-sidebar-heading">
               <h2>{t('workspace.ai')}</h2>
@@ -48,7 +52,7 @@ export default function FloatingChatOverlay({ open, setOpen, onLogin, authLoadin
             </button>
           )}
           {authLoading ? <p className="workspace-panel-message" role="status">{t('dashboard.market.loading')}</p> :
-            <Suspense fallback={null}><LoginForm onLogin={onLogin} /></Suspense>}
+            <Suspense fallback={null}><LoginForm onSession={onSession} /></Suspense>}
         </div>
       ))}
     </>
@@ -71,6 +75,12 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
   const ctx = useChatContext()
   const { t } = useI18n()
   const { isSending, permissions, libraryItems } = ctx
+  const canvas = useCanvasAgentContext()
+  const canvasAvailable = docked && !!canvas
+  const [mode, setMode] = useState<'canvas' | 'chat' | 'research'>(canvasAvailable ? 'canvas' : 'chat')
+  const inCanvas = canvasAvailable && mode === 'canvas'
+  const inResearch = canvasAvailable && mode === 'research'
+  const inChat = !inCanvas && !inResearch
 
   const conversation = ctx.currentConversation
   const messages = conversation?.messages.filter((m) => m.role !== 'system') ?? []
@@ -255,7 +265,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
         {/* Header */}
         <div className="shrink-0 flex items-center gap-2 px-4 py-2.5 border-b border-[rgb(var(--border))]">
           <div className="flex items-center gap-2 min-w-0 flex-1">
-            <button
+            {inChat && <button
               type="button"
               onClick={() => setShowConversations(!showConversations)}
               aria-label={t('workspace.aiHistory')}
@@ -263,19 +273,27 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
               className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]"
             >
               {showConversations ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-            </button>
+            </button>}
             <span className="text-xs font-medium text-[rgb(var(--text))] truncate">
-              {conversation?.title ?? t('workspace.ai')}
+              {inCanvas ? t('agent.title') : inResearch ? t('knowledge.report') : conversation?.title ?? t('workspace.ai')}
             </span>
-            <ContextIndicator context={ctx.marketContext} />
+            {inChat && <ContextIndicator context={ctx.marketContext} />}
           </div>
-          <button type="button" onClick={handleNewChat} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]" aria-label={t('chat.newChat')} title={t('chat.newChat')}>
+          {inChat && <button type="button" onClick={handleNewChat} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]" aria-label={t('chat.newChat')} title={t('chat.newChat')}>
             <Plus size={14} />
-          </button>
+          </button>}
           <button onClick={onClose} aria-label={t('workspace.closePanel')} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]">
             <X size={14} />
           </button>
         </div>
+        {canvasAvailable && <div className="canvas-agent-tabs" role="group" aria-label={t('agent.mode')}>
+          <button type="button" aria-pressed={inCanvas} onClick={() => setMode('canvas')}>{t('agent.title')}</button>
+          <button type="button" aria-pressed={inChat} onClick={() => setMode('chat')}>{t('agent.chat')}</button>
+          <button type="button" aria-pressed={inResearch} onClick={() => setMode('research')}>{t('knowledge.report')}</button>
+        </div>}
+        {inCanvas ? <CanvasAgentPanel /> : inResearch && canvas ? <Suspense fallback={<p role="status">{t('workspace.loadingChart')}</p>}>
+          <GroundedResearchPanel current={canvas.factInput} model={ctx.activeModel} />
+        </Suspense> : <>
 
         {/* Conversation list */}
         {showConversations && (
@@ -326,6 +344,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
           </div>
         )}
         {(docked || hasMessages) && <div className={docked ? 'workspace-chat-composer' : 'shrink-0'}>{composer}</div>}
+        </>}
       </div>
     </>
   )

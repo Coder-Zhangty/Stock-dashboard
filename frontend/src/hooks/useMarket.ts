@@ -3,14 +3,13 @@ import type { StockQuote, KLineItem, NewsItem, WatchlistItem, StockSearchResult,
 import type { Market } from '../components/MarketSwitcher'
 import { useRealtimeQuotes } from './useRealtimeQuotes'
 import { chooseNewerQuote } from '../lib/quoteSnapshot'
+import { useCloudWorkspace } from '../contexts/CloudWorkspaceContext'
 import {
   fetchSpotList,
   fetchQuote,
   fetchKLine,
   fetchNews,
   fetchWatchlist,
-  addToWatchlist as apiAddWatchlist,
-  removeFromWatchlist as apiRemoveWatchlist,
   searchStocks,
   fetchStockBrief,
   fetchIndices,
@@ -214,37 +213,61 @@ export function useNews(enabled = true) {
 }
 
 export function useWatchlist() {
+  const cloud = useCloudWorkspace()
+  const storage = 'trade-dashboard:guest-watchlist'
   const [data, setData] = useState<WatchlistItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(async () => {
+    if (cloud.userId) return
     setLoading(true)
     setError(null)
     try {
-      const res = await fetchWatchlist()
-      setData(res || [])
+      let local: WatchlistItem[] | null = null
+      try { local = JSON.parse(localStorage.getItem(storage) ?? 'null') } catch { /* use the legacy local list */ }
+      const result = local ?? await fetchWatchlist()
+      setData(result || [])
     } catch (e) {
       setError(e instanceof Error ? e.message : '获取自选股失败')
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [cloud.userId])
 
   useEffect(() => { load() }, [load])
 
+  function saveGuest(next: WatchlistItem[]) {
+    localStorage.setItem(storage, JSON.stringify(next))
+    setData(next)
+    window.dispatchEvent(new Event(storage))
+  }
+
+  useEffect(() => {
+    window.addEventListener(storage, load)
+    return () => window.removeEventListener(storage, load)
+  }, [load])
+
   const add = async (code: string, name: string, market = 'SH') => {
-    const result = await apiAddWatchlist(code, name, market)
-    if (!result.ok) throw new Error(result.error ?? '获取自选股失败')
-    await load()
+    const item = { code, name, market, notes: '', added_at: new Date().toISOString() }
+    const addUnique = (items: WatchlistItem[]) => items.some((old) => old.code === code && old.market === market) ? items : [item, ...items]
+    if (cloud.userId) {
+      if (!cloud.assets) throw new Error('Cloud watchlist is loading.')
+      cloud.editAssets((current) => ({ ...current, watch_groups: current.watch_groups.map((group, index) =>
+        index === 0 ? { ...group, items: addUnique(group.items) } : group) }))
+    } else saveGuest(addUnique(data))
   }
 
   const remove = async (code: string) => {
-    await apiRemoveWatchlist(code)
-    load()
+    if (cloud.userId) cloud.editAssets((current) => ({ ...current,
+      watch_groups: current.watch_groups.map((group) => ({ ...group, items: group.items.filter((item) => item.code !== code) })) }))
+    else saveGuest(data.filter((item) => item.code !== code))
   }
 
-  return { data, loading, error, add, remove, reload: load }
+  const cloudItems = [...new Map(cloud.assets?.watch_groups.flatMap((group) =>
+    group.items.map((item) => [`${item.market}:${item.code}`, item] as const))).values()]
+  return { data: cloud.userId ? cloudItems : data, loading: cloud.userId ? !cloud.assets : loading,
+    error: cloud.userId ? cloud.sync.assetError ?? cloud.sync.error : error, add, remove, reload: cloud.userId ? cloud.reload : load }
 }
 
 export function useWatchlistQuotes(items: WatchlistItem[]) {

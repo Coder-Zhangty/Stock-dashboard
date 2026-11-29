@@ -65,7 +65,7 @@ async def correlation(request: MatrixRequest, user: User):
         for asset in request.assets:
             if trading_risk.instrument(asset).symbol != asset.symbol:
                 raise ValueError("Use canonical instrument symbols")
-        return await trading_risk.correlation(await account_for(user, request.broker), request)
+        return await trading_risk.correlation(await account_for(user, request.broker), request, user.id)
     return await resolve(evaluate())
 
 

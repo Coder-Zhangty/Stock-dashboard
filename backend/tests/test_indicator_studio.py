@@ -12,7 +12,7 @@ from app.schemas.indicator_studio import BacktestRequest
 from app.schemas.market_series import OHLCVBar, StandardOHLCV
 from app.services import indicator_studio as studio
 from app.services.indicator_backtest import simulate
-from app.services.indicator_process import SandboxTimeout, run_indicator
+from app.services.indicator_process import POOLS, SandboxTimeout, indicator_workers, run_indicator
 from app.services.indicator_sandbox import SandboxError, evaluate, validate_program
 from app.services.provider_catalog_service import ProviderCatalogService
 
@@ -32,6 +32,7 @@ def history(stamps, opens, closes, timeframe="15m"):
 
 @pytest.mark.parametrize("source", [
     "import pandas\ndef calculate(bars, params):\n    return {'line': bars['close']}",
+    "import ta\ndef calculate(bars, params):\n    return {'line': bars['close']}",
     "def calculate(bars, params):\n    return {'line': bars['close'][1:]}",
     "def calculate(bars, params):\n    return {'line': np.mean(bars['close'])}",
     "def calculate(bars, params):\n    return {'line': [x for x in bars['close']]}",
@@ -69,11 +70,32 @@ def test_worker_kills_timeout_and_releases_slot():
     async def work():
         code = 'def calculate(bars, params):\n    return {"line": bars["close"]}'
         rows = dict.fromkeys(("open", "high", "low", "close", "volume"), [1, 2, 3])
-        with pytest.raises(SandboxTimeout, match="execution timed out"):
-            await run_indicator(code, rows, {}, {"line": "line"}, None, timeout=0.001)
-        assert await run_indicator(code, rows, {}, {"line": "line"}, None) == {"line": [1, 2, 3]}
+        async with indicator_workers():
+            pool = POOLS[asyncio.get_running_loop()]
+            with pytest.raises(SandboxTimeout, match="execution timed out"):
+                await run_indicator(code, rows, {}, {"line": "line"}, None, timeout=0.001)
+            assert not pool.idle
+            assert await run_indicator(code, rows, {}, {"line": "line"}, None) == {"line": [1, 2, 3]}
+            pid = pool.idle[0].process.pid
+            assert await run_indicator(code, rows, {}, {"line": "line"}, None) == {"line": [1, 2, 3]}
+            assert pool.idle[0].process.pid == pid
 
     asyncio.run(work())
+
+
+def test_trusted_worker_installs_os_memory_ceiling():
+    import subprocess
+    import sys
+
+    result = subprocess.run([sys.executable, "-c", """
+from app.services.indicator_limits import MEMORY_LIMIT, restrict_worker
+restrict_worker()
+try:
+    bytearray(MEMORY_LIMIT + 4096)
+except MemoryError:
+    print('limited')
+"""], capture_output=True, text=True, timeout=5, check=True)
+    assert result.stdout.strip() == "limited"
 
 
 def test_environment_provider_is_not_aliased_to_a_different_vendor(tmp_path, monkeypatch):
@@ -152,6 +174,9 @@ def test_studio_install_calculate_and_backtest_with_account_isolation(tmp_path, 
     monkeypatch.setattr(studio, "_compile", compile_model)
     app = FastAPI()
     app.include_router(router)
+    from app.api.routes.cloud_workspace import router as cloud_router
+
+    app.include_router(cloud_router)
     client = TestClient(app)
     base = "/api/indicator-studio"
     context = {"symbol": "NVDA", "market": "US", "timeframe": "15m"}
@@ -184,3 +209,9 @@ def test_studio_install_calculate_and_backtest_with_account_isolation(tmp_path, 
     user = "one"
     assert client.delete(f"{base}/{key}", headers=headers).status_code == 204
     assert client.get(base).json() == []
+    history_path = "/api/cloud-workspace/objects/scripts"
+    revisions = client.get(history_path + "/history").json()
+    assert [(row["version"], row["deleted"]) for row in revisions] == [(2, True), (1, False)]
+    assert client.post(history_path + "/restore", params={"resource": key}, headers=headers,
+                       json={"version": 2, "target_version": 1}).status_code == 204
+    assert client.get(f"{base}/{key}").json()["code"] == response.json()["code"]

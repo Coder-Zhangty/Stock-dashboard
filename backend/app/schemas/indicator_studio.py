@@ -54,10 +54,16 @@ class GeneratedDraft(BaseModel):
                         or field.min > field.max or field.step <= 0:
                     raise ValueError("Generated numeric inputs require bounded min, max and positive step")
         for plot in self.plots:
+            if plot.type in {"segments", "zones"}:
+                raise ValueError("Generated scripts do not emit chart structure geometry")
             if not SAFE_FIELD.fullmatch(plot.id) or plot.id in {"entry", "exit"} or len(plot.title) > 70 \
                     or len(plot.pane) > 34 or len(plot.text or "") > 24:
                 raise ValueError("Invalid plot identifier or label")
         return self
+
+
+class ManualScriptRequest(ChartContext):
+    draft: GeneratedDraft
 
 
 class GeneratedSummary(BaseModel):

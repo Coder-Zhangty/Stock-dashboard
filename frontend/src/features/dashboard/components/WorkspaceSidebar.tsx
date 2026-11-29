@@ -85,7 +85,7 @@ export default function WorkspaceSidebar(props: Props) {
           {props.drawings.map((drawing, index) => (
             <div key={drawing.id ?? index} className="workspace-object">
               <div>
-                <span>{t(`chart.${drawing.kind}`)} <small>#{index + 1}</small></span>
+                 <span>{drawing.label || t(`chart.${drawing.kind}`)} <small>#{index + 1}</small></span>
                 {drawing.id && ['horizontal', 'trend', 'ray'].includes(drawing.kind) &&
                   <button type="button" className="workspace-tool" disabled={props.drawingBusy}
                     aria-label={t('alerts.bind')} title={t('alerts.bind')} onClick={() => props.onDrawingAlert(drawing.id!)}><BellPlus size={14} /></button>}

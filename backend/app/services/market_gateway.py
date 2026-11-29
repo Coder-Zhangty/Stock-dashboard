@@ -334,6 +334,19 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
 
     replies = await asyncio.gather(*(fetch(instrument) for instrument in instruments))
     bars = _evaluate(expression, {instrument: reply[0] for instrument, reply in zip(instruments, replies)})[-count:]
+    breaks = []
+    if not isinstance(expression, Instrument):
+        from app.services.indicator_clock import bar_bounds
+
+        markets = tuple(sorted({instrument.market for instrument in instruments}))
+        aligned = [(bar, bounds) for bar in bars if (bounds := bar_bounds(markets, timeframe, bar.timestamp)) is not None]
+        bars = [bar for bar, _ in aligned]
+        step = 604_800_000 if timeframe == "1W" else 86_400_000
+        if timeframe != "1M":
+            breaks = [
+                right.timestamp for (left, span), (right, _) in zip(aligned, aligned[1:])
+                if right.timestamp > (left.timestamp + step if timeframe in CALENDAR else span[1])
+            ]
     indicators = None
     if include_indicators and bars:
         rows = [bar.model_dump() for bar in bars]
@@ -356,4 +369,4 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
     return StandardOHLCV(symbol=expression.symbol if direct else text.strip().upper(),
                         market=expression.market if direct else "SYNTHETIC",
                         timeframe=timeframe, bars=bars, adjustment=replies[0][1] if direct else "synthetic",
-                        source=source, volume_unit=volume_unit, indicators=indicators)
+                         source=source, volume_unit=volume_unit, indicators=indicators, breaks=breaks)

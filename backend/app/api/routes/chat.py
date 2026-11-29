@@ -15,6 +15,7 @@ from app.services.chat_service import ChatService
 from app.services.provider_catalog_service import ProviderCatalogService
 from app.services.user_memory_service import UserMemoryService
 from app.services.workspace_service import WorkspaceService
+from app.services.workspace_quota import use_deep_agent
 
 router = APIRouter(prefix="/chat")
 
@@ -25,6 +26,9 @@ async def chat(
 
     user: SessionUser = Depends(get_current_user),
 ) -> StreamingResponse:
+    mode = (request.mode or "").lower().replace("-", "_").replace(" ", "_")
+    if mode in {"agent", "agent_mode", "deep_research", "deepresearch"}:
+        use_deep_agent(user)
     service = ChatService(settings)
     stream = service.stream_chat(
         request.messages,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 _INSECURE_JWT_SECRETS = {
@@ -66,10 +67,11 @@ class Settings(BaseSettings):
     # ── JWT / Auth ──
     jwt_secret: str = "aurora-dev-secret"
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60 * 24 * 7
+    access_token_expire_minutes: int = Field(default=15, ge=1, le=30)
 
     # ── Session ──
     session_cookie_name: str = "aurora_session"
+    refresh_cookie_name: str = "aurora_refresh"
     session_cookie_secure: bool = False
     session_cookie_samesite: str = "lax"
     csrf_cookie_name: str = "aurora_csrf"
@@ -129,6 +131,37 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     smtp_host: str = ""
+    auth_email_from: str = ""
+    auth_sms_account_sid: str = ""
+    auth_sms_token: str = ""
+    auth_sms_from: str = ""
+    auth_public_url: str = ""
+    oauth_github_id: str = ""
+    oauth_github_secret: str = ""
+    oauth_google_id: str = ""
+    oauth_google_secret: str = ""
+    oauth_apple_id: str = ""
+    oauth_apple_secret: str = ""
+    auth_passkeys_enabled: bool = False
+    auth_geoip_database: str = ""
+    alert_apns_gateway: str = ""
+    alert_fcm_gateway: str = ""
+    alert_android_gateway: str = ""
+    alert_push_gateway_token: str = ""
+    alert_apns_team_id: str = ""
+    alert_apns_key_id: str = ""
+    alert_apns_key_file: str = ""
+    alert_apns_topic: str = ""
+    alert_apns_sandbox: bool = False
+    alert_fcm_service_account_file: str = ""
+    knowledge_database_url: str = ""
+    knowledge_embedding_base_url: str = ""
+    knowledge_embedding_api_key: str = ""
+    knowledge_embedding_model: str = ""
+    knowledge_embedding_local_model: str = ""
+    knowledge_embedding_cache_dir: str = ""
+    oauth_wechat_id: str = ""
+    oauth_wechat_secret: str = ""
     smtp_port: int = 587
     smtp_username: str = ""
     smtp_password: str = ""

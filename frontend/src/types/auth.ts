@@ -31,6 +31,8 @@ export interface AuthSessionDevice {
   current: boolean
 }
 
+export type WorkspaceTier = 'FREE' | 'PRO' | 'ELITE'
+
 export interface AuthSession {
   userId: string
   name: string
@@ -42,4 +44,5 @@ export interface AuthSession {
   passwordResetRequired?: boolean
   emailVerifiedAt?: string | null
   mfaEnabled?: boolean
+  tier?: WorkspaceTier
 }

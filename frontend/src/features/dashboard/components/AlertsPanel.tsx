@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useCloudWorkspace } from '../../../contexts/CloudWorkspaceContext'
 import { BellPlus, RefreshCw } from 'lucide-react'
 import { useChatContext } from '../../../contexts/ChatContext'
 import { useI18n } from '../../../i18n/I18nProvider'
@@ -63,6 +64,10 @@ export default function AlertsPanel({ symbol, timeframe, engine, generated, pref
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState('')
   const [revision, setRevision] = useState(0)
+  const { subscribe } = useCloudWorkspace()
+  useEffect(() => subscribe((delta) => {
+    if (delta.kind === 'alerts') setRevision((value) => value + 1)
+  }), [subscribe])
 
   useEffect(() => {
     if (!userId) return

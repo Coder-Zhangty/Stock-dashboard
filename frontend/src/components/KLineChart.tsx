@@ -5,8 +5,9 @@ import type { KLineItem, CyqData } from '../types'
 import { calculateCyq } from '../lib/cyqCalc'
 import { useI18n } from '../i18n/I18nProvider'
 import { CHART_COLORS, MA_DEFS, BOLL_COLORS, KDJ_COLORS, RSI_COLORS } from '../lib/chartTheme'
-import { ChartDrawingLayer, type Drawing, type DrawingPoint, type DrawingTool } from '../lib/chartDrawings'
-import { matchingBar, toChartTime, type ChartSync } from '../lib/chartSync'
+import { ChartDrawingLayer, snapPrice, validPosition, type Drawing, type DrawingPoint, type DrawingTool } from '../lib/chartDrawings'
+import { chartBarAt, chartBarIndex, matchingBar, toChartTime, type ChartSync } from '../lib/chartSync'
+import { DENSE_BAR_COUNT, DenseCandles, visibleBarCount } from '../lib/denseCandles'
 import type { Timeframe } from '../features/dashboard/chartPeriods'
 import { IndicatorLayers } from '../lib/indicators/plotLayers'
 import type { IndicatorPayload } from '../types/indicator'
@@ -19,6 +20,11 @@ export { toChartTime } from '../lib/chartSync'
 interface Props {
   data: KLineItem[]
   height?: number
+  chartHost?: (chart: IChartApi | null) => void
+  sharedChart?: IChartApi | null
+  sharedSlot?: number
+  sharedCount?: number
+  onPaneActivate?: () => void
   error?: string | null
   cyqData?: CyqData | null
   showMA: boolean
@@ -30,6 +36,7 @@ interface Props {
   drawingStart?: DrawingPoint | null
   drawingEnd?: DrawingPoint | null
   onDrawPoint?: (point: DrawingPoint) => void
+  onDrawingChange?: (drawing: Drawing) => void
   controls?: RefObject<IChartApi | null>
   terminal?: boolean
   preserveRangeOnAppend?: boolean
@@ -38,17 +45,19 @@ interface Props {
   chartStyle?: 'candles' | 'line'
   priceScaleMode?: PriceScaleMode
   legend?: ReactNode
-  priceLevels?: { price: number; color: string; title: string }[]
+  priceLevels?: { price: number; color: string; title: string; lineVisible?: boolean }[]
   crosshairSync?: { controller: ChartSync; id: number; timeframe: Timeframe }
   comparison?: { base: number; lines: { label: string; data: { time: UTCTimestamp; value: number }[] }[] }
   plotPayloads?: IndicatorPayload[]
   volumeProfile?: VolumeProfile | null
+  sessionBreaks?: number[]
   profileRange?: [number, number] | null
   projection?: PatternMatching | null
   tradingLines?: TradingLine[]
   onTradeMove?: (id: string, price: number) => void
   onVisibleBars?: (range: [number, number]) => void
   onProfilePick?: (timestamp: number) => void
+  mainPaneRatio?: number
 }
 
 export type SubIndicator = 'macd' | 'kdj' | 'rsi'
@@ -79,12 +88,17 @@ function updateChartValues(element: HTMLDivElement, bars: KLineItem[], index: nu
   element.style.display = 'flex'
 }
 
+const mountedCharts = new WeakSet<IChartApi>()
+const nativeSlots = new WeakMap<ReturnType<ISeriesApi<'Candlestick'>['getPane']>, number>()
+
 export default function KLineChart({
   data: rawData, height = 500, error, cyqData, showMA, showBoll, showChip, subIndicators,
-  drawings = EMPTY_DRAWINGS, drawingTool, drawingStart, drawingEnd, onDrawPoint, controls, terminal = false, preserveRangeOnAppend = false,
+  drawings = EMPTY_DRAWINGS, drawingTool, drawingStart, drawingEnd, onDrawPoint, onDrawingChange, controls, terminal = false,
+  preserveRangeOnAppend = false,
   priceColors = CHART_COLORS, showVolume = true, chartStyle = 'candles', priceScaleMode = PriceScaleMode.Normal, legend, priceLevels,
   crosshairSync, comparison, plotPayloads = EMPTY_PLOTS,
-  volumeProfile, profileRange, projection, tradingLines, onTradeMove, onVisibleBars, onProfilePick,
+  volumeProfile, profileRange, projection, tradingLines, onTradeMove, onVisibleBars, onProfilePick, mainPaneRatio, sessionBreaks,
+  chartHost, sharedChart, sharedSlot, sharedCount, onPaneActivate,
 }: Props) {
   const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -93,7 +107,21 @@ export default function KLineChart({
   const drawingLayer = useRef<ChartDrawingLayer | null>(null)
   const indicatorLayers = useRef<IndicatorLayers | null>(null)
   const advancedLayer = useRef<TerminalOverlay | null>(null)
+  const drawingChange = useRef(onDrawingChange)
+  drawingChange.current = onDrawingChange
+  const canEditDrawings = !!onDrawingChange
+  const activatePane = useRef(onPaneActivate)
+  activatePane.current = onPaneActivate
+  const shared = sharedChart !== undefined
   const data = useMemo(() => {
+    let previous = -Infinity
+    let sorted = true
+    for (const bar of rawData) {
+      const time = toChartTime(bar)
+      if (!Number.isFinite(time) || time <= previous) { sorted = false; break }
+      previous = time
+    }
+    if (sorted) return rawData
     const bars = new Map<number, KLineItem>()
     for (const bar of rawData) {
       const time = toChartTime(bar)
@@ -119,6 +147,7 @@ export default function KLineChart({
   const chipCanvasRef = useRef<HTMLCanvasElement>(null)
   const drawChipRef = useRef<() => void>(() => {})
   const dataRef = useRef<KLineItem[]>([])
+  const dataColors = useRef<typeof priceColors | undefined>(undefined)
   const crosshairDateRef = useRef<string | null>(null)
   const syncController = crosshairSync?.controller
   const syncId = crosshairSync?.id
@@ -129,13 +158,14 @@ export default function KLineChart({
   const activeIndicators = subIndicators.filter((key) => data.some((bar) => bar[INDICATORS[key].keys[0]] != null)).join(',')
 
   useEffect(() => {
-    if (!hasData || !containerRef.current) return
+    const container = containerRef.current
+    if (!hasData || (shared ? !sharedChart || !mountedCharts.has(sharedChart) : !container)) return
 
-    const chart = createChart(containerRef.current, {
+    const chart = sharedChart ?? createChart(container!, {
       layout: {
         background: { type: ColorType.Solid, color: CHART_COLORS.bg },
         textColor: CHART_COLORS.text,
-        fontFamily: getComputedStyle(containerRef.current).fontFamily,
+        fontFamily: getComputedStyle(container!).fontFamily,
         fontSize: 12,
         panes: { enableResize: true, separatorColor: CHART_COLORS.border },
       },
@@ -148,17 +178,31 @@ export default function KLineChart({
         borderColor: CHART_COLORS.border,
         timeVisible: !terminal,
         rightOffset: terminal ? 5 : 0,
+        enableConflation: terminal,
+        minBarSpacing: terminal ? .002 : .5,
+        conflationThresholdFactor: 2,
       },
       rightPriceScale: { borderColor: CHART_COLORS.border, autoScale: true, minimumWidth: terminal ? 58 : 76 },
       handleScroll: { mouseWheel: true, pressedMouseMove: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     })
+    if (!shared) {
+      mountedCharts.add(chart)
+      chartHost?.(chart)
+    }
+    const pane = shared ? chart.addPane(true) : chart.panes()[0]
+    if (shared && sharedSlot != null) {
+      nativeSlots.set(pane, sharedSlot)
+      const ahead = chart.panes().filter((item) => (nativeSlots.get(item) ?? Infinity) < sharedSlot).length
+      for (let index = pane.paneIndex(); index > 1 + ahead; index--) chart.swapPanes(index, index - 1)
+    }
+    const place = pane.paneIndex()
 
     const candle = chart.addSeries(CandlestickSeries, {
       upColor: CHART_COLORS.up, downColor: CHART_COLORS.down,
       borderUpColor: CHART_COLORS.up, borderDownColor: CHART_COLORS.down,
       wickUpColor: CHART_COLORS.up, wickDownColor: CHART_COLORS.down,
-    })
+    }, place)
 
     const vol = chart.addSeries(HistogramSeries, {
       title: 'Vol',
@@ -166,20 +210,20 @@ export default function KLineChart({
       priceLineVisible: !terminal,
       lastValueVisible: !terminal,
       priceFormat: { type: 'volume' },
-    }, terminal ? 0 : 1)
+    }, terminal ? place : 1)
     if (terminal) vol.setSeriesOrder(0)
 
     const line = { lineWidth: 1 as const, lastValueVisible: false, priceLineVisible: false }
     const closeLine = terminal ? chart.addSeries(LineSeries, {
       visible: false, color: '#acbbf3', lineWidth: 2, priceLineColor: '#acbbf3',
-    }) : null
+    }, place) : null
     const maLines = MA_DEFS.map((m) =>
-      chart.addSeries(LineSeries, { ...line, color: m.color })
+      chart.addSeries(LineSeries, { ...line, color: m.color }, place)
     )
 
-    const bollUp = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.up })
-    const bollMid = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.mid, lineStyle: 2 })
-    const bollLow = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.low })
+    const bollUp = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.up }, place)
+    const bollMid = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.mid, lineStyle: 2 }, place)
+    const bollLow = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.low }, place)
 
     seriesRef.current = {
       candle, closeLine, volume: vol, ma: maLines,
@@ -190,9 +234,30 @@ export default function KLineChart({
     indicatorLayers.current = new IndicatorLayers(chart)
     if (controls) controls.current = chart
 
-    chart.panes()[0].setStretchFactor(4)
-    chart.panes()[1]?.setStretchFactor(1)
+    pane.setStretchFactor(shared ? 1 : 4)
+    if (!terminal) chart.panes()[1]?.setStretchFactor(1)
     vol.priceScale().applyOptions({ scaleMargins: { top: terminal ? 0.78 : 0.1, bottom: 0 } })
+    const element = chart.chartElement()
+    const activate = (event: PointerEvent) => {
+      if (event.target instanceof Node && pane.getHTMLElement()?.contains(event.target)) activatePane.current?.()
+    }
+    element.addEventListener('pointerdown', activate, true)
+    if (shared) {
+      return () => {
+        element.removeEventListener('pointerdown', activate, true)
+        if (mountedCharts.has(chart)) {
+          indicatorLayers.current?.clear(candle)
+          for (const series of pane.getSeries()) chart.removeSeries(series)
+          chart.removePane(pane.paneIndex())
+        }
+        chartRef.current = null
+        dataRef.current = []
+        if (controls?.current === chart) controls.current = null
+        drawingLayer.current = null
+        advancedLayer.current = null
+        indicatorLayers.current = null
+      }
+    }
     // Crosshair: free movement (mode 0) + nearest-candle exact values
     chart.subscribeCrosshairMove((param) => {
       try {
@@ -224,14 +289,10 @@ export default function KLineChart({
         // Find nearest actual data point (with index for prev_close)
         const items = dataRef.current
         if (!items.length) return
-        let nearest = items[0]
-        let nearestIdx = 0
-        let best = Infinity
-        for (let i = 0; i < items.length; i++) {
-          const d = items[i]
-          const diff = Math.abs(toChartTime(d) * 1000 - crossMs)
-          if (diff < best) { best = diff; nearest = d; nearestIdx = i }
-        }
+        const time = crossMs / 1000
+        let nearestIdx = Math.min(chartBarIndex(items, time), items.length - 1)
+        if (nearestIdx && time - toChartTime(items[nearestIdx - 1]) <= toChartTime(items[nearestIdx]) - time) nearestIdx--
+        const nearest = items[nearestIdx]
 
         // Trigger chip peak redraw for this bar's date
         if (nearest.trade_date !== crosshairDateRef.current) {
@@ -245,13 +306,12 @@ export default function KLineChart({
       }
     })
 
-    const container = containerRef.current
-    chart.applyOptions({ width: container.clientWidth })
+    chart.applyOptions({ width: container!.clientWidth })
     const ro = new ResizeObserver(() => {
-      chart.applyOptions({ width: container.clientWidth })
+      chart.applyOptions({ width: container!.clientWidth })
       requestAnimationFrame(() => drawChipRef.current())
     })
-    ro.observe(container)
+    ro.observe(container!)
 
     chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
       requestAnimationFrame(() => drawChipRef.current())
@@ -259,15 +319,23 @@ export default function KLineChart({
 
     return () => {
       ro.disconnect()
+      element.removeEventListener('pointerdown', activate, true)
+      const canvases = Array.from(element.querySelectorAll('canvas'))
+      mountedCharts.delete(chart)
+      chartHost?.(null)
       chartRef.current = null
       dataRef.current = []
       if (controls?.current === chart) controls.current = null
       drawingLayer.current = null
+      advancedLayer.current = null
       indicatorLayers.current = null
       crosshairDateRef.current = null
       chart.remove()
+      // Release canvas backing stores even if React or the browser keeps a detached element until the next GC.
+      for (const canvas of canvases) { canvas.width = 0; canvas.height = 0 }
+      element.replaceChildren()
     }
-  }, [hasData, terminal, controls])
+  }, [hasData, terminal, controls, shared, sharedChart, sharedSlot, chartHost])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -303,7 +371,7 @@ export default function KLineChart({
       if (chartRef.current === chart) chart.unsubscribeCrosshairMove(broadcast)
       unsubscribe()
     }
-  }, [syncController, syncId, timeframe, hasData, terminal, chartStyle, controls])
+  }, [syncController, syncId, timeframe, hasData, terminal, chartStyle, controls, sharedChart])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -315,8 +383,9 @@ export default function KLineChart({
     } : { type: 'price' as const, precision: 2, minMove: 0.01 }
     candle.applyOptions({ priceFormat })
     closeLine?.applyOptions({ priceFormat })
+    if (!comparison) return
     const colors = ['#93a9fb', '#efb56f', '#c0a3ec']
-    const series = comparison?.lines.map((line, index) => {
+    const series = comparison.lines.map((line, index) => {
       const overlay = chart.addSeries(LineSeries, {
         color: colors[index], lineWidth: 2, title: line.label, priceFormat, priceLineVisible: false, lastValueVisible: false,
       })
@@ -324,9 +393,9 @@ export default function KLineChart({
       return overlay
     })
     return () => {
-      if (chartRef.current === chart) series?.forEach((overlay) => chart.removeSeries(overlay))
+      if (chartRef.current === chart) series.forEach((overlay) => chart.removeSeries(overlay))
     }
-  }, [comparison, hasData, terminal, controls])
+  }, [comparison, hasData, terminal, controls, sharedChart])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -348,18 +417,19 @@ export default function KLineChart({
         activeSeries.detachPrimitive(advanced)
       }
     }
-  }, [hasData, terminal, controls, chartStyle])
+  }, [hasData, terminal, controls, chartStyle, sharedChart])
 
   useEffect(() => {
     const latest = data.at(-1)
     advancedLayer.current?.setLayer({ profile: volumeProfile, fixed: profileRange, cone: projection,
-      latest: latest ? toChartTime(latest) : undefined })
+      latest: latest ? toChartTime(latest) : undefined, breaks: sessionBreaks })
     advancedLayer.current?.setLines(tradingLines ?? [])
-  }, [volumeProfile, profileRange, projection, tradingLines, hasData, chartStyle, data])
+  }, [volumeProfile, profileRange, projection, tradingLines, hasData, chartStyle, data, sharedChart, sessionBreaks])
 
   useEffect(() => {
-    const scale = chartRef.current?.timeScale()
-    if (!scale || !onVisibleBars || !data.length) return
+    const chart = chartRef.current
+    if (!chart || !onVisibleBars || !data.length) return
+    const scale = chart.timeScale()
     const publish = () => {
       const range = scale.getVisibleRange()
       if (range && typeof range.from === 'number' && typeof range.to === 'number') {
@@ -368,8 +438,8 @@ export default function KLineChart({
     }
     scale.subscribeVisibleTimeRangeChange(publish)
     publish()
-    return () => scale.unsubscribeVisibleTimeRangeChange(publish)
-  }, [onVisibleBars, hasData, data])
+    return () => { if (mountedCharts.has(chart)) scale.unsubscribeVisibleTimeRangeChange(publish) }
+  }, [onVisibleBars, hasData, data, sharedChart])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -388,7 +458,7 @@ export default function KLineChart({
       const x = event.clientX - bounds.left - chart.priceScale('left').width()
       if (x < 0 || x >= chart.paneSize(0).width) return
       const time = chart.timeScale().coordinateToTime(x)
-      if (typeof time === 'number') onProfilePick(time * 1000)
+      if (typeof time === 'number' && chartBarAt(dataRef.current, time)) onProfilePick(time * 1000)
     }
     pane.addEventListener('pointerdown', down, true)
     pane.addEventListener('pointerup', pick, true)
@@ -466,18 +536,93 @@ export default function KLineChart({
   }, [priceLevels, hasData, terminal, controls, chartStyle])
 
   useEffect(() => {
-    chartRef.current?.priceScale('right').applyOptions({ mode: priceScaleMode, autoScale: true })
+    seriesRef.current.candle?.priceScale().applyOptions({ mode: priceScaleMode, autoScale: true })
     seriesRef.current.volume?.applyOptions({ visible: showVolume })
-  }, [showVolume, priceScaleMode, hasData])
+  }, [showVolume, priceScaleMode, hasData, sharedChart])
 
   useEffect(() => {
-    chartRef.current?.applyOptions({ height })
+    if (!shared) chartRef.current?.applyOptions({ height })
     requestAnimationFrame(() => drawChipRef.current())
-  }, [height, hasData])
+  }, [height, hasData, shared])
 
   useEffect(() => {
     drawingLayer.current?.setDrawings(drawings)
-  }, [drawings, hasData, chartStyle, terminal])
+  }, [drawings, hasData, chartStyle, terminal, sharedChart])
+
+  useEffect(() => {
+    const chart = chartRef.current
+    const series = chartStyle === 'line' ? seriesRef.current.closeLine : seriesRef.current.candle
+    const pane = chart?.panes()[0]?.getHTMLElement()
+    const layer = drawingLayer.current
+    if (!chart || !series || !pane || !layer || !canEditDrawings || drawingTool || onProfilePick || !drawings.length) return
+    let selected: Drawing | undefined
+    let drag: { id: number; index: number; initial: Drawing; next: Drawing } | undefined
+    const point = (event: PointerEvent) => {
+      const bounds = pane.getBoundingClientRect()
+      return { x: event.clientX - bounds.left - chart.priceScale('left').width(), y: event.clientY - bounds.top }
+    }
+    const begin = (event: PointerEvent) => {
+      if (!event.isPrimary || event.button !== 0) return
+      const cursor = point(event)
+      if (cursor.x < 0 || cursor.x > chart.paneSize(0).width) return
+      const hit = layer.hit(cursor, chart.paneSize(0).width, selected)
+      selected = hit?.drawing
+      layer.setInteraction(undefined, selected)
+      if (!hit || hit.handle == null) return
+      event.stopImmediatePropagation()
+      event.preventDefault()
+      drag = { id: event.pointerId, index: hit.handle, initial: hit.drawing, next: hit.drawing }
+      pane.setPointerCapture(event.pointerId)
+    }
+    const move = (event: PointerEvent) => {
+      const cursor = point(event)
+      if (!drag) {
+        const hover = layer.hit(cursor, chart.paneSize(0).width, selected)
+        pane.style.cursor = hover?.handle != null ? 'grab' : hover ? 'pointer' : ''
+        layer.setInteraction(hover?.drawing, selected)
+        return
+      }
+      if (event.pointerId !== drag.id) return
+      event.stopImmediatePropagation()
+      const scale = chart.timeScale()
+      const time = scale.coordinateToTime(cursor.x)
+      const raw = series.coordinateToPrice(cursor.y)
+      if (typeof time !== 'number' || raw == null) return
+      const bar = chartBarAt(dataRef.current, time)
+      const price = bar ? snapPrice(raw, cursor, scale.timeToCoordinate(time), [bar.open, bar.high, bar.low, bar.close],
+        (value) => series.priceToCoordinate(value)) : raw
+      const anchor = { time: time as UTCTimestamp, price }
+      const key = (['start', 'end', 'third'] as const)[drag.index]
+      drag.next = { ...drag.initial, [key]: anchor }
+      layer.setInteraction(undefined, selected, drag.next)
+    }
+    const finish = (event: PointerEvent) => {
+      if (!drag || event.pointerId !== drag.id) return
+      const { initial, next } = drag
+      drag = undefined
+      if (pane.hasPointerCapture(event.pointerId)) pane.releasePointerCapture(event.pointerId)
+      layer.setInteraction(undefined, selected)
+      if (event.type !== 'pointerup' || initial === next) return
+      if ('end' in next && next.third && !validPosition(next.kind, next.start.price, next.end.price, next.third.price)) return
+      drawingChange.current?.(next)
+    }
+    const leave = () => { if (!drag) { pane.style.cursor = ''; layer.setInteraction(undefined, selected) } }
+    pane.addEventListener('pointerdown', begin, true)
+    pane.addEventListener('pointermove', move, true)
+    pane.addEventListener('pointerup', finish, true)
+    pane.addEventListener('pointercancel', finish, true)
+    pane.addEventListener('pointerleave', leave)
+    return () => {
+      if (drag && pane.hasPointerCapture(drag.id)) pane.releasePointerCapture(drag.id)
+      pane.style.cursor = ''
+      layer.setInteraction()
+      pane.removeEventListener('pointerdown', begin, true)
+      pane.removeEventListener('pointermove', move, true)
+      pane.removeEventListener('pointerup', finish, true)
+      pane.removeEventListener('pointercancel', finish, true)
+      pane.removeEventListener('pointerleave', leave)
+    }
+  }, [hasData, chartStyle, drawingTool, canEditDrawings, onProfilePick, drawings])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -493,7 +638,10 @@ export default function KLineChart({
       if (x < 0 || x >= size.width || y < 0 || y >= size.height) return null
       const time = chart.timeScale().coordinateToTime(x)
       const price = priceSeries.coordinateToPrice(y)
-      return typeof time === 'number' && price != null ? { time, price } : null
+      if (typeof time !== 'number' || price == null) return null
+      const bar = chartBarAt(dataRef.current, time)
+      return { time, price: bar ? snapPrice(price, { x, y }, chart.timeScale().timeToCoordinate(time),
+        [bar.open, bar.high, bar.low, bar.close], (value) => priceSeries.priceToCoordinate(value)) : price }
     }
     let down: { x: number; y: number } | null = null
     const pointerDown = (event: PointerEvent) => {
@@ -658,44 +806,61 @@ export default function KLineChart({
 
     const previous = dataRef.current
     const changed = previous !== data
-    const append = preserveRangeOnAppend && previous.length > 0 && data.length > previous.length
-      && data[previous.length - 1].timestamp === previous[previous.length - 1].timestamp
-    const previousRange = append ? chart.timeScale().getVisibleLogicalRange() : null
+    const sameStream = preserveRangeOnAppend && previous.length > 0 && data.length >= previous.length
+      && toChartTime(data[0]) === toChartTime(previous[0])
+      && toChartTime(data[previous.length - 1]) === toChartTime(previous[previous.length - 1])
+    const previousRange = sameStream ? chart.timeScale().getVisibleLogicalRange() : null
+    const delta = changed && sameStream && dataColors.current?.up === priceColors.up && dataColors.current.down === priceColors.down
+      && previous.every((bar, i) => i === previous.length - 1 || (
+        toChartTime(data[i]) === toChartTime(bar) && data[i].open === bar.open && data[i].high === bar.high
+        && data[i].low === bar.low && data[i].close === bar.close && data[i].volume === bar.volume))
+    dataColors.current = priceColors
     dataRef.current = data
     if (terminal) {
-      chart.timeScale().applyOptions({ timeVisible: data[0].trade_date.length > 10 })
+      if (!shared) chart.timeScale().applyOptions({ timeVisible: data[0].trade_date.length > 10 })
       if (tooltipRef.current) updateChartValues(tooltipRef.current, data, data.length - 1)
     }
 
     // Build candle data with A-share coloring (close vs prev_close, not close vs open)
-    const candleData: CandlestickData[] = []
-    for (let i = 0; i < data.length; i++) {
+    const candleAt = (i: number): CandlestickData => {
       const d = data[i]
       const prevClose = !terminal && i > 0 ? data[i - 1].close : d.open
       const dayUp = d.close >= prevClose
-      candleData.push({
+      return {
         time: toChartTime(d),
         open: d.open,
         high: d.high,
         low: d.low,
         close: d.close,
-        color: dayUp ? priceColors.up : priceColors.down,
-        borderColor: dayUp ? priceColors.up : priceColors.down,
-        wickColor: dayUp ? priceColors.up : priceColors.down,
-      })
+        ...(terminal ? {} : {
+          color: dayUp ? priceColors.up : priceColors.down,
+          borderColor: dayUp ? priceColors.up : priceColors.down,
+          wickColor: dayUp ? priceColors.up : priceColors.down,
+        }),
+      }
     }
-    s.candle.setData(candleData)
-    s.closeLine?.setData(candleData.map(({ time, close }) => ({ time, value: close })))
-
-    s.volume.setData(data.map((d, i) => {
+    const volumeAt = (d: KLineItem, i: number) => {
       const prevClose = !terminal && i > 0 ? data[i - 1].close : d.open
       return {
         time: toChartTime(d),
         value: d.volume,
         color: `${d.close >= prevClose ? priceColors.up : priceColors.down}80`,
       }
-    }))
-    if (changed) {
+    }
+    if (delta) {
+      for (let i = previous.length - 1; i < data.length; i++) {
+        const candle = candleAt(i)
+        s.candle.update(candle)
+        s.closeLine?.update({ time: candle.time, value: candle.close })
+        s.volume.update(volumeAt(data[i], i))
+      }
+    } else {
+      const candles = data.map((_, i) => candleAt(i))
+      s.candle.setData(candles)
+      s.closeLine?.setData(candles.map(({ time, close }) => ({ time, value: close })))
+      s.volume.setData(data.map(volumeAt))
+    }
+    if (changed && !shared) {
       if (previousRange) {
         const follow = previousRange.to >= previous.length - 2
         const shift = follow ? data.length - previous.length : 0
@@ -706,7 +871,40 @@ export default function KLineChart({
       } else chart.timeScale().fitContent()
     }
     requestAnimationFrame(() => drawChipRef.current())
-  }, [data, hasData, terminal, priceColors, preserveRangeOnAppend])
+  }, [data, hasData, terminal, priceColors, preserveRangeOnAppend, shared, sharedChart])
+
+  useEffect(() => {
+    const chart = chartRef.current
+    const { candle, volume } = seriesRef.current
+    if (!hasData || !chart || !candle || !volume) return
+    const setColors = (up: string, down: string) => candle.applyOptions({
+      upColor: up, downColor: down, wickUpColor: up, wickDownColor: down, borderUpColor: up, borderDownColor: down,
+    })
+    setColors(priceColors.up, priceColors.down)
+    if (!terminal || chartStyle !== 'candles' || data.length <= DENSE_BAR_COUNT) return
+    const primitive = new DenseCandles(candle, data, priceColors, showVolume)
+    candle.attachPrimitive(primitive)
+    const scale = chart.timeScale()
+    let dense = false
+    const onRange = () => {
+      const visible = scale.getVisibleRange()
+      const next = !!visible && typeof visible.from === 'number' && typeof visible.to === 'number'
+        && visibleBarCount(data, visible.from, visible.to) > DENSE_BAR_COUNT
+      if (dense === next) return
+      dense = next
+      setColors(dense ? 'transparent' : priceColors.up, dense ? 'transparent' : priceColors.down)
+      volume.applyOptions({ visible: showVolume && !dense })
+    }
+    scale.subscribeVisibleTimeRangeChange(onRange)
+    onRange()
+    return () => {
+      if (!mountedCharts.has(chart)) return
+      scale.unsubscribeVisibleTimeRangeChange(onRange)
+      if (chartRef.current !== chart) return
+      candle.detachPrimitive(primitive)
+      if (dense) volume.applyOptions({ visible: showVolume })
+    }
+  }, [data, hasData, terminal, chartStyle, sharedChart, priceColors, showVolume])
 
   useEffect(() => {
     const s = seriesRef.current
@@ -755,14 +953,26 @@ export default function KLineChart({
       })))
     }
     requestAnimationFrame(() => drawChipRef.current())
-  }, [data, showMA, showBoll, activeIndicators, hasData, priceColors])
+  }, [data, showMA, showBoll, activeIndicators, hasData, priceColors, sharedChart])
 
   useEffect(() => {
     const { candle, closeLine } = seriesRef.current
     const price = chartStyle === 'line' ? closeLine : candle
     if (hasData && price) indicatorLayers.current?.reconcile(plotPayloads, availableTimes, price)
-  }, [plotPayloads, availableTimes, hasData, terminal, controls, chartStyle])
+  }, [plotPayloads, availableTimes, hasData, terminal, controls, chartStyle, sharedChart])
 
+  useEffect(() => {
+    const panes = chartRef.current?.panes()
+    if (mainPaneRatio == null || !panes || panes.length < 2) return
+    if (shared || sharedCount) {
+      seriesRef.current.candle?.getPane().setStretchFactor(1.5 * mainPaneRatio / (1 - mainPaneRatio))
+      return
+    }
+    const subSize = panes.slice(1).reduce((sum, pane) => sum + pane.getStretchFactor(), 0)
+    panes[0].setStretchFactor(subSize * mainPaneRatio / (1 - mainPaneRatio))
+  }, [mainPaneRatio, showVolume, plotPayloads, hasData, terminal, chartStyle, shared, sharedCount, sharedChart])
+
+  if (shared) return null
   if (error) {
     return <div className="flex items-center justify-center text-red-400 text-xs py-8" style={{ height }}>{t('stockdetail.chart.dataError')}: {error}</div>
   }

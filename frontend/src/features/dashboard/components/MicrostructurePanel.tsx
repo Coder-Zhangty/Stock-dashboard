@@ -68,7 +68,7 @@ export default function MicrostructurePanel({ tool, symbol, timeframe, adjustmen
     setReviewError('')
     setReplies({})
     const active = Object.fromEntries(indicators.flatMap((item) => item.plots.map((plot) => [
-      `${item.indicator_id}.${plot.id}`, plot.data.at(-2),
+      `${item.instance_id ?? item.indicator_id}.${plot.id}`, plot.data.at(-2),
     ])).filter(([, value]) => typeof value === 'number' || typeof value === 'boolean').slice(0, 35))
     const profile = tool.profile ? { poc: tool.profile.poc_price, vah: tool.profile.vah_price, val: tool.profile.val_price } : {}
     const w = tool.optionWall
@@ -95,11 +95,12 @@ export default function MicrostructurePanel({ tool, symbol, timeframe, adjustmen
           )}>{t(`micro.profile.${mode}`)}</button>)}
       </div>
       <label className="studio-field">{t('micro.bins')}<select value={tool.count} onChange={(event) => tool.setCount(Number(event.target.value))}>
-        {[18, 28, 42, 64].map((value) => <option key={value}>{value}</option>)}
+        {[18, 28, 42, 64, 100, 150, 200, 300].map((value) => <option key={value}>{value}</option>)}
       </select></label>
       {tool.selecting && <p role="status">{t(tool.anchor ? 'micro.second' : 'micro.first')}</p>}
       {tool.profile && <>
-        <p>{t(`micro.${tool.profile.method}`)} · VA {pct.format(tool.profile.value_area)}</p>
+        <p>{t(`micro.${tool.profile.method}`)} · VA {pct.format(tool.profile.value_area)}
+          {' · '}{t('micro.totalVolume')} {vol.format(tool.profile.total_volume)}</p>
         <dl className="micro-metrics">
           <div><dt>POC</dt><dd>{fmt.format(tool.profile.poc_price)}</dd></div>
           <div><dt>VAH</dt><dd>{fmt.format(tool.profile.vah_price)}</dd></div>

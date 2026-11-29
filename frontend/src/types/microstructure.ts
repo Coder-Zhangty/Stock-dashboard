@@ -5,7 +5,8 @@ export type FlowBar = { timestamp: number; buy_vol: number; sell_vol: number; de
 export type FlowPoint = { timestamp: number; bar_timestamp: number | null; price: number; buy_vol: number; sell_vol: number }
 export type OrderFlow = { symbol: string; market: WorkspaceSymbol['market']; timeframe: Timeframe; source: string; method: 'aggressor' | 'quote_estimate' | 'minute_estimate' | 'minute_taker'; partial: boolean; bars: FlowBar[]; points: FlowPoint[] }
 export type VolumeBin = { price_low: number; price_high: number; buy_vol: number; sell_vol: number; node_type: 'HVN' | 'LVN' | 'POC' | null }
-export type VolumeProfile = { poc_price: number; vah_price: number; val_price: number; bins: VolumeBin[]; method: OrderFlow['method'] | 'bar_estimate'; value_area: number }
+export type VolumeProfile = { poc_price: number; vah_price: number; val_price: number; bins: VolumeBin[]
+  method: OrderFlow['method'] | 'bar_estimate'; value_area: number; total_volume: number }
 export type StrikeExposure = { strike: number; call_oi: number; put_oi: number; call_gex: number; put_gex: number }
 export type OptionWall = { expiration: string; call_wall: number | null; put_wall: number | null; zero_gamma: number | null; max_pain: number; net_gex: number; strikes: StrikeExposure[] }
 export type OptionWalls = { symbol: string; market: WorkspaceSymbol['market']; source: string; observed_at: number; spot: number; expirations: OptionWall[] }

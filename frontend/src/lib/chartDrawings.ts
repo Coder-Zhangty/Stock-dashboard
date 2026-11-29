@@ -7,11 +7,12 @@ export interface DrawingPoint {
 }
 
 type DrawingGeometry =
-  | { kind: 'horizontal'; start: DrawingPoint }
+  | { kind: 'horizontal' | 'marker'; start: DrawingPoint }
   | { kind: 'trend' | 'rectangle' | 'ray' | 'fibonacci' | 'channel' | 'long' | 'short'; start: DrawingPoint; end: DrawingPoint; third?: DrawingPoint }
 
 export type Drawing = DrawingGeometry & {
   id?: string
+  label?: string
   style?: { color: string; lineWidth: number; lineStyle: 'solid' | 'dashed' | 'dotted' }
   visible_timeframes?: Timeframe[]
   alert_enabled?: boolean
@@ -20,7 +21,7 @@ export type DrawingTool = Drawing['kind']
 
 export const DRAWING_TOOLS = {
   horizontal: 'horizontal_line', trend: 'trend_line', rectangle: 'rectangle', ray: 'ray',
-  fibonacci: 'fib_retracement', channel: 'parallel_channel', long: 'long_position', short: 'short_position',
+  fibonacci: 'fib_retracement', channel: 'parallel_channel', long: 'long_position', short: 'short_position', marker: 'signal_marker',
 } as const
 export const NEEDS_THIRD = new Set<DrawingTool>(['channel', 'long', 'short'])
 
@@ -40,7 +41,7 @@ function isDrawing(value: unknown): value is Drawing {
   if (!value || typeof value !== 'object') return false
   const drawing = value as { kind?: DrawingTool; start?: unknown; end?: unknown; third?: unknown }
   return isPoint(drawing.start) && !!drawing.kind && Object.hasOwn(DRAWING_TOOLS, drawing.kind)
-    && (drawing.kind === 'horizontal' || (isPoint(drawing.end) && (!NEEDS_THIRD.has(drawing.kind) || isPoint(drawing.third))))
+    && (drawing.kind === 'horizontal' || drawing.kind === 'marker' || (isPoint(drawing.end) && (!NEEDS_THIRD.has(drawing.kind) || isPoint(drawing.third))))
 }
 
 const storageKey = (symbol: string) => `trade-dashboard:chart-drawings:${symbol}`
@@ -63,10 +64,39 @@ export function saveDrawings(symbol: string, drawings: Drawing[]) {
   }
 }
 
+type Pixel = { x: number; y: number }
+const FIBONACCI = [0, .236, .382, .5, .618, .786, 1]
+export function segmentHit(cursor: Pixel, a: Pixel, b: Pixel, ray = false) {
+  if (!ray && (cursor.x < Math.min(a.x, b.x) - 8 || cursor.x > Math.max(a.x, b.x) + 8
+    || cursor.y < Math.min(a.y, b.y) - 8 || cursor.y > Math.max(a.y, b.y) + 8)) return Infinity
+  const dx = b.x - a.x, dy = b.y - a.y
+  const squared = dx * dx + dy * dy
+  if (squared === 0) return Math.hypot(cursor.x - a.x, cursor.y - a.y)
+  const projection = ((cursor.x - a.x) * dx + (cursor.y - a.y) * dy) / squared
+  if (projection < 0 || !ray && projection > 1) return Infinity
+  return Math.abs(dy * (cursor.x - a.x) - dx * (cursor.y - a.y)) / Math.sqrt(squared)
+}
+
+export function snapPrice(price: number, pointer: Pixel, x: number | null, values: readonly number[],
+  project: (value: number) => number | null) {
+  if (x == null) return price
+  let best = 8, snapped = price
+  for (const value of values) {
+    const y = project(value)
+    if (y == null) continue
+    const distance = Math.hypot(pointer.x - x, pointer.y - y)
+    if (distance < best) { best = distance; snapped = value }
+  }
+  return snapped
+}
+
 export class ChartDrawingLayer implements ISeriesPrimitive {
   private requestUpdate?: () => void
   private drawings: Drawing[] = []
   private preview: Drawing | null = null
+  private selected?: Drawing
+  private hovered?: Drawing
+  private moving?: Drawing
 
   constructor(private chart: IChartApi, private series: Pick<ISeriesApi<'Candlestick'>, 'priceToCoordinate'>) {}
 
@@ -79,6 +109,8 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
   }
 
   setDrawings(drawings: Drawing[]) {
+    this.selected = drawings.find((item) => item === this.selected || item.id && item.id === this.selected?.id)
+    this.hovered = undefined
     this.drawings = drawings
     this.requestUpdate?.()
   }
@@ -86,6 +118,71 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
   setPreview(preview: Drawing | null) {
     this.preview = preview
     this.requestUpdate?.()
+  }
+
+  setInteraction(hovered?: Drawing, selected?: Drawing, moving?: Drawing) {
+    if (this.hovered === hovered && this.selected === selected && this.moving === moving) return
+    this.hovered = hovered
+    this.selected = selected
+    this.moving = moving
+    this.requestUpdate?.()
+  }
+
+  private project(point: DrawingPoint): Pixel | null {
+    const x = this.x(point.time), y = this.series.priceToCoordinate(point.price)
+    return x == null || y == null ? null : { x, y }
+  }
+
+  hit(pointer: Pixel, width: number, handles: Drawing | undefined) {
+    if (handles) {
+      const anchors = 'end' in handles ? [handles.start, handles.end, handles.third] : [handles.start]
+      for (let i = 0; i < anchors.length; i++) {
+        const a = anchors[i] && this.project(anchors[i]!)
+        if (a && Math.hypot(a.x - pointer.x, a.y - pointer.y) <= 8) return { drawing: handles, handle: i }
+      }
+    }
+    let selected: Drawing | undefined
+    let best = 6.00001
+    for (const drawing of this.drawings) {
+      const a = this.project(drawing.start)
+      if (!a) continue
+      let distance = Infinity
+      if (drawing.kind === 'horizontal' && pointer.x >= 0 && pointer.x <= width) distance = Math.abs(pointer.y - a.y)
+      else if (drawing.kind === 'marker') distance = Math.hypot(pointer.x - a.x, pointer.y - a.y)
+      else if ('end' in drawing) {
+        const b = this.project(drawing.end)
+        if (!b) continue
+        if (drawing.kind === 'rectangle') {
+          const top = { x: b.x, y: a.y }, bottom = { x: a.x, y: b.y }
+          distance = Math.min(segmentHit(pointer, a, top), segmentHit(pointer, top, b),
+            segmentHit(pointer, b, bottom), segmentHit(pointer, bottom, a))
+        } else if (drawing.kind === 'fibonacci') {
+          const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x)
+          if (pointer.x < left || pointer.x > right) continue
+          for (const ratio of FIBONACCI) {
+            const level = drawing.end.price + ratio * (drawing.start.price - drawing.end.price)
+            const y = this.series.priceToCoordinate(level)
+            if (y != null) distance = Math.min(distance, Math.abs(pointer.y - y))
+          }
+        } else if (drawing.kind === 'long' || drawing.kind === 'short') {
+          const edge = a.x + (Math.abs(b.x - a.x) || 38)
+          distance = segmentHit(pointer, a, { x: edge, y: a.y })
+        } else {
+          distance = segmentHit(pointer, a, b, drawing.kind === 'ray')
+          if (drawing.kind === 'channel' && drawing.third && b.x !== a.x) {
+            const c = this.project(drawing.third)
+            if (c) {
+              const offset = c.y - a.y - (c.x - a.x) * (b.y - a.y) / (b.x - a.x)
+              const shiftedA = { x: a.x, y: a.y + offset }, shiftedB = { x: b.x, y: b.y + offset }
+              distance = Math.min(distance, segmentHit(pointer, shiftedA, shiftedB), segmentHit(pointer, a, shiftedA),
+                segmentHit(pointer, b, shiftedB))
+            }
+          }
+        }
+      }
+      if (distance <= best) { best = distance; selected = drawing }
+    }
+    return selected ? { drawing: selected, handle: selected.kind === 'horizontal' ? 0 : undefined } : null
   }
 
   private x(time: UTCTimestamp) {
@@ -104,13 +201,23 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
           const style = drawing.style
           context.strokeStyle = style?.color ?? '#60a5fa'
           context.fillStyle = `${style?.color ?? '#60a5fa'}30`
-          context.lineWidth = style?.lineWidth ?? 1.5
+          const active = drawing === this.selected || drawing === this.hovered || drawing === this.moving
+          context.lineWidth = (style?.lineWidth ?? 1.5) + (active ? 1 : 0)
           context.setLineDash(preview || style?.lineStyle === 'dashed' ? [4, 3] : style?.lineStyle === 'dotted' ? [1, 3] : [])
           context.beginPath()
-          if (drawing.kind === 'horizontal') {
+          if (drawing.kind === 'marker') {
+            const x = this.x(drawing.start.time)
+            if (x == null) return
+            context.moveTo(x, y)
+            context.lineTo(x + 5, y - 8)
+            context.lineTo(x - 5, y - 8)
+            context.closePath()
+            context.fillStyle = style?.color ?? '#60a5fa'
+            context.fill()
+          } else if (drawing.kind === 'horizontal') {
             context.moveTo(0, y)
             context.lineTo(mediaSize.width, y)
-          } else {
+          } else if ('end' in drawing) {
             const x = this.x(drawing.start.time)
             const endX = this.x(drawing.end.time)
             const endY = this.series.priceToCoordinate(drawing.end.price)
@@ -137,7 +244,7 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
               const right = Math.max(x, endX)
               context.fillStyle = context.strokeStyle
               context.font = '11px system-ui'
-              for (const ratio of [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]) {
+              for (const ratio of FIBONACCI) {
                 const level = drawing.end.price + ratio * (drawing.start.price - drawing.end.price)
                 const levelY = this.series.priceToCoordinate(level)
                 if (levelY == null) continue
@@ -169,9 +276,30 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
             }
           }
           context.stroke()
+          if (active) {
+            const anchors = 'end' in drawing ? [drawing.start, drawing.end, drawing.third] : [drawing.start]
+            context.setLineDash([])
+            context.fillStyle = '#191d2a'
+            for (const point of anchors) {
+              const pixel = point && this.project(point)
+              if (!pixel) continue
+              context.beginPath()
+              context.arc(pixel.x, pixel.y, 4, 0, Math.PI * 2)
+              context.fill()
+              context.stroke()
+            }
+          }
+          if (drawing.label && !preview) {
+            const x = drawing.kind === 'horizontal' ? 6 : this.x(drawing.start.time)
+            if (x != null) {
+              context.font = '11px system-ui'
+              context.fillStyle = style?.color ?? '#60a5fa'
+              context.fillText(drawing.label, Math.max(5, x + 5), Math.max(13, y - 11), 220)
+            }
+          }
         }
         context.save()
-        this.drawings.forEach((drawing) => render(drawing))
+        this.drawings.forEach((drawing) => render(this.moving && drawing === this.selected ? this.moving : drawing))
         if (this.preview) render(this.preview, true)
         context.restore()
       }),

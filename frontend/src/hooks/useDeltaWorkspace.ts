@@ -1,0 +1,97 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toErrorMessage } from '../services/api'
+import { appendEdits, drain, emptySync, entityKey, readSync, visibleEntities, type Edit, type EntityType, type SyncStore } from '../services/workspaceSync'
+
+const ignore = () => {}
+
+export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
+  const [store, setStore] = useState(emptySync)
+  const [error, setError] = useState('')
+  const channel = useRef<BroadcastChannel | null>(null)
+  const wake = useRef(ignore)
+  const active = useRef(false)
+  const notify = useCallback((kind: 'queued' | 'updated') => channel.current?.postMessage(kind), [])
+  const refresh = useCallback(() => wake.current(), [])
+
+  useEffect(() => {
+    if (!owner || !enabled) return
+    active.current = true
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer = 0
+    let busy = false
+    let again = false
+    const read = () => readSync(owner).then((value) => { if (!signal.aborted) setStore(value) })
+      .catch((cause: unknown) => { if (!signal.aborted) setError(toErrorMessage(cause)) })
+    async function run() {
+      if (!navigator.onLine || signal.aborted) return
+      if (busy) { again = true; return }
+      busy = true
+      try {
+        await drain(owner!, signal)
+        if (!signal.aborted) setError('')
+      } catch (cause) {
+        if (!signal.aborted) setError(toErrorMessage(cause))
+      } finally {
+        busy = false
+        if (!signal.aborted) {
+          void read()
+          notify('updated')
+          if (again) { again = false; schedule() }
+        }
+      }
+    }
+    function schedule() {
+      clearTimeout(timer)
+      timer = window.setTimeout(() => void run(), 800)
+    }
+    wake.current = schedule
+    if (typeof BroadcastChannel !== 'undefined') {
+      channel.current = new BroadcastChannel(`trade-dashboard-sync:${owner}`)
+      channel.current.onmessage = ({ data }) => {
+        void read()
+        if (data === 'queued') schedule()
+      }
+    }
+    window.addEventListener('online', schedule)
+    const poll = window.setInterval(schedule, 15_000)
+    void read()
+    void run()
+    return () => {
+      active.current = false
+      wake.current = ignore
+      controller.abort()
+      clearTimeout(timer)
+      clearInterval(poll)
+      window.removeEventListener('online', schedule)
+      channel.current?.close()
+      channel.current = null
+    }
+  }, [owner, enabled, notify])
+
+  const update = useCallback(async (change: (state: SyncStore) => SyncStore) => {
+    if (!owner || !enabled || !active.current) throw new Error('Offline workspace is unavailable.')
+    const next = await readSync(owner, change)
+    if (active.current) setStore(next)
+    notify('queued')
+    refresh()
+  }, [owner, enabled, notify, refresh])
+  const enqueue = useCallback((edits: Edit[]) => update((state) => appendEdits(state, edits)), [update])
+  const resolve = useCallback((kind: EntityType, id: string, keepLocal: boolean) => update((state) => {
+    const key = entityKey(kind, id)
+    const related = (entry: SyncStore['outbox'][number]) => entityKey(entry.op.entity_type, entry.op.entity_id) === key
+    const local = visibleEntities(state)[key]
+    const current = state.entities[key]
+    const clean = { ...state, outbox: state.outbox.filter((entry) => !related(entry)) }
+    if (!keepLocal || !local) return clean
+    // A retry only reapplies fields the user edited, including fields in later dependent edits.
+    const changes = Object.assign({}, ...state.outbox.filter(related).map(({ op }) => op.changes))
+    return appendEdits(clean, [{ kind, id, before: current?.payload ?? null,
+      value: local.is_deleted ? null : current?.payload ? { ...current.payload, ...changes } : local.payload,
+      revision: current?.revision ?? 0 }])
+  }), [update])
+
+  const entities = useMemo(() => visibleEntities(store), [store])
+  return useMemo(() => ({ enabled, store, entities, enqueue, resolve, refresh, error }),
+    [enabled, store, entities, enqueue, resolve, refresh, error])
+}

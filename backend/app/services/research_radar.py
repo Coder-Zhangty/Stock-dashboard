@@ -6,7 +6,6 @@ from datetime import datetime, timedelta, timezone
 from statistics import mean
 from time import time
 
-from app.core.database import get_db
 from app.schemas.market_series import OHLCVBar
 from app.schemas.research import RadarEvent, RadarFeed, SectorPeer, SectorPulse
 from app.services import market_service, us_market_service
@@ -130,11 +129,7 @@ async def fetch_sectors():
 async def refresh():
     global SNAPSHOT, SECTOR_REFRESH_AT
     now = int(time() * 1_000)
-    with get_db() as conn:
-        watched = conn.execute("SELECT code, market FROM watchlist ORDER BY rowid DESC LIMIT 20").fetchall()
-    markets = {"SH": "CN", "SZ": "CN", "BJ": "CN", "CN": "CN", "HK": "HK", "US": "US", "CRYPTO": "CRYPTO"}
-    members = dict.fromkeys([*DEFAULT_SYMBOLS, *((markets[row["market"]], row["code"]) for row in watched if row["market"] in markets)])
-    active = [(market, symbol) for market, symbol in members if any(
+    active = [(market, symbol) for market, symbol in DEFAULT_SYMBOLS if any(
         start <= now <= end + 10 * 60_000 for start, end in session(market, utc_day(now))
     )]
     quota = asyncio.Semaphore(6)

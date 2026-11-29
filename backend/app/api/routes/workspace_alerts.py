@@ -1,9 +1,12 @@
+import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 
 from app.api.deps import SessionUser, get_current_user
 from app.api.routes.drawings import require_workspace_header
+from app.core.database import get_db
+from app.schemas.market_series import OHLCVBar
 from app.schemas.workspace_alert import AlertCreate, AlertCreated, AlertEvent, AlertRecord, AlertToggle
 from app.services import workspace_alerts as alerts
 
@@ -23,6 +26,19 @@ def list_rules(user: User, response: Response):
 def list_events(user: User, response: Response, limit: int = Query(default=50, ge=1, le=200)):
     response.headers["Cache-Control"] = "no-store"
     return alerts.list_events(user.id, limit)
+
+
+@router.get("/events/{event_id}/bar")
+def event_bar(user: User, response: Response, event_id: Annotated[str, Path(pattern=r"^[a-f0-9]{32}$")]) -> OHLCVBar:
+    response.headers["Cache-Control"] = "no-store"
+    with get_db() as conn:
+        row = conn.execute(
+            """SELECT e.bar_timestamp,e.payload_json FROM workspace_alert_events e JOIN workspace_alerts a ON a.id=e.alert_id
+               WHERE e.id=? AND a.user_id=?""", (event_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Alert event not found.")
+    return OHLCVBar(timestamp=row["bar_timestamp"], **json.loads(row["payload_json"])["price_snapshot"])
 
 
 @router.post("", response_model=AlertCreated, status_code=201, dependencies=write)

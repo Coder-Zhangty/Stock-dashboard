@@ -12,6 +12,7 @@ from app.schemas.drawings import DrawingObject
 from app.schemas.microstructure import AgentReview, AgentUpdate
 from app.schemas.trading import Asset
 from app.services import broker_adapters, trading_risk
+from app.services.cloud_workspace import flatten_watchlist
 from app.services.indicator_clock import confirmed_bars
 from app.services.market_gateway import Instrument, load_series, parse_expression
 from app.services.provider_catalog_service import ProviderCatalogService
@@ -77,9 +78,7 @@ async def context(user, request):
     day = 86_400_000
     active_events = [item for item in news[0] if cutoff - 21 * day <= item.timestamp <= cutoff]
     active_events += await asyncio.to_thread(local_news, instrument.market, instrument.symbol, cutoff - 3 * day, cutoff)
-    watchlist = []
-    with get_db() as connection:
-        watchlist = [dict(row) for row in connection.execute("SELECT code,name,market FROM watchlist ORDER BY rowid DESC LIMIT 10")]
+    watchlist = [{key: item[key] for key in ("code", "name", "market")} for item in flatten_watchlist(user.id)[:10]]
     return {
         "symbol": instrument.symbol, "market": instrument.market, "period": request.timeframe,
         "source": series.source, "adjustment": series.adjustment, "volume_unit": series.volume_unit, "as_of": cutoff,

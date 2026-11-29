@@ -5,7 +5,7 @@ import hashlib
 import uuid
 
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
 import jwt
 
 from app.core.config import Settings
@@ -20,7 +20,7 @@ def hash_password(password: str) -> str:
 def verify_password(password: str, password_hash: str) -> bool:
     try:
         return _PASSWORD_HASHER.verify(password_hash, password)
-    except (VerifyMismatchError, ValueError):
+    except (InvalidHashError, VerificationError, ValueError):
         return False
 
 
@@ -38,6 +38,7 @@ def create_access_token(
     user_id: str,
     role: str,
     email: str,
+    session_id: str | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     payload = {
@@ -50,6 +51,8 @@ def create_access_token(
         ),
         "jti": uuid.uuid4().hex,
     }
+    if session_id is not None:
+        payload.update({"sid": session_id, "typ": "access"})
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 

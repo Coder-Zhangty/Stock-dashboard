@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { requestJson } from '../../services/api'
+import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
+import { entityKey } from '../../services/workspaceSync'
 import type { IndicatorManifest } from '../../types/indicator'
 import type { Timeframe } from './chartPeriods'
 
@@ -38,10 +40,14 @@ export interface BacktestReport {
 const EMPTY: GeneratedSummary[] = []
 
 export function useIndicatorStudio(userId: string | null) {
+  const { subscribe, delta } = useCloudWorkspace()
   const [result, setResult] = useState<{ userId: string; entries: GeneratedSummary[]; error?: string }>()
   const [revision, setRevision] = useState(0)
   const active = useRef<string | null>(userId)
   const loadVersion = useRef(0)
+  useEffect(() => subscribe((delta) => {
+    if (delta.kind === 'scripts') setRevision((value) => value + 1)
+  }), [subscribe])
 
   useEffect(() => {
     active.current = userId
@@ -64,10 +70,26 @@ export function useIndicatorStudio(userId: string | null) {
   }, [userId, revision])
 
   const current = result?.userId === userId ? result : undefined
+  const localEntities = delta?.store.initialized ? delta.entities : undefined
+  const entries = useMemo(() => {
+    if (!localEntities) return current?.entries ?? EMPTY
+    const local = Object.values(localEntities).filter((item) => item.entity_type === 'SCRIPT')
+      .sort((a, b) => b.updated_at - a.updated_at)
+    const remaining = new Map(local.map((item) => [item.entity_id, item]))
+    const combined = (current?.entries ?? EMPTY).flatMap((item) => {
+      const saved = remaining.get(item.manifest.indicator_id)
+      remaining.delete(item.manifest.indicator_id)
+      return saved?.is_deleted ? [] : [saved?.payload as unknown as GeneratedIndicator || item]
+    })
+    for (const saved of remaining.values()) {
+      if (saved.payload) combined.push(saved.payload as unknown as GeneratedIndicator)
+    }
+    return combined
+  }, [current?.entries, localEntities])
   return {
-    entries: current?.entries ?? EMPTY,
-    loading: !!userId && !current,
-    error: current?.error,
+    entries,
+    loading: !!userId && !current && !localEntities,
+    error: localEntities ? undefined : current?.error,
     refresh: () => setRevision((value) => value + 1),
     add: (entry: GeneratedSummary) => {
       if (!userId || active.current !== userId) return false
@@ -83,6 +105,17 @@ export function useIndicatorStudio(userId: string | null) {
       loadVersion.current++
       setResult((prior) => prior?.userId === userId
         ? { ...prior, entries: prior.entries.filter((item) => item.manifest.indicator_id !== id) } : prior)
+    },
+    get: (id: string, signal?: AbortSignal) => {
+      const entity = delta?.entities[entityKey('SCRIPT', id)]
+      return entity?.payload ? Promise.resolve(entity.payload as unknown as GeneratedIndicator)
+        : requestJson<GeneratedIndicator>(`${STUDIO_API}/${id}`, { signal, cache: 'no-store' })
+    },
+    delete: async (id: string) => {
+      const entity = delta?.entities[entityKey('SCRIPT', id)]
+      if (delta && entity) {
+        await delta.enqueue([{ kind: 'SCRIPT', id, before: entity.payload, value: null, revision: entity.revision }])
+      } else await requestJson(`${STUDIO_API}/${id}`, { method: 'DELETE', headers: STUDIO_HEADERS })
     },
   }
 }

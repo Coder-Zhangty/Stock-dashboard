@@ -44,7 +44,7 @@ def _key(node: ast.AST) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-def validate_program(code: str, parameters: set[str], outputs: set[str]) -> tuple[ast.FunctionDef, bool]:
+def validate_program(code: str, parameters: set[str], outputs: set[str], *, legacy_imports: bool = False) -> tuple[ast.FunctionDef, bool]:
     if len(code) > 6000:
         raise SandboxError("Indicator source is too long")
     try:
@@ -54,8 +54,10 @@ def validate_program(code: str, parameters: set[str], outputs: set[str]) -> tupl
     if sum(1 for _ in ast.walk(tree)) > 420 or not tree.body:
         raise SandboxError("Indicator program is too large or empty")
     for statement in tree.body[:-1]:
-        if not isinstance(statement, ast.Import) or any((alias.name, alias.asname) not in IMPORTS for alias in statement.names):
-            raise SandboxError("Only optional 'import ta' and 'import numpy as np' are allowed")
+        if not legacy_imports or not isinstance(statement, ast.Import) or any(
+            (alias.name, alias.asname) not in IMPORTS for alias in statement.names
+        ):
+            raise SandboxError("Imports and top-level statements are not allowed")
     function = tree.body[-1]
     if not isinstance(function, ast.FunctionDef) or function.name != "calculate" or function.decorator_list \
             or function.returns or getattr(function, "type_params", ()):
@@ -130,7 +132,8 @@ def evaluate(code: str, rows: dict, params: dict, outputs: dict[str, str], sessi
     import numpy as np
     from app.services import ta
 
-    body, _ = validate_program(code, set(params), set(outputs))
+    # Older saved scripts may include inert declarations. Only the function body is interpreted.
+    body, _ = validate_program(code, set(params), set(outputs), legacy_imports=True)
     bars = {key: ta.series(value) for key, value in rows.items()}
     size = len(bars["close"])
     bars["hl2"] = (bars["high"] + bars["low"]) / 2

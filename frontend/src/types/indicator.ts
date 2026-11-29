@@ -1,4 +1,5 @@
 import type { KLineItem } from './index'
+import type { Timeframe } from '../features/dashboard/chartPeriods'
 
 export type ParamValue = number | string | boolean
 export type IndicatorParams = Record<string, ParamValue>
@@ -18,7 +19,7 @@ export interface IndicatorInput {
 export interface PlotSpec {
   id: string
   title: string
-  type: 'line' | 'histogram' | 'area' | 'band' | 'marker'
+  type: 'line' | 'histogram' | 'area' | 'band' | 'marker' | 'segments' | 'zones'
   pane: string
   color: string
   negative_color?: string
@@ -39,22 +40,63 @@ export interface IndicatorManifest {
   plots: PlotSpec[]
   execution: 'worker' | 'server'
   needs_volume: boolean
+  short_name?: string
+  aliases?: string[]
+  tags?: string[]
+  category?: 'Technicals' | 'Financials' | 'My Scripts'
+  subcategory?: string
+  provider?: string
+  description?: string
+  description_en?: string
+  has_signals?: boolean
+  markets?: Array<'CN' | 'HK' | 'US' | 'CRYPTO'>
+  timeframes?: Timeframe[]
 }
 
-export type PlotValue = number | boolean | { upper: number; lower: number } | null
+export interface IndicatorCatalogItem extends IndicatorManifest {
+  name_zh: string
+  inputs_schema: IndicatorInput[]
+}
+
+export type BandValue = { upper: number; lower: number }
+export type StructureValue = { start: number; end: number; first: number; second: number }
+export interface StructOverlayPayload {
+  boxes: Array<{
+    id: string
+    start_ts: number
+    end_ts: number | null
+    top_price: number
+    bottom_price: number
+    fill_color: string
+    border_color: string
+    label?: string
+  }>
+  segments: Array<{
+    id: string
+    p1: { timestamp: number; price: number }
+    p2: { timestamp: number; price: number }
+    style: PlotSpec['lineStyle']
+    color: string
+    width: number
+  }>
+}
+export type PlotValue = number | boolean | BandValue | StructureValue | null
 export type PlotPayload = PlotSpec & { data: PlotValue[]; colors?: (string | null)[] }
 
 export interface IndicatorPayload {
   indicator_id: string
+  instance_id?: string
   name: string
   overlay: boolean
   inputs: IndicatorInput[]
   timestamps: number[]
   plots: PlotPayload[]
+  source?: string
 }
 
 export interface IndicatorPreference {
   enabled: boolean
+  indicatorId?: string
   params: IndicatorParams
   colors: Record<string, string>
 }
@@ -72,3 +114,11 @@ export interface IndicatorJob {
 }
 
 export type IndicatorWorkerReply = { job: number } & ({ payload: IndicatorPayload } | { error: string })
+
+export type IndicatorWorkerBatch = {
+  series: string
+  intraday: boolean
+  from: number
+  bars: IndicatorBar[]
+  studies: Array<Pick<IndicatorJob, 'job' | 'manifest' | 'params'>>
+}
