@@ -164,11 +164,8 @@ export function MiniCanvasAnimationPlayer({ script }: { script: MicroScript }) {
     const render = () => paint(node, scenario, frame, studyNames, locale)
     const listener = new ResizeObserver(render)
     listener.observe(node)
-    const theme = node.closest('.desktop-workbench')
-    const workspace = node.closest('.workspace')
     const themeObserver = new MutationObserver(render)
-    if (theme) themeObserver.observe(theme, { attributes: true, attributeFilter: ['data-theme'] })
-    if (workspace) themeObserver.observe(workspace, { attributes: true, attributeFilter: ['data-red-up'] })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-market-colors'] })
     render()
     return () => { listener.disconnect(); themeObserver.disconnect() }
   }, [scenario, frame, studyNames, locale])

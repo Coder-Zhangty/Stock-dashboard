@@ -55,12 +55,12 @@ function ConfidenceRing({ value }: { value: number }) {
   const radius = 28
   const circumference = 2 * Math.PI * radius
   const offset = circumference - (value / 100) * circumference
-  const color = value >= 70 ? '#22c55e' : value >= 50 ? '#eab308' : '#ef4444'
+  const color = value >= 70 ? 'var(--ui-success)' : value >= 50 ? 'var(--ui-warning)' : 'var(--ui-error)'
 
   return (
     <div className="relative inline-flex items-center justify-center">
       <svg width={72} height={72}>
-        <circle cx={36} cy={36} r={radius} fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth={5} />
+        <circle cx={36} cy={36} r={radius} fill="none" stroke="var(--workspace-line)" strokeWidth={5} />
         <circle
           cx={36} cy={36} r={radius}
           fill="none" stroke={color} strokeWidth={5}

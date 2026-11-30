@@ -1,0 +1,102 @@
+.app-settings-dialog {
+  width: min(760px, calc(100% - 24px));
+  height: min(610px, calc(100dvh - 30px));
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid rgb(var(--db-border));
+  border-radius: 12px;
+  background: rgb(var(--db-bg-secondary));
+  color: rgb(var(--db-text));
+  box-shadow: 0 18px 70px #0006;
+}
+.app-settings-dialog[open] { display: flex; flex-direction: column; }
+.app-settings-dialog::backdrop { background: #0008; }
+.app-settings-header {
+  display: flex; flex: none; align-items: center; justify-content: space-between;
+  padding: 12px 18px; border-bottom: 1px solid rgb(var(--db-border));
+}
+.app-settings-header h2 { font-size: 17px; font-weight: 650; }
+.app-settings-main { display: grid; grid-template-columns: 166px minmax(0, 1fr); min-height: 0; flex: 1; }
+.app-settings-main nav { padding: 10px; border-right: 1px solid rgb(var(--db-border)); }
+.app-settings-main nav button {
+  display: flex; width: 100%; gap: 8px; align-items: center; white-space: nowrap;
+  border-radius: 6px; text-align: left; padding: 9px; font-size: 13px;
+}
+.app-settings-main nav button:is(:hover,[aria-current]) { background: rgb(var(--db-accent) / .16); }
+.app-settings-content { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: clamp(12px, 3vw, 22px); }
+.settings-stack, .account-settings { display: grid; gap: 12px; min-width: 0; }
+.settings-section, .settings-fieldset {
+  min-width: 0; border: 1px solid rgb(var(--db-border)); border-radius: 9px;
+  background: rgb(var(--db-bg-card)); padding: 13px;
+}
+.settings-section { display: grid; gap: 9px; color: rgb(var(--db-text)); }
+.settings-section h3, .settings-fieldset legend {
+  display: flex; gap: 7px; align-items: center; font-size: 14px; font-weight: 650;
+}
+.settings-fieldset legend { padding: 0 5px; }
+.settings-section p, .settings-fieldset p, .settings-local-hint { color: rgb(var(--db-text-secondary)); font-size: 12px; }
+.settings-display label { display: flex; gap: 12px; justify-content: space-between; align-items: center; font-size: 13px; }
+.settings-display select, .account-inline-form input {
+  color: inherit; background: rgb(var(--db-bg-secondary)); border: 1px solid rgb(var(--db-border));
+  border-radius: 5px; padding: 5px 8px; min-width: 0;
+}
+.settings-display select { width: min(50%, 175px); }
+.desktop-title-parts { display: grid; gap: 4px; }
+.desktop-title-parts li {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px; min-height: 34px;
+  padding: 4px 8px; border-radius: 5px; background: rgb(var(--db-bg-secondary)); cursor: grab;
+}
+.desktop-title-parts button { padding: 2px; color: rgb(var(--db-text-secondary)); }
+.settings-palette-options { display: grid; gap: 6px; margin-top: 9px; }
+.settings-palette-option {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px;
+  font-size: 13px; padding: 8px; border: 1px solid rgb(var(--db-border)); border-radius: 6px; cursor: pointer;
+}
+.settings-palette-option[data-selected="true"] { border-color: rgb(var(--db-accent)); background: rgb(var(--db-accent) / .08); }
+.settings-samples { display: flex; gap: 8px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.workspace-market-colors select { max-width: 100%; }
+.terminal-account-button {
+  display: flex; align-items: center; gap: 5px; padding: 5px 9px; border-radius: 7px;
+  border: 1px solid rgb(var(--db-border)); font-size: 12px;
+}
+.terminal-account-button:hover { background: rgb(var(--db-accent) / .12); }
+.terminal-account-button > span { max-width: 10ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account-profile { grid-template-columns: auto minmax(0,1fr) auto; align-items: center; overflow-wrap: anywhere; }
+.account-profile small, .account-device-list small { color: rgb(var(--db-text-secondary)); }
+.account-avatar {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%;
+  background: rgb(var(--db-accent) / .18); font-weight: 650;
+}
+.account-inline-form { display: flex; flex-wrap: wrap; gap: 7px; align-items: end; }
+.account-inline-form label { display: grid; font-size: 12px; gap: 3px; }
+.account-action-row:empty { display: none; }
+.account-devices-heading, .account-device-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.account-device-list li { border-top: 1px solid rgb(var(--db-border)); padding: 8px 0; flex-wrap: wrap; }
+.account-device-list li > span { flex: 1 1 150px; min-width: 0; }
+.account-device-list small { display: block; font-size: 11px; }
+.account-device-list .account-current-device { display: inline-block; margin-inline-start: 6px; }
+.settings-error { color: var(--ui-error); overflow-wrap: anywhere; }
+:is(.app-settings-dialog, .account-settings) .workspace-tool { color: rgb(var(--db-text)); border: 1px solid rgb(var(--db-border)); }
+:is(.app-settings-dialog, .account-settings) .workspace-tool:hover { color: rgb(var(--db-text)); background: rgb(var(--db-accent) / .14); }
+.app-settings-dialog .account-sign-in {
+  --bg: var(--db-bg-secondary); --text: var(--db-text); --border: var(--db-border); --surface: var(--db-bg-card);
+}
+.app-settings-dialog .account-sign-in-form { gap: 12px; }
+.app-settings-dialog .account-sign-in-form :is(input,button) { min-height: 36px; }
+.account-password { position: relative; }
+.account-sign-in-form .account-password input { padding-inline-end: 42px; }
+.account-password > button { position: absolute; inset-inline-end: 2px; bottom: 2px; display: grid; place-items: center; }
+.account-alternative { border-top: 1px solid rgb(var(--border)); padding-top: 9px; }
+.account-alternative button { display: inline-flex; align-items: center; gap: 5px; }
+.account-sign-in-form .account-switch-mode { background: transparent; border-color: transparent; }
+
+@media (max-width: 600px) {
+  .app-settings-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .app-settings-main nav { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid rgb(var(--db-border)); }
+  .app-settings-main nav button { width: auto; flex: none; }
+  .terminal-account-button > span { display: none; }
+}

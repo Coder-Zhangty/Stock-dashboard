@@ -302,7 +302,7 @@ export const Composer = ({
               <button
                 type="button"
                 onClick={onCancelEdit}
-                className="ml-4 shrink-0 rounded-full px-3 py-1 text-[12px] text-[rgb(var(--subtle))] transition hover:bg-white/[0.08] hover:text-[rgb(var(--text))]"
+                className="ml-4 shrink-0 rounded-full px-3 py-1 text-[12px] text-subtle transition hover:bg-[var(--ui-hover)] hover:text-ink"
               >
                 {copy.cancel}
               </button>
@@ -322,7 +322,7 @@ export const Composer = ({
                 <button
                   type="button"
                   onClick={() => removeAttachment(attachment.id)}
-                  className="rounded-full p-0.5 text-[rgb(var(--subtle))] transition hover:bg-white/[0.08] hover:text-[rgb(var(--text))]"
+                  className="rounded-full p-0.5 text-subtle transition hover:bg-[var(--ui-hover)] hover:text-ink"
                   aria-label={`Remove ${attachment.name}`}
                 >
                   <X size={12} />
@@ -333,7 +333,7 @@ export const Composer = ({
         ) : null}
 
         {uploadError ? (
-          <div className="mb-3 rounded-xl border border-red-800/40 bg-red-950/20 px-3.5 py-2 text-[12px] text-red-400">
+          <div className="mb-3 rounded-xl border border-line bg-panel px-3.5 py-2 text-[12px] text-[var(--ui-error)]">
             {uploadError}
           </div>
         ) : null}
@@ -351,7 +351,7 @@ export const Composer = ({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               disabled={disabled || !permissions.allowLibraryUpload}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[rgb(var(--subtle))] transition hover:bg-white/[0.08] hover:text-[rgb(var(--text))] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-subtle transition hover:bg-[var(--ui-hover)] hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
               aria-label={copy.upload}
             >
               <Paperclip size={16} />
@@ -385,7 +385,7 @@ export const Composer = ({
               className={clsx(
                 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white transition-all duration-200',
                 canStop
-                  ? 'bg-[#1c1c1e] hover:bg-[#2c2c2e] active:scale-[0.96]'
+                  ? 'bg-[rgb(var(--accent-fill))] hover:opacity-85 active:scale-[0.96]'
                   : canSend
                     ? 'bg-[rgb(var(--accent-fill))] shadow-sm hover:shadow-md active:scale-[0.96]'
                     : 'bg-[rgb(var(--border))] text-[rgb(var(--subtle))]',
@@ -415,8 +415,8 @@ export const Composer = ({
                   className={clsx(
                     'inline-flex items-center gap-2 rounded-full border px-4 py-2 text-[13px] transition duration-200',
                     active
-                      ? 'border-[rgba(96,165,250,0.25)] bg-[rgba(96,165,250,0.10)] text-ink'
-                      : 'border-white/10 bg-white/[0.05] text-subtle hover:-translate-y-0.5 hover:border-white/15 hover:bg-white/[0.10] hover:text-ink active:translate-y-0',
+                      ? 'border-accent/40 bg-accent-soft text-ink'
+                      : 'border-line bg-panel text-subtle hover:-translate-y-0.5 hover:bg-[var(--ui-hover)] hover:text-ink active:translate-y-0',
                     disabled ? 'cursor-not-allowed opacity-45' : '',
                   )}
                 >
@@ -431,14 +431,14 @@ export const Composer = ({
         {/* Library items from prior uploads */}
         {availableLibraryItems.length > 0 && (
           <div className="mt-3 flex flex-wrap items-center gap-1.5">
-            <span className="text-[10px] text-subtle/60 mr-0.5">{copy.fromLibrary}:</span>
+            <span className="text-[10px] text-subtle mr-0.5">{copy.fromLibrary}:</span>
             {availableLibraryItems.slice(0, 6).map((item) => (
               <button
                 key={item.id}
                 type="button"
                 disabled={disabled}
                 onClick={() => setAttachments((current) => [...current, toAttachment(item)])}
-                className="inline-flex items-center gap-1 rounded-full border border-white/8 bg-white/[0.04] px-2.5 py-1 text-[11px] text-subtle hover:border-white/15 hover:bg-white/[0.08] hover:text-ink transition disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-full border border-line bg-panel px-2.5 py-1 text-[11px] text-subtle hover:bg-[var(--ui-hover)] hover:text-ink transition disabled:opacity-40"
                 title={item.name}
               >
                 <Paperclip size={10} />
@@ -446,7 +446,7 @@ export const Composer = ({
               </button>
             ))}
             {availableLibraryItems.length > 6 && (
-              <span className="text-[10px] text-subtle/60">
+              <span className="text-[10px] text-subtle">
                 +{availableLibraryItems.length - 6}
               </span>
             )}

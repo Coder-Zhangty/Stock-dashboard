@@ -40,7 +40,7 @@ export default function AIModelTab() {
                 className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition ${
                   active
                     ? 'bg-accent-blue/15 text-accent-blue'
-                    : 'text-text-secondary hover:bg-white/5 hover:text-text-primary'
+                    : 'text-text-secondary hover:bg-[var(--ui-hover)] hover:text-text-primary'
                 }`}
               >
                 {group.providerLabel}
@@ -60,7 +60,7 @@ export default function AIModelTab() {
                 className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-left transition ${
                   active
                     ? 'bg-accent-blue/15 text-accent-blue'
-                    : 'text-text-primary hover:bg-white/5'
+                    : 'text-text-primary hover:bg-[var(--ui-hover)]'
                 }`}
               >
                 <div className="min-w-0 flex-1">

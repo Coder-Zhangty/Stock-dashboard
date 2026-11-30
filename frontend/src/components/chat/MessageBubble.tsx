@@ -28,7 +28,7 @@ const renderInlineContent = (content: string, keyPrefix: string): ReactNode[] =>
       return (
         <code
           key={`${keyPrefix}-code-${index}`}
-          className="rounded-md bg-white/[0.08] px-1.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[0.92em] text-ink"
+          className="rounded-md bg-accent-soft px-1.5 py-0.5 font-['IBM_Plex_Mono',monospace] text-[0.92em] text-ink"
         >
           {segment.slice(1, -1)}
         </code>
@@ -99,15 +99,15 @@ const renderMarkdownTable = (lines: string[], keyPrefix: string) => {
   return (
     <div
       key={`${keyPrefix}-table`}
-      className="overflow-x-auto rounded-[22px] border border-white/8 bg-[#1e1e28] shadow-[0_1px_2px_rgba(0,0,0,0.2)]"
+      className="overflow-x-auto rounded-[22px] border border-line bg-panel shadow-[0_1px_2px_rgba(0,0,0,0.2)]"
     >
       <table className="min-w-full border-collapse text-left text-[14px] leading-7 text-ink">
-        <thead className="bg-white/[0.03]">
+        <thead className="bg-accent-soft">
           <tr>
             {headers.map((header, index) => (
               <th
                 key={`${keyPrefix}-th-${index}`}
-                className="border-b border-white/6 px-4 py-3 font-medium tracking-[-0.01em] text-ink"
+                className="border-b border-line px-4 py-3 font-medium tracking-[-0.01em] text-ink"
               >
                 {renderInlineContent(header, `${keyPrefix}-th-inline-${index}`)}
               </th>
@@ -120,7 +120,7 @@ const renderMarkdownTable = (lines: string[], keyPrefix: string) => {
               {headers.map((_, cellIndex) => (
                 <td
                   key={`${keyPrefix}-cell-${rowIndex}-${cellIndex}`}
-                  className="border-b border-white/5 px-4 py-3 text-[14px] text-ink last:border-b-0"
+                  className="border-b border-line px-4 py-3 text-[14px] text-ink last:border-b-0"
                 >
                   {renderInlineContent(
                     cells[cellIndex] ?? '',
@@ -177,14 +177,14 @@ const CodeBlock = ({ blockKey, language, code, isStreaming = false }: CodeBlockP
   return (
     <div
       key={blockKey}
-      className="aurora-code aurora-code-panel overflow-hidden rounded-[20px] border border-white/10 bg-[linear-gradient(180deg,rgba(30,30,42,0.98),rgba(24,24,36,0.96))] shadow-[0_18px_44px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.04)]"
+      className="aurora-code aurora-code-panel overflow-hidden rounded-[20px] border border-line bg-panel"
     >
-      <div className="flex items-center justify-between border-b border-white/6 bg-[linear-gradient(180deg,rgba(40,40,52,0.70),rgba(32,32,44,0.60))] px-3.5 py-2.5">
+      <div className="flex items-center justify-between border-b border-line bg-accent-soft px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <span className="h-2.5 w-2.5 rounded-full bg-[#ff6b6b]/70 shadow-[0_0_0_1px_rgba(15,23,42,0.04)]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#f8c555]/70 shadow-[0_0_0_1px_rgba(15,23,42,0.04)]" />
           <span className="h-2.5 w-2.5 rounded-full bg-[#42c58a]/70 shadow-[0_0_0_1px_rgba(15,23,42,0.04)]" />
-          <span className="ml-2 rounded-full border border-white/8 bg-white/[0.06] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-subtle">
+          <span className="ml-2 rounded-full border border-line bg-panel px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-subtle">
             {displayLanguage}
           </span>
         </div>
@@ -193,7 +193,7 @@ const CodeBlock = ({ blockKey, language, code, isStreaming = false }: CodeBlockP
           onClick={() => {
             void handleCopyCode()
           }}
-          className="flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-subtle transition duration-200 hover:-translate-y-0.5 hover:border-white/10 hover:bg-white/[0.10] hover:text-ink active:translate-y-0"
+          className="flex h-7 w-7 items-center justify-center rounded-full border border-transparent text-subtle transition duration-200 hover:-translate-y-0.5 hover:border-line hover:bg-[var(--ui-hover)] hover:text-ink active:translate-y-0"
           aria-label="Copy code"
         >
           {copiedCode ? <Check size={13} /> : <Copy size={13} />}
@@ -203,7 +203,7 @@ const CodeBlock = ({ blockKey, language, code, isStreaming = false }: CodeBlockP
         <code className="block min-w-max">
           {highlightedLines.map((line, index) => (
             <span key={`${blockKey}-line-${index}`} className="flex min-h-6">
-              <span className="w-11 shrink-0 select-none border-r border-white/5 pr-3 text-right text-[11px] leading-6 text-subtle/60">
+              <span className="w-11 shrink-0 select-none border-r border-line pr-3 text-right text-[11px] leading-6 text-subtle">
                 {index + 1}
               </span>
               <span
@@ -223,7 +223,7 @@ const CodeBlock = ({ blockKey, language, code, isStreaming = false }: CodeBlockP
 
 const renderImageBlock = (alt: string, url: string, keyPrefix: string) => {
   return (
-    <figure key={keyPrefix} className="overflow-hidden rounded-[20px] border border-white/8 bg-[#1e1e28]">
+    <figure key={keyPrefix} className="overflow-hidden rounded-[20px] border border-line bg-panel">
       <img
         src={url}
         alt={alt || 'Image'}
@@ -231,7 +231,7 @@ const renderImageBlock = (alt: string, url: string, keyPrefix: string) => {
         className="max-h-[480px] w-full object-contain"
       />
       {alt ? (
-        <figcaption className="border-t border-white/5 px-4 py-2.5 text-center text-[12px] text-subtle">
+        <figcaption className="border-t border-line px-4 py-2.5 text-center text-[12px] text-subtle">
           {alt}
         </figcaption>
       ) : null}
@@ -258,7 +258,7 @@ const renderTextBlocks = (content: string, keyPrefix: string) => {
       blocks.push(
         <div
           key={`${keyPrefix}-hr-${blockIndex}`}
-          className="my-1 h-px w-full bg-white/8"
+          className="my-1 h-px w-full bg-line"
         />,
       )
       blockIndex += 1
@@ -616,8 +616,8 @@ export const MessageBubble = memo(function MessageBubble({ message, onEdit }: Me
                 className={clsx(
                   'flex h-7 w-7 items-center justify-center rounded-full text-[10px] font-bold',
                   isError
-                    ? 'bg-red-900/30 text-red-400'
-                    : 'bg-[rgb(var(--accent))] text-white',
+                    ? 'bg-red-500/10 text-[var(--ui-error)]'
+                    : 'bg-[rgb(var(--accent-fill))] text-white',
                 )}
               >
                 {isError ? '!' : 'AI'}
@@ -637,7 +637,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onEdit }: Me
                 </span>
               ) : null}
               {message.status === 'cancelled' ? (
-                <span className="text-[12px] text-[rgb(var(--warning))]">
+                <span className="text-[12px] text-[var(--ui-warning)]">
                   {t('chat.cancelledStatus')}
                 </span>
               ) : null}
@@ -651,7 +651,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onEdit }: Me
               isUser
                 ? 'ml-auto rounded-2xl border border-blue-500/20 bg-gradient-to-b from-blue-500/15 to-blue-500/5 px-4 py-3 text-[rgb(var(--text))] sm:px-5 sm:py-3.5'
                 : isError
-                  ? 'rounded-2xl border border-red-800/40 bg-red-950/20 px-4 py-3.5 text-[rgb(var(--danger))]'
+                  ? 'rounded-2xl border border-line bg-panel px-4 py-3.5 text-[var(--ui-error)]'
                   : 'rounded-2xl border border-[rgb(var(--border))] bg-[rgb(var(--surface))] px-4 py-3.5 text-[rgb(var(--text))] shadow-sm sm:px-5 sm:py-4',
             )}
           >
@@ -663,7 +663,7 @@ export const MessageBubble = memo(function MessageBubble({ message, onEdit }: Me
                     {message.attachments.map((attachment) => (
                       <span
                         key={attachment.id}
-                        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-white/8 bg-white/[0.06] px-2.5 py-1 text-[11px] text-subtle"
+                        className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-panel px-2.5 py-1 text-[11px] text-subtle"
                       >
                         <Paperclip size={12} />
                         <span className="truncate text-ink">{attachment.name}</span>

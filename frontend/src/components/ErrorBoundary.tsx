@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <p className="font-medium text-text-primary">Something went wrong</p>
               <p className="mt-1 text-text-secondary">{this.state.error?.message ?? 'An unexpected error occurred.'}</p>
               <button
-                className="mt-3 rounded bg-accent-blue px-4 py-1.5 text-sm text-white hover:opacity-90"
+                className="mt-3 rounded bg-[var(--ui-accent-bg)] px-4 py-1.5 text-sm text-[var(--workspace-accent)] hover:bg-[var(--workspace-selection)]"
                 onClick={() => {
                   this.setState({ hasError: false, error: null })
                   window.location.reload()

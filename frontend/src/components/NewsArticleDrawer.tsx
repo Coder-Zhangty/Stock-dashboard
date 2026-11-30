@@ -108,27 +108,27 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
         inert={!open}
         className={clsx(
           'absolute right-0 top-0 h-full w-full max-w-[720px] flex flex-col',
-          'bg-bg-primary border-l border-white/10 shadow-2xl',
+           'bg-bg-primary text-text-primary border-l border-border-color shadow-2xl',
           'transition-transform duration-300 ease-out',
           open ? 'translate-x-0' : 'translate-x-full',
         )}
       >
         {/* Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-white/10">
-          <h2 className="text-sm font-medium text-white/90 truncate pr-4">
+        <div className="shrink-0 flex items-center justify-between px-5 py-4 border-b border-border-color">
+          <h2 className="text-sm font-medium truncate pr-4">
             {article.title}
           </h2>
           <button
             onClick={onClose}
             aria-label={t('workspace.close')}
-            className="shrink-0 p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition"
+            className="shrink-0 p-1.5 rounded-lg text-text-secondary hover:text-text-primary hover:bg-bg-card transition"
           >
             <X size={18} />
           </button>
         </div>
 
         {/* Mode switcher */}
-        <div className="shrink-0 flex gap-1 px-5 py-3 border-b border-white/10">
+        <div className="shrink-0 flex gap-1 px-5 py-3 border-b border-border-color">
           {MODES.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
@@ -136,8 +136,8 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
               className={clsx(
                 'flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition',
                 mode === key
-                  ? 'bg-accent-blue text-white'
-                  : 'text-white/50 hover:text-white/80 hover:bg-white/5',
+                   ? 'bg-accent-blue/15 text-[var(--workspace-accent)]'
+                   : 'text-text-secondary hover:text-text-primary hover:bg-bg-card',
               )}
             >
               <Icon size={14} />
@@ -160,7 +160,7 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
           {mode === 'extract' && (
             <div className="h-full overflow-y-auto">
               {loading && (
-                <div className="flex flex-col items-center justify-center h-64 gap-3 text-white/40">
+                <div className="flex flex-col items-center justify-center h-64 gap-3 text-text-secondary">
                   <Loader2 size={28} className="animate-spin" />
                   <span className="text-xs">正在提取文章内容...</span>
                 </div>
@@ -168,13 +168,13 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
 
               {error && !loading && (
                 <div className="flex flex-col items-center justify-center h-64 gap-3 px-6">
-                  <div className="flex items-center gap-2 text-red-400">
+                  <div className="flex items-center gap-2 text-[var(--ui-error)]">
                     <AlertTriangle size={18} />
                     <span className="text-sm">{error}</span>
                   </div>
                   <button
                     onClick={() => { setError(null); setExtractedContent(''); setExtractedTitle(''); }}
-                    className="px-4 py-1.5 rounded text-xs font-medium bg-accent-blue text-white hover:bg-accent-blue/80 transition"
+                     className="px-4 py-1.5 rounded text-xs font-medium bg-accent-blue/15 text-[var(--workspace-accent)] hover:bg-accent-blue/25 transition"
                   >
                     重试
                   </button>
@@ -184,19 +184,19 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
               {!loading && !error && extractedContent && (
                 <div className="p-6">
                   {extractedTitle && (
-                    <h1 className="text-lg font-bold text-white/90 mb-4 leading-relaxed">
+                    <h1 className="text-lg font-bold mb-4 leading-relaxed">
                       {extractedTitle}
                     </h1>
                   )}
                   <div
-                    className="article-content text-sm leading-relaxed text-white/80"
+                    className="article-content text-sm leading-relaxed text-text-primary"
                     dangerouslySetInnerHTML={{ __html: sanitizeHtml(extractedContent) }}
                   />
                 </div>
               )}
 
               {!loading && !error && !extractedContent && (
-                <div className="flex items-center justify-center h-64 text-white/30 text-xs">
+                <div className="flex items-center justify-center h-64 text-text-secondary text-xs">
                   请点击上方"纯净阅读"按钮加载文章
                 </div>
               )}
@@ -205,8 +205,8 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3 border-t border-white/10">
-          <span className="text-[11px] text-white/30 truncate max-w-[400px]">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3 border-t border-border-color">
+          <span className="text-[11px] text-text-secondary truncate max-w-[400px]">
             {sourceNames[article.source] || article.source} · {article.published_at}
           </span>
           <a
@@ -226,16 +226,16 @@ export default function NewsArticleDrawer({ open, article, onClose }: Props) {
         .article-content p { margin-bottom: 1em; }
         .article-content img { max-width: 100%; height: auto; border-radius: 6px; margin: 0.75em 0; }
         .article-content a { color: rgb(var(--db-accent-light)); text-decoration: underline; }
-        .article-content blockquote { border-left: 3px solid rgb(var(--db-accent)); padding-left: 1em; margin: 0.75em 0; color: #94a3b8; }
+         .article-content blockquote { border-left: 3px solid rgb(var(--db-accent)); padding-left: 1em; margin: 0.75em 0; color: rgb(var(--db-text-secondary)); }
         .article-content h1, .article-content h2, .article-content h3 { font-weight: 600; margin: 1.25em 0 0.5em; color: rgb(var(--db-text)); }
         .article-content h2 { font-size: 1.1em; }
         .article-content h3 { font-size: 1em; }
         .article-content ul, .article-content ol { padding-left: 1.5em; margin-bottom: 1em; }
         .article-content li { margin-bottom: 0.25em; }
         .article-content table { width: 100%; border-collapse: collapse; margin: 1em 0; }
-        .article-content td, .article-content th { border: 1px solid #374151; padding: 0.5em 0.75em; text-align: left; }
-        .article-content pre { background: #1e293b; padding: 1em; border-radius: 6px; overflow-x: auto; margin: 0.75em 0; }
-        .article-content code { font-size: 0.875em; background: #1e293b; padding: 0.15em 0.35em; border-radius: 3px; }
+         .article-content td, .article-content th { border: 1px solid var(--workspace-line); padding: 0.5em 0.75em; text-align: left; }
+         .article-content pre { background: rgb(var(--db-bg-card)); padding: 1em; border-radius: 6px; overflow-x: auto; margin: 0.75em 0; }
+         .article-content code { font-size: 0.875em; background: rgb(var(--db-bg-card)); padding: 0.15em 0.35em; border-radius: 3px; }
         .article-content pre code { background: none; padding: 0; }
       `}</style>
     </div>,

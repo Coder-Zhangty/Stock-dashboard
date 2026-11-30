@@ -1,74 +1,74 @@
-import { useState } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { Bot, Monitor, Palette, SlidersHorizontal, UserRound, X } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
-import { useChatContext } from '../../contexts/ChatContext'
+import type { AuthSession } from '../../types/auth'
+import type { DesktopPreferences } from '../../features/desktop/tabs'
+import AccountSignIn from '../../features/chat/AccountSignIn'
+import DesktopSettings from '../../features/desktop/DesktopSettings'
+import AccountSettings from './AccountSettings'
 import AIModelTab from './AIModelTab'
 import PreferencesTab from './PreferencesTab'
 import GeneralTab from './GeneralTab'
 
-interface Props {
-  open: boolean
-  onClose: () => void
-}
+export type SettingsPage = 'appearance' | 'account' | 'window' | 'ai-model' | 'preferences'
 
-type Tab = 'ai-model' | 'preferences' | 'general'
+const PAGES = [
+  { id: 'appearance', label: 'settings.appearance', icon: Palette },
+  { id: 'account', label: 'settings.account', icon: UserRound },
+  { id: 'window', label: 'settings.window', icon: Monitor },
+  { id: 'ai-model', label: 'settings.tab.aiModel', icon: Bot },
+  { id: 'preferences', label: 'settings.aiPreferences', icon: SlidersHorizontal },
+] as const
 
-export default function SettingsDrawer({ open, onClose }: Props) {
+export default function SettingsDrawer({ page, setPage, close, session, acceptSession, logout, authLoading, desktop }: {
+  page: SettingsPage
+  setPage: (page: SettingsPage) => void
+  close: () => void
+  session: AuthSession | null
+  acceptSession: (session: AuthSession) => void
+  logout: () => Promise<void>
+  authLoading: boolean
+  desktop?: { preferences: DesktopPreferences; changePreferences: (value: DesktopPreferences) => void }
+}) {
   const { t } = useI18n()
-  const ctx = useChatContext()
-  const [tab, setTab] = useState<Tab>('ai-model')
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const node = dialog.current
+    node?.showModal()
+    return () => node?.close()
+  }, [])
 
-  if (!open) return null
-
-  return (
-    <>
-      {/* Backdrop */}
-      <div
-        className="fixed inset-0 z-40 bg-black/30 backdrop-blur-sm"
-        onClick={onClose}
-      />
-
-      {/* Drawer panel */}
-      <div className="fixed right-0 top-0 z-40 h-full w-full max-w-[390px] bg-[#1c1c28]/98 backdrop-blur-xl border-l border-white/5 shadow-2xl flex flex-col animate-slide-up">
-        {/* Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-white/5">
-          <h2 className="text-sm font-semibold text-text-primary">{t('settings.title')}</h2>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-full hover:bg-white/10 text-text-secondary transition"
-          >
-            <X size={16} />
-          </button>
-        </div>
-
-        {/* Tabs */}
-        <div className="shrink-0 flex border-b border-white/5 px-3 gap-1">
-          {([
-            ['ai-model', t('settings.tab.aiModel')],
-            ['preferences', t('settings.tab.preferences')],
-            ['general', t('settings.tab.general')],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              onClick={() => setTab(key as Tab)}
-              className={`px-3 py-2 text-xs font-medium transition border-b-2 -mb-[1px] ${
-                tab === key
-                  ? 'text-accent-blue border-accent-blue'
-                  : 'text-text-secondary border-transparent hover:text-text-primary'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto p-4">
-          {tab === 'ai-model' && <AIModelTab />}
-          {tab === 'preferences' && <PreferencesTab />}
-          {tab === 'general' && <GeneralTab />}
-        </div>
+  const selected = PAGES.find(({ id }) => id === page)!
+  const title = page === 'account' && !session && !authLoading ? t('account.entry') : t(selected.label)
+  return <dialog className="app-settings-dialog" aria-labelledby="app-settings-title" ref={dialog}
+    onCancel={(event) => { event.preventDefault(); close() }} onClick={(event) => {
+      if (event.target !== event.currentTarget) return
+      const bounds = event.currentTarget.getBoundingClientRect()
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close()
+    }}>
+    <header className="app-settings-header">
+      <h2 id="app-settings-title">{title}</h2>
+      <button type="button" autoFocus className="workspace-tool" aria-label={t('workspace.close')} onClick={close}><X size={19} /></button>
+    </header>
+    <div className="app-settings-main">
+      <nav aria-label={t('settings.title')}>
+        {PAGES.filter(({ id }) => id !== 'window' || desktop).map(({ id, label, icon: Icon }) =>
+          <button type="button" key={id} aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>
+            <Icon size={16} aria-hidden="true" />{t(label)}
+          </button>)}
+      </nav>
+      <div className="app-settings-content" key={page}>
+        {page === 'appearance' && <GeneralTab />}
+        {page === 'account' && (authLoading ? <p role="status">{t('chat.loading')}</p>
+          : session ? <AccountSettings key={session.userId} session={session} logout={logout} />
+          : <AccountSignIn onSession={acceptSession} />)}
+        {page === 'window' && desktop && <DesktopSettings preferences={desktop.preferences} change={desktop.changePreferences} />}
+        {(page === 'ai-model' || page === 'preferences') && (session ? page === 'ai-model' ? <AIModelTab /> : <PreferencesTab /> :
+          <section className="settings-section">
+            <p>{t('account.aiHint')}</p>
+            <button className="workspace-tool" type="button" onClick={() => setPage('account')}>{t('cloud.signIn')}</button>
+          </section>)}
       </div>
-    </>
-  )
+    </div>
+  </dialog>
 }

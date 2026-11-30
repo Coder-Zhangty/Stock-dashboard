@@ -2,11 +2,10 @@
   --catalog-line: rgb(var(--db-border));
   --catalog-muted: var(--desktop-muted, rgb(var(--db-text-secondary)));
   --catalog-panel: var(--desktop-panel, rgb(var(--db-bg-secondary)));
-  --catalog-raised: rgb(var(--db-bg-secondary));
+  --catalog-raised: rgb(var(--db-bg-card));
   --catalog-chart: var(--chart-canvas-bg, rgb(var(--db-chart-bg)));
   --catalog-selection: var(--workspace-selection, rgb(var(--db-bg-card)));
   --catalog-accent: var(--workspace-accent, rgb(var(--db-accent)));
-  color-scheme: dark;
   color: var(--desktop-ink, rgb(var(--db-text)));
   background: var(--catalog-panel);
   border-color: var(--catalog-line);
@@ -61,12 +60,10 @@
   background: color-mix(in srgb, var(--catalog-accent) 15%, var(--catalog-panel));
   color: var(--catalog-accent);
 }
-.desktop-workbench[data-theme="light"] .indicator-catalog-dialog {
-  color-scheme: light;
+:root[data-theme="light"] .indicator-catalog-dialog {
   box-shadow: 0 24px 75px #22283450;
 }
-.desktop-workbench[data-theme="light"] .indicator-catalog-dialog::backdrop { background: #151b254f; }
-.desktop-workbench[data-theme="light"] .indicator-catalog-dialog .catalog-star[aria-pressed="true"] { color: #8a5b16; }
+:root[data-theme="light"] .indicator-catalog-dialog::backdrop { background: #151b254f; }
 
 @media (min-width: 681px) {
   .indicator-catalog-dialog .catalog-main { grid-template-columns: minmax(130px, 17%) minmax(0, 1fr) minmax(260px, 35%); }

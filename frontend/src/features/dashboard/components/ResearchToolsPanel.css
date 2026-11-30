@@ -124,8 +124,8 @@
 
 .research-tools-metric dt { color: var(--research-muted); font-size: 10px; line-height: 1.35; }
 .research-tools-metric dd { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.research-tools [data-direction="up"] { color: color-mix(in srgb, var(--workspace-up) 65%, var(--research-ink)); }
-.research-tools [data-direction="down"] { color: color-mix(in srgb, var(--workspace-down) 65%, var(--research-ink)); }
+.research-tools [data-direction="up"] { color: var(--workspace-up); }
+.research-tools [data-direction="down"] { color: var(--workspace-down); }
 
 .research-tools-chart-actions {
   display: flex;

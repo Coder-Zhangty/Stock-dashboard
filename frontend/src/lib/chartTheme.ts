@@ -1,3 +1,5 @@
+import { ColorType } from 'lightweight-charts'
+
 export const CHART_COLORS = {
   bg: '#101010',
   bgSecondary: '#141414',
@@ -17,6 +19,23 @@ export const CHART_COLORS = {
   rose: '#fb7185',
   white: '#ffffff',
 } as const
+
+export function readChartTheme(element: HTMLElement) {
+  const styles = getComputedStyle(element)
+  const color = (name: string, fallback: string) => styles.getPropertyValue(`--chart-canvas-${name}`).trim() || fallback
+  const background = color('bg', CHART_COLORS.bg)
+  const textColor = color('text', CHART_COLORS.text)
+  const grid = color('grid', CHART_COLORS.grid)
+  const borderColor = color('border', CHART_COLORS.border)
+  return {
+    layout: { background: { type: ColorType.Solid as const, color: background }, textColor, panes: { separatorColor: borderColor } },
+    grid: { vertLines: { color: grid }, horzLines: { color: grid } },
+    timeScale: { borderColor },
+    rightPriceScale: { borderColor },
+    line: color('line', textColor),
+    average: color('average', CHART_COLORS.amber),
+  }
+}
 
 export const TRADING_COLORS = { teal: '#389d90', red: '#dc687b' } as const
 

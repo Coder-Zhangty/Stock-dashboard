@@ -3,10 +3,7 @@ import { Cloud, X } from 'lucide-react'
 import { useCloudWorkspace } from '../../../contexts/CloudWorkspaceContext'
 import { useI18n } from '../../../i18n/I18nProvider'
 import { requestJson, toErrorMessage, WORKSPACE_HEADERS } from '../../../services/api'
-import {
-  authorizeDevice, confirmSignInCode, fetchDevices, revokeDevice, sendSignInCode, signInMethods, startOAuth, supportsPasskeys, usePasskey,
-  type AuthDevice, type CodeChannel, type SignInMethods,
-} from '../../../services/auth'
+import AccountSettings from '../../../components/settings/AccountSettings'
 import { objectHistory, restoreAssets, restoreObject, revisionHistory } from '../../../services/cloudWorkspace'
 import type { AuthSession, WorkspaceTier } from '../../../types/auth'
 import type { HistoryEntry, ObjectVersion } from '../../../types/cloudWorkspace'
@@ -36,14 +33,9 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
   const [notice, setNotice] = useState('')
   const [historyKind, setHistoryKind] = useState<HistoryKind>('layout')
   const [history, setHistory] = useState<Array<HistoryEntry | ObjectVersion>>([])
-  const [devices, setDevices] = useState<AuthDevice[]>([])
-  const [methods, setMethods] = useState<SignInMethods>()
-  const [linkCode, setLinkCode] = useState<{ mode: CodeChannel; dest: string }>()
-  const [verification, setVerification] = useState('')
   const [target, setTarget] = useState('')
   const [tier, setTier] = useState<WorkspaceTier>('PRO')
   const [deleteConfirm, setDeleteConfirm] = useState(false)
-  const [deviceCode, setDeviceCode] = useState('')
   const active = layout.active
   const groups = cloud.assets?.watch_groups ?? []
   const selectedGroup = groups.find((group) => group.id === groupId) ?? groups[0]
@@ -57,13 +49,6 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
     return () => { node?.close() }
   }, [])
   useEffect(() => { setName(active?.workspace_name ?? ''); setDeleteConfirm(false) }, [active?.workspace_id, active?.workspace_name])
-  useEffect(() => {
-    if (!session || tab !== 'account') return
-    let current = true
-    void fetchDevices().then((rows) => { if (current) setDevices(rows) }).catch((cause) => { if (current) setError(toErrorMessage(cause)) })
-    void signInMethods().then((result) => { if (current) setMethods(result) }).catch(() => {})
-    return () => { current = false }
-  }, [session, tab])
 
   function getHistory() {
     if (historyKind === 'drawings' || historyKind === 'scripts') return objectHistory(historyKind)
@@ -228,55 +213,7 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
           </li>)}</ul>
         </section>}
         {tab === 'account' && <section className="studio-section">
-          <h3>{t('cloud.devices')}</h3>
-          <small>{t('cloud.userId')}: {session.userId}</small>
-          <ul className="cloud-rows">{devices.map((device) => <li key={device.id}>
-            <span><strong>{device.current ? t('cloud.currentDevice') : t('cloud.device')} · {device.device_name || device.platform}</strong>
-              <small>{date.format(new Date(device.last_seen_at ?? device.created_at))} · {device.ip_address} {device.ip_region}</small>
-              <small>{device.user_agent}</small></span>
-            {!device.current && <button className="workspace-tool" type="button" disabled={busy} onClick={() => void run(async () => {
-              await revokeDevice(device.id)
-              setDevices(await fetchDevices())
-            })}>{t('cloud.revoke')}</button>}
-          </li>)}</ul>
-          <div className="studio-actions">
-            {methods?.oauth.map((provider) => <button key={provider} className="workspace-tool" type="button" disabled={busy}
-              onClick={() => void run(() => startOAuth(provider, true))}>{t('cloud.link')} {t(`cloud.oauth.${provider}`)}</button>)}
-            {methods?.passkey && supportsPasskeys() && <button className="workspace-tool" type="button" disabled={busy}
-              onClick={() => void run(async () => { await usePasskey('register'); setNotice(t('cloud.identityLinked')) })}>{t('cloud.addPasskey')}</button>}
-            {methods?.email_code && !session.email.endsWith('.invalid') && <button className="workspace-tool" type="button"
-              onClick={() => { setLinkCode({ mode: 'email', dest: session.email }); setVerification('') }}>{t('cloud.link')} {t('cloud.email')}</button>}
-            {methods?.sms_code && <button className="workspace-tool" type="button"
-              onClick={() => { setLinkCode({ mode: 'sms', dest: '' }); setVerification('') }}>{t('cloud.link')} {t('cloud.phone')}</button>}
-            <button className="workspace-tool" type="button" disabled={busy} onClick={() => void run(async () => { await logout(); close() })}>{t('cloud.signOut')}</button>
-          </div>
-          <form className="studio-section" onSubmit={(event) => {
-            event.preventDefault()
-            void run(async () => { await authorizeDevice(deviceCode); setDeviceCode(''); setNotice(t('cloud.deviceAuthorized')) })
-          }}>
-            <label className="studio-field">{t('cloud.deviceCode')}<input required maxLength={8} pattern="[A-Z0-9]{8}" value={deviceCode}
-              onChange={(event) => setDeviceCode(event.target.value.trim().toUpperCase())} /></label>
-            <button type="submit" className="workspace-tool" disabled={busy}>{t('cloud.approveDevice')}</button>
-          </form>
-          {linkCode && <form className="studio-section" onSubmit={(event) => {
-            event.preventDefault()
-            void run(async () => {
-              await confirmSignInCode(linkCode.mode, linkCode.dest, verification, true)
-              setLinkCode(undefined)
-              setNotice(t('cloud.identityLinked'))
-            })
-          }}>
-            <label className="studio-field">{t(linkCode.mode === 'email' ? 'cloud.email' : 'cloud.phone')}
-              <input value={linkCode.dest} readOnly={linkCode.mode === 'email'} type={linkCode.mode === 'email' ? 'email' : 'tel'}
-                onChange={(event) => setLinkCode({ ...linkCode, dest: event.target.value })} /></label>
-            <button type="button" className="workspace-tool" disabled={busy || !linkCode.dest} onClick={() => void run(async () => {
-              await sendSignInCode(linkCode.mode, linkCode.dest)
-              setNotice(t('cloud.codeSent'))
-            })}>{t('cloud.sendCode')}</button>
-            <label className="studio-field">{t('cloud.code')}<input required value={verification} pattern="[0-9]{6}" maxLength={6}
-              inputMode="numeric" autoComplete="one-time-code" onChange={(event) => setVerification(event.target.value)} /></label>
-            <button className="workspace-tool" disabled={busy} type="submit">{t('cloud.link')}</button>
-          </form>}
+          <AccountSettings session={session} logout={async () => { await logout(); close() }} />
           {session.role === 'admin' && <form className="studio-section" onSubmit={(event) => {
             event.preventDefault()
             void run(async () => {

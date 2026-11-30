@@ -29,6 +29,41 @@ function patchChartRenderer(): Plugin {
         patch('this._private__priceScale()._internal_setCustomPriceRange(new PriceRangeImpl(range.from, range.to));',
           'const scale = this._private__priceScale(); const next = new PriceRangeImpl(range.from, range.to); scale._internal_setCustomPriceRange(scale._internal_isLog() ? convertPriceRangeToLog(next, scale._internal_getLogFormula()) : next);')
       }
+      // Keep clicks and horizontal pans on autoscale; start native price scrolling
+      // only once the vertical motion passes the drag threshold. Refit immediately on Auto.
+      if (match[1] === 'production') {
+        patch('setAutoScale(t){this.applyOptions({autoScale:t})}',
+          'setAutoScale(t){this.applyOptions({autoScale:t});if(t){const m=this._v.Qt(),s=m.Ed(this.Yg,this.Kg);if(s)m.hu(s.Kn,s.Ft)}}')
+        patch('h.Gi()||i.iu(this.nw,h,t.localY),i.qd(t.localX)',
+          '(!h.Gi()&&!h.Lo()&&e.priceDrag!==false)&&i.iu(this.nw,h,t.localY),i.qd(t.localX)')
+        patch('this.Ym&&(h.Gi()||i.nu(this.nw,h,t.localY),i.Yd(t.localX)',
+          'this.Ym&&(!h.Gi()&&e.priceDrag!==false&&(e.priceDrag&&h.Lo()&&Math.abs(t.localY-this.qm.zw)>=4&&(h.N().autoScale=false,i.iu(this.nw,h,this.qm.zw)),i.nu(this.nw,h,t.localY)),i.Yd(t.localX)')
+      } else {
+        patch(`setAutoScale(on) {
+        this.applyOptions({ autoScale: on });
+    }`,
+          `setAutoScale(on) {
+        this.applyOptions({ autoScale: on });
+        if (on) {
+            const model = this._private__chartWidget._internal_model();
+            const scale = model._internal_findPriceScale(this._private__priceScaleId, this._private__paneIndex);
+            if (scale !== null) model._internal_resetPriceScale(scale._internal_pane, scale._internal_priceScale);
+        }
+    }`)
+        patch(`if (!priceScale._internal_isEmpty()) {
+                model._internal_startScrollPrice(this._private__state, priceScale, event.localY);`,
+          `if (!priceScale._internal_isEmpty() && scrollOptions.priceDrag !== false) {
+                model._internal_startScrollPrice(this._private__state, priceScale, event.localY);`)
+        patch(`if (!priceScale._internal_isEmpty()) {
+                model._internal_scrollPriceTo(this._private__state, priceScale, event.localY);`,
+          `if (!priceScale._internal_isEmpty() && scrollOptions.priceDrag !== false) {
+                const startY = this._private__startScrollingPos._internal_localY;
+                if (scrollOptions.priceDrag && priceScale._internal_isAutoScale() && Math.abs(event.localY - startY) >= 4) {
+                    priceScale._internal_options().autoScale = false;
+                    model._internal_startScrollPrice(this._private__state, priceScale, startY);
+                }
+                model._internal_scrollPriceTo(this._private__state, priceScale, event.localY);`)
+      }
       // series.update still performs all DataLayer/time-scale work for every point. Defer
       // redundant pane autoscale and crosshair recalculation until an explicit synchronous batch ends.
       if (match[1] === 'production') {

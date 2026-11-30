@@ -1,10 +1,10 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type RefObject } from 'react'
-import { createChart, ColorType, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, PriceScaleMode } from 'lightweight-charts'
+import { createChart, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, PriceScaleMode } from 'lightweight-charts'
 import type { IChartApi, IRange, ISeriesApi, CandlestickData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts'
 import type { KLineItem, CyqData } from '../types'
 import { calculateCyq } from '../lib/cyqCalc'
 import { useI18n } from '../i18n/I18nProvider'
-import { CHART_COLORS, MA_DEFS, BOLL_COLORS, KDJ_COLORS, RSI_COLORS } from '../lib/chartTheme'
+import { CHART_COLORS, MA_DEFS, BOLL_COLORS, KDJ_COLORS, RSI_COLORS, readChartTheme } from '../lib/chartTheme'
 import { ChartDrawingLayer, createDrawing, drawingPoints, isFreehandDrawing, isSingleDrawing, MAX_DRAWING_POINTS, snapPrice,
   validPosition, type Drawing, type DrawingPoint, type DrawingTool } from '../lib/chartDrawings'
 import { chartBarAt, chartBarIndex, matchingBar, toChartTime, type ChartSync } from '../lib/chartSync'
@@ -20,6 +20,14 @@ import { plotValue } from '../lib/realtime/kernel'
 import type { LiveBasis, LiveRequest } from '../lib/realtime/protocol'
 import { useLiveWorker, type LiveStatus } from '../lib/realtime/useLiveWorker'
 import { bindPriceAxisZoom } from '../lib/priceAxisZoom'
+import { useAppearance } from '../contexts/AppearanceContext'
+
+declare module 'lightweight-charts' {
+  interface HandleScrollOptions {
+    /** Unlock autoscale on vertical plot drags (wired by the renderer patch). */
+    priceDrag?: boolean
+  }
+}
 
 export { toChartTime } from '../lib/chartSync'
 
@@ -134,7 +142,7 @@ export default function KLineChart({
   drawings = EMPTY_DRAWINGS, drawingTool, drawingStart, drawingEnd, drawingAnchors, drawingMeasurement, drawingMagnet = 'weak',
   drawingCursor = 'crosshair', onDrawingStroke, onDrawingRemove, onDrawPoint, onDrawingChange, controls, terminal = false,
   preserveRangeOnAppend = false, viewport, viewportStorage,
-  priceColors = CHART_COLORS, showVolume = true, chartStyle = 'candles', priceScaleMode = PriceScaleMode.Normal, legend, priceLevels,
+  priceColors: palette, showVolume = true, chartStyle = 'candles', priceScaleMode = PriceScaleMode.Normal, legend, priceLevels,
   crosshairSync, comparison, plotPayloads = EMPTY_PLOTS,
   volumeProfile, profileRange, projection, tradingLines, onTradeMove, onVisibleBars, onProfilePick, mainPaneRatio, sessionBreaks,
   chartHost, sharedChart, sharedSlot, sharedCount, onPaneActivate,
@@ -194,6 +202,8 @@ export default function KLineChart({
 
   const chipCanvasRef = useRef<HTMLCanvasElement>(null)
   const drawChipRef = useRef<() => void>(() => {})
+  const { prices } = useAppearance()
+  const priceColors = palette ?? prices
   const dataRef = useRef<KLineItem[]>([])
   const restoreViewport = useRef<ChartViewport | null>(null)
   const live = useRef<{ request: LiveRequest; chart: IChartApi; epoch: string; basis: LiveBasis;
@@ -219,33 +229,25 @@ export default function KLineChart({
     if (!hasData || (shared ? !sharedChart || !mountedCharts.has(sharedChart) : !container)) return
     restoreViewport.current = viewport?.current ?? (viewportKey && viewportBasis ? readViewport(viewportKey, viewportBasis) : null)
 
-    const style = container ? getComputedStyle(container) : null
-    const background = style?.getPropertyValue('--chart-canvas-bg').trim() || CHART_COLORS.bg
-    const gridColor = style?.getPropertyValue('--chart-canvas-grid').trim() || CHART_COLORS.grid
-    const borderColor = style?.getPropertyValue('--chart-canvas-border').trim() || CHART_COLORS.border
-    const textColor = style?.getPropertyValue('--chart-canvas-text').trim() || CHART_COLORS.text
+    const { line: lineColor, average: averageColor, ...appearance } = readChartTheme(container ?? document.documentElement)
     const chart = sharedChart ?? createChart(container!, {
+      ...appearance,
       layout: {
-        background: { type: ColorType.Solid, color: background },
-        textColor,
-        fontFamily: style?.fontFamily,
+        ...appearance.layout,
+        fontFamily: getComputedStyle(container!).fontFamily,
         fontSize: 12,
-        panes: { enableResize: true, separatorColor: borderColor },
-      },
-      grid: {
-        vertLines: { color: gridColor },
-        horzLines: { color: gridColor },
+        panes: { ...appearance.layout.panes, enableResize: true },
       },
       crosshair: { mode: 0, vertLine: { color: '#676767' }, horzLine: { color: '#676767' } },
       timeScale: {
-        borderColor,
+        ...appearance.timeScale,
         timeVisible: !terminal,
         rightOffset: terminal ? 5 : 0,
         enableConflation: terminal && !realtime,
         minBarSpacing: terminal ? .002 : .5,
         conflationThresholdFactor: 2,
       },
-      rightPriceScale: { borderColor, autoScale: true, minimumWidth: terminal ? 58 : 76 },
+      rightPriceScale: { ...appearance.rightPriceScale, autoScale: true, minimumWidth: terminal ? 58 : 76 },
       handleScroll: { mouseWheel: true, pressedMouseMove: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     })
@@ -278,14 +280,14 @@ export default function KLineChart({
 
     const line = { lineWidth: 1 as const, lastValueVisible: false, priceLineVisible: false }
     const closeLine = terminal ? chart.addSeries(LineSeries, {
-      visible: false, color: '#acbbf3', lineWidth: 2, priceLineColor: '#acbbf3',
+      visible: false, color: lineColor, lineWidth: 2, priceLineColor: lineColor,
     }, place) : null
     const maLines = MA_DEFS.map((m) =>
       chart.addSeries(LineSeries, { ...line, color: m.color }, place)
     )
 
     const bollUp = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.up }, place)
-    const bollMid = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.mid, lineStyle: 2 }, place)
+    const bollMid = chart.addSeries(LineSeries, { ...line, color: averageColor, lineStyle: 2 }, place)
     const bollLow = chart.addSeries(LineSeries, { ...line, color: BOLL_COLORS.low }, place)
 
     seriesRef.current = {
@@ -305,8 +307,18 @@ export default function KLineChart({
       if (event.target instanceof Node && pane.getHTMLElement()?.contains(event.target)) activatePane.current?.()
     }
     element.addEventListener('pointerdown', activate, true)
+    function updateTheme() {
+      const { line, average, ...appearance } = readChartTheme(container ?? chart.chartElement())
+      if (!shared) chart.applyOptions(appearance)
+      closeLine?.applyOptions({ color: line, priceLineColor: line })
+      bollMid.applyOptions({ color: average })
+      drawChipRef.current()
+    }
+    const observeTheme = new MutationObserver(updateTheme)
+    observeTheme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     if (shared) {
       return () => {
+        observeTheme.disconnect()
         element.removeEventListener('pointerdown', activate, true)
         if (mountedCharts.has(chart)) {
           indicatorLayers.current?.clear(candle)
@@ -371,23 +383,6 @@ export default function KLineChart({
 
     chart.applyOptions({ width: container!.clientWidth })
     const unbindPriceAxis = terminal ? bindPriceAxisZoom(chart, container!) : undefined
-    const themeRoot = container!.closest('.desktop-workbench')
-    const observeTheme = themeRoot && new MutationObserver(() => {
-      const current = getComputedStyle(container!)
-      const border = current.getPropertyValue('--chart-canvas-border').trim() || CHART_COLORS.border
-      const grid = current.getPropertyValue('--chart-canvas-grid').trim() || CHART_COLORS.grid
-      chart.applyOptions({
-        layout: {
-          background: { type: ColorType.Solid, color: current.getPropertyValue('--chart-canvas-bg').trim() || CHART_COLORS.bg },
-          textColor: current.getPropertyValue('--chart-canvas-text').trim() || CHART_COLORS.text,
-          panes: { separatorColor: border },
-        },
-        grid: { vertLines: { color: grid }, horzLines: { color: grid } },
-        timeScale: { borderColor: border },
-        rightPriceScale: { borderColor: border },
-      })
-    })
-    if (themeRoot && observeTheme) observeTheme.observe(themeRoot, { attributes: true, attributeFilter: ['data-theme'] })
     const ro = new ResizeObserver(() => {
       chart.applyOptions({ width: container!.clientWidth })
       requestAnimationFrame(() => drawChipRef.current())
@@ -645,6 +640,12 @@ export default function KLineChart({
   }, [priceScaleMode, hasData, sharedChart])
 
   useEffect(() => {
+    if (terminal && !shared) chartRef.current?.applyOptions({
+      handleScroll: { priceDrag: !drawingTool && drawingCursor !== 'eraser' && !onProfilePick },
+    })
+  }, [terminal, shared, hasData, drawingTool, drawingCursor, onProfilePick, controls, chartHost, viewportKey, viewportBasis])
+
+  useEffect(() => {
     seriesRef.current.volume?.applyOptions({ visible: showVolume })
   }, [showVolume, hasData, sharedChart])
 
@@ -891,6 +892,7 @@ export default function KLineChart({
 
         const ctx = canvas.getContext('2d')
         if (!ctx) return
+        const { layout, average } = readChartTheme(container)
         ctx.scale(dpr, dpr)
         ctx.clearRect(0, 0, w, mainH)
 
@@ -919,14 +921,14 @@ export default function KLineChart({
           if (barW < 0.5) continue
 
           const isProfit = price < latest
-          ctx.fillStyle = isProfit ? 'rgba(239, 68, 68, 0.55)' : 'rgba(34, 197, 94, 0.45)' // kept as direct rgba for canvas performance
+          ctx.fillStyle = `${isProfit ? priceColors.up : priceColors.down}8c`
           ctx.fillRect(0, y - BAR_H / 2, barW, Math.max(BAR_H, 1))
         }
 
         // Current price line
         const priceY = candleSeries.priceToCoordinate(latest)
         if (priceY !== null && priceY >= 0 && priceY <= mainH) {
-          ctx.strokeStyle = 'rgba(255,255,255,0.7)'
+          ctx.strokeStyle = layout.textColor
           ctx.lineWidth = 1
           ctx.setLineDash([4, 3])
           ctx.beginPath()
@@ -935,7 +937,7 @@ export default function KLineChart({
           ctx.stroke()
           ctx.setLineDash([])
 
-          ctx.fillStyle = '#fff'
+          ctx.fillStyle = layout.textColor
           ctx.font = 'bold 10px monospace'
           ctx.textAlign = 'left'
           ctx.fillText(latest.toFixed(2), 4, priceY - 3)
@@ -945,7 +947,7 @@ export default function KLineChart({
         if (avgCost > 0) {
           const avgY = candleSeries.priceToCoordinate(avgCost)
           if (avgY !== null && avgY >= 0 && avgY <= mainH) {
-            ctx.strokeStyle = '#fbbf24'
+            ctx.strokeStyle = average
             ctx.lineWidth = 1
             ctx.setLineDash([2, 4])
             ctx.beginPath()
@@ -954,7 +956,7 @@ export default function KLineChart({
             ctx.stroke()
             ctx.setLineDash([])
 
-            ctx.fillStyle = '#fbbf24'
+            ctx.fillStyle = average
             ctx.font = '9px monospace'
             ctx.textAlign = 'left'
             ctx.fillText(`成本 ${avgCost.toFixed(2)}`, 4, avgY - 2)
@@ -962,7 +964,7 @@ export default function KLineChart({
         }
 
         // Profit ratio label at bottom
-        ctx.fillStyle = 'rgba(255,255,255,0.6)'
+        ctx.fillStyle = layout.textColor
         ctx.font = '9px sans-serif'
         ctx.textAlign = 'left'
         const pr = displayCyq.profit_ratio ?? 0
@@ -974,7 +976,7 @@ export default function KLineChart({
 
     drawChipRef.current()
     return () => { drawChipRef.current = () => {} }
-  }, [showChip, cyqData, hasData])
+  }, [showChip, cyqData, hasData, priceColors])
 
   // ── Data + Indicator management ──
   function reconcileLive(price: ISeriesApi<'Candlestick'> | ISeriesApi<'Line'>) {
@@ -996,7 +998,7 @@ export default function KLineChart({
     })
     const toVolume = (bar: KLineItem) => ({
       time: (bar.timestamp! / 1000) as UTCTimestamp, value: bar.volume,
-      color: `${bar.close >= bar.open ? priceColors.up : priceColors.down}80`,
+      color: `${bar.close >= bar.open ? priceColors.up : priceColors.down}ad`,
     })
     let stream = live.current
     if (reset) {
@@ -1090,7 +1092,16 @@ export default function KLineChart({
     const s = seriesRef.current
     const chart = chartRef.current
     if (!s.candle || !s.volume || !chart || !data.length) return
-    if (live.current?.request === realtime && live.current?.chart === chart) return
+    if (live.current?.request === realtime && live.current?.chart === chart) {
+      if (dataColors.current !== priceColors) {
+        dataColors.current = priceColors
+        s.volume.setData(dataRef.current.map((bar) => ({
+          time: toChartTime(bar), value: bar.volume,
+          color: `${bar.close >= bar.open ? priceColors.up : priceColors.down}ad`,
+        })))
+      }
+      return
+    }
 
     const previous = dataRef.current
     const changed = previous !== data
@@ -1132,7 +1143,7 @@ export default function KLineChart({
       return {
         time: toChartTime(d),
         value: d.volume,
-        color: `${d.close >= prevClose ? priceColors.up : priceColors.down}80`,
+        color: `${d.close >= prevClose ? priceColors.up : priceColors.down}ad`,
       }
     }
     if (delta) {
@@ -1277,7 +1288,7 @@ export default function KLineChart({
 
   if (shared) return null
   if (error) {
-    return <div className="flex items-center justify-center text-red-400 text-xs py-8" style={{ height }}>{t('stockdetail.chart.dataError')}: {error}</div>
+    return <div className="flex items-center justify-center text-xs py-8" style={{ height, color: 'var(--ui-error)' }}>{t('stockdetail.chart.dataError')}: {error}</div>
   }
   if (!data.length) {
     return <div className="flex items-center justify-center text-text-secondary text-xs py-8" style={{ height }}>{t('stockdetail.chart.noData')}</div>
@@ -1297,7 +1308,7 @@ export default function KLineChart({
           className="absolute right-0 top-0 pointer-events-none z-10"
           width={100}
           height={300}
-          style={{ width: 100, height: 300, backgroundColor: 'rgba(22,22,28,0.85)' }}
+          style={{ width: 100, height: 300, backgroundColor: 'rgb(var(--db-bg-card) / .85)' }}
         />
       )}
 

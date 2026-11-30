@@ -1,9 +1,9 @@
 .drawing-toolbar {
   --drawing-toolbar-width: 52px;
-  --drawing-toolbar-background: var(--desktop-panel, #141414);
-  --drawing-toolbar-foreground: var(--desktop-ink, #d1d4dc);
-  --drawing-toolbar-line: var(--workspace-line, #282828);
-  --drawing-toolbar-selection: var(--workspace-selection, #2a2a2a);
+  --drawing-toolbar-background: var(--desktop-panel, var(--workspace-surface));
+  --drawing-toolbar-foreground: var(--desktop-ink, rgb(var(--db-text)));
+  --drawing-toolbar-line: var(--workspace-line);
+  --drawing-toolbar-selection: var(--workspace-selection);
   --drawing-toolbar-muted: color-mix(in srgb, var(--drawing-toolbar-foreground) 65%, var(--drawing-toolbar-background));
   position: relative;
   z-index: 13;
@@ -153,7 +153,7 @@
 .drawing-toolbar-option span > small { display: block; color: var(--drawing-toolbar-muted); font-size: 10px; }
 .drawing-toolbar-option > svg { flex: none; }
 .drawing-toolbar-option > small { flex: none; color: var(--drawing-toolbar-muted); font-size: 10px; }
-.drawing-toolbar-option.drawing-toolbar-destructive:not(:disabled) { color: #eb6b79; }
+.drawing-toolbar-option.drawing-toolbar-destructive:not(:disabled) { color: var(--ui-error); }
 
 .drawing-toolbar .drawing-toolbar-star {
   width: 29px;
@@ -162,7 +162,7 @@
   color: var(--drawing-toolbar-muted);
 }
 
-.drawing-toolbar .drawing-toolbar-star[aria-pressed="true"] { color: #e2ab47; }
+.drawing-toolbar .drawing-toolbar-star[aria-pressed="true"] { color: var(--ui-warning); }
 .drawing-toolbar-star[aria-pressed="true"] svg { fill: currentColor; }
 
 .drawing-toolbar-favorites {

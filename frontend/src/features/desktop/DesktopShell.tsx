@@ -1,9 +1,10 @@
 import { Activity, useEffect, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
-import { Bot, ChartCandlestick, ChevronDown, CircleHelp, ClipboardPaste, Ellipsis, ListFilter, Minus, PanelsTopLeft, Plus, Settings, X } from 'lucide-react'
+import { Bot, ChartCandlestick, ChevronDown, CircleHelp, ClipboardPaste, Ellipsis, ListFilter, Minus, PanelsTopLeft, Plus, Settings, UserRound, X } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { clearLocalLayout, copyLocalLayout, readWorkspacePreferences } from '../dashboard/workspacePreferences'
 import DesktopHome from './DesktopHome'
-import DesktopSettings from './DesktopSettings'
+import type { SettingsPage } from '../../components/settings/SettingsDrawer'
+import { useAppearance } from '../../contexts/AppearanceContext'
 import DesktopTabMenu, { type TabCommand } from './DesktopTabMenu'
 import { GROUP_COLORS, MAX_TABS, newTab, orderTabs, pageForLink, pageLink, type DesktopPreferences, type DesktopTab,
   type DesktopTabs, type Page, type TabQuote } from './tabs'
@@ -22,7 +23,7 @@ type TabActions = {
 }
 
 export default function DesktopShell({ tabs, setTabs, zoom, preferences, changePreferences, flush, canReopen,
-  onOpenSettings, renderPage, renderNotice }: {
+  onOpenSettings, accountName, renderPage, renderNotice }: {
   tabs: DesktopTabs
   setTabs: Dispatch<SetStateAction<DesktopTabs>>
   zoom: number
@@ -30,19 +31,19 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
   changePreferences: (next: DesktopPreferences) => void
   flush: () => void
   canReopen: boolean
-  onOpenSettings: () => void
+  onOpenSettings: (page: SettingsPage) => void
+  accountName?: string
   renderPage: (tab: DesktopTab & { page: Page }, actions: TabActions) => ReactNode
   renderNotice: (open: (page: Page) => void) => ReactNode
 }) {
   const { t, locale } = useI18n()
+  const { theme } = useAppearance()
   const [dropTarget, setDropTarget] = useState<{ id: string; side: 'before' | 'after' }>()
   const [context, setContext] = useState<{ id: string; left: number; top: number }>()
-  const [settings, setSettings] = useState<'general' | 'tabs'>()
   const [reloads, setReloads] = useState<Record<string, number>>({})
   const [closed, setClosed] = useState<DesktopTab[]>([])
   const [previewZoom, setPreviewZoom] = useState(1)
   const [notice, setNotice] = useState('')
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches)
   const dragging = useRef<string | null>(null)
   const dragCancelled = useRef(false)
   const menu = useRef<HTMLDetailsElement>(null)
@@ -53,15 +54,6 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
   const { symbol, period } = readWorkspacePreferences()
   const recent = primary?.page?.stock ?? symbol
   const recentPeriod = primary?.page?.period ?? period
-  const theme = preferences.theme === 'system' ? (systemDark ? 'dark' : 'light') : preferences.theme
-
-  useEffect(() => {
-    const query = matchMedia('(prefers-color-scheme: dark)')
-    const handle = () => setSystemDark(query.matches)
-    query.addEventListener('change', handle)
-    return () => query.removeEventListener('change', handle)
-  }, [])
-
   useEffect(() => {
     document.getElementById(`desktop-tab-${tabs.active}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [tabs.active])
@@ -234,7 +226,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
         setTabs({ ...tabs, items: orderTabs(tabs.items.map((item) =>
           item.id === tab.id ? { ...item, pinned: item.pinned ? undefined : true } : item)) }); break
       case 'detach': flush(); void bridge?.command('detach', { tab: tab.id }); break
-      case 'title': setSettings('tabs'); break
+      case 'title': onOpenSettings('window'); break
       case 'close': close(tab.id); break
       case 'others': closeTabs(tabs.items.filter((item) => item.id !== tab.id && !item.pinned).map(({ id }) => id)); break
       case 'right': closeTabs(tabs.items.slice(tabs.items.indexOf(tab) + 1).filter((item) => !item.pinned).map(({ id }) => id)); break
@@ -253,7 +245,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
       if ((key === 'w' || key === 'f4') && !event.shiftKey) { event.preventDefault(); close(tabs.active) }
       if (key === 'u' && !event.shiftKey) { event.preventDefault(); duplicate(current) }
       if (key === 'r' && !event.shiftKey) { event.preventDefault(); reload(tabs.active) }
-      if (key === ',' && !event.shiftKey) { event.preventDefault(); setSettings('general') }
+      if (key === ',' && !event.shiftKey) { event.preventDefault(); onOpenSettings('appearance') }
       if (key === 'q' && event.shiftKey && bridge) { event.preventDefault(); flush(); void bridge.command('quit') }
       if (key === 'tab' || key === 'pagedown' || key === 'pageup') {
         event.preventDefault(); step(event.shiftKey || key === 'pageup' ? -1 : 1, true)
@@ -412,6 +404,8 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
               setTabs({ items: [...tabs.items, tab], active: tab.id })
             }
           }}><ListFilter size={17} /></button>
+        <button type="button" className="desktop-chrome-button" aria-label={accountName ? t('settings.account') : t('cloud.signIn')}
+          title={accountName ?? t('account.entry')} onClick={() => onOpenSettings('account')}><UserRound size={17} /></button>
         <details className="desktop-menu" ref={menu} onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false
         }} onKeyDown={(event) => {
@@ -421,7 +415,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
             <Ellipsis size={19} />
           </summary>
           <div className="desktop-menu-items">
-            <button type="button" onClick={() => run(() => setSettings('general'))}><Settings size={16} />{t('terminal.settings')}<kbd>{mod} + ,</kbd></button>
+            <button type="button" onClick={() => run(() => onOpenSettings('appearance'))}><Settings size={16} />{t('terminal.settings')}<kbd>{mod} + ,</kbd></button>
             <button type="button" onClick={() => run(() => addPage())} disabled={tabs.items.length >= MAX_TABS}>
               <Plus size={16} />{t('desktop.newTab')}<kbd>{mod} + T</kbd></button>
             <button type="button" onClick={() => run(newWindow)}><PanelsTopLeft size={16} />{t('desktop.newWindow')}<kbd>{mod} + N</kbd></button>
@@ -476,8 +470,6 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
       channels={contextTab.group === undefined ? undefined : preferences.groups[contextTab.group]}
       setChannel={(key, enabled) => changePreferences({ ...preferences, groups: preferences.groups.map((group, index) =>
         index === contextTab.group ? { ...group, [key]: enabled } : group) })} />}
-    {settings && <DesktopSettings initialTab={settings} preferences={preferences} change={changePreferences}
-      close={() => setSettings(undefined)} openAppSettings={onOpenSettings} />}
     {notice && <div role="status" className="desktop-menu-notice">{notice}<button type="button" aria-label={t('workspace.close')}
       onClick={() => setNotice('')}><X size={16} /></button></div>}
     {renderNotice((page) => openPrimary(page))}

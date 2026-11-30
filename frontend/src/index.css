@@ -1,6 +1,7 @@
 @import './typography.css';
 @import './terminal.css';
 @import './workbench.css';
+@import './components/settings/workspace-settings.css';
 
 @tailwind base;
 @tailwind components;
@@ -19,8 +20,8 @@
     --db-text-muted: 142 142 142;
     --db-accent: 156 170 230;
     --db-accent-light: 196 207 250;
-    --db-up: 242 86 99;
-    --db-down: 35 184 158;
+    --db-up: 0 199 129;
+    --db-down: 255 70 92;
     /* Chart-specific colors */
     --db-chart-bg: 16 16 16;
     --db-chart-grid: 21 21 21;
@@ -30,6 +31,22 @@
     --db-pink: 244 114 182;
     --db-amber: 245 158 11;
     --db-rose: 251 113 133;
+    --ui-hover: color-mix(in srgb, rgb(var(--db-text)) 7%, rgb(var(--db-bg-secondary)));
+    --workspace-line: rgb(var(--db-border));
+    --workspace-accent: rgb(var(--db-accent-light));
+    --workspace-selection: color-mix(in srgb, rgb(var(--db-accent)) 15%, rgb(var(--db-bg-secondary)));
+    --workspace-surface: rgb(var(--db-bg-secondary));
+    --ui-accent-bg: color-mix(in srgb, rgb(var(--db-accent)) 13%, rgb(var(--db-bg-secondary)));
+    --ui-success: #75d8ae;
+    --ui-warning: #f0c17b;
+    --ui-error: #ff9ba5;
+    --chart-canvas-bg: #101010;
+    --chart-canvas-text: #b8b8b8;
+    --chart-canvas-grid: #212121;
+    --chart-canvas-border: #292929;
+    --chart-canvas-line: #acbbf3;
+    --chart-canvas-average: #e7b46e;
+    accent-color: rgb(var(--db-accent));
   }
 
   * {
@@ -48,6 +65,33 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --db-bg: 248 249 251;
+    --db-bg-secondary: 255 255 255;
+    --db-bg-card: 241 244 248;
+    --db-border: 207 215 227;
+    --db-border-light: 223 229 238;
+    --db-text: 29 37 51;
+    --db-text-secondary: 64 78 99;
+    --db-text-muted: 85 99 117;
+    --db-accent: 47 78 165;
+    --db-accent-light: 38 66 147;
+    --db-chart-bg: 255 255 255;
+    --db-chart-grid: 233 237 244;
+    --ui-success: #116b47;
+    --ui-warning: #855417;
+    --ui-error: #a72439;
+    --chart-canvas-bg: #fff;
+    --chart-canvas-text: #40506a;
+    --chart-canvas-grid: #e9edf4;
+    --chart-canvas-border: #d0d8e2;
+    --chart-canvas-line: #3854a5;
+    --chart-canvas-average: #8a5613;
+  }
+
+  :root[data-theme="dark"] { color-scheme: dark; }
+
   #root {
     min-height: 100vh;
   }
@@ -62,29 +106,29 @@
   }
 
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.08);
+    background: rgb(var(--db-text) / .13);
     border-radius: 3px;
   }
 
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.14);
+    background: rgb(var(--db-text) / .22);
   }
 
   ::selection {
     background: rgb(var(--db-accent) / 0.2);
   }
 
-  /* ── Chat panel dark-theme CSS variables ── */
+  /* Shared colors for the chat and sign-in surfaces. */
   .chat-panel {
-    --bg: 24 24 24;
-    --sidebar-bg: 20 20 20;
-    --surface: 34 34 34;
-    --surface-muted: 30 30 30;
-    --border: 46 46 46;
-    --text: 236 236 236;
-    --muted: 167 167 167;
-    --subtle: 146 146 146;
-    --accent: 172 187 243;
+    --bg: var(--db-bg-secondary);
+    --sidebar-bg: var(--db-bg);
+    --surface: var(--db-bg-card);
+    --surface-muted: var(--db-bg-secondary);
+    --border: var(--db-border);
+    --text: var(--db-text);
+    --muted: var(--db-text-secondary);
+    --subtle: var(--db-text-muted);
+    --accent: var(--db-accent-light);
     --accent-fill: 82 98 170;
     --accent-soft: 37 43 57;
     --danger: 248 113 113;
@@ -92,6 +136,12 @@
     font-family: var(--font-sans);
     color: rgb(var(--text));
     background: rgb(var(--bg));
+  }
+
+  :root[data-theme="light"] .chat-panel {
+    --accent-fill: 41 75 158;
+    --accent-soft: 229 236 252;
+    --danger: 167 36 57;
   }
 
   .chat-panel aside {
@@ -133,7 +183,7 @@
   }
 
   .sidebar-scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.10);
+    background: rgb(var(--db-text) / .13);
     background-clip: content-box;
   }
 
@@ -147,12 +197,12 @@
   }
 
   .chat-scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.10);
+    background: rgb(var(--db-text) / .13);
     background-clip: content-box;
   }
 
   .chat-scroll::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.18);
+    background: rgb(var(--db-text) / .22);
     background-clip: content-box;
   }
 
@@ -395,6 +445,15 @@
   .aurora-code .token.regex,
   .aurora-code .token.important,
   .aurora-code .token.variable { color: #fca5a5; }
+
+  :root[data-theme="light"] .aurora-code .token:is(.comment, .prolog, .doctype, .cdata, .punctuation) { color: #536077; }
+  :root[data-theme="light"] .aurora-code .token:is(.property, .tag, .constant, .symbol, .deleted) { color: #00685f; }
+  :root[data-theme="light"] .aurora-code .token:is(.boolean, .number) { color: #875313; }
+  :root[data-theme="light"] .aurora-code .token:is(.selector, .attr-name, .string, .char, .builtin, .inserted) { color: #26652e; }
+  :root[data-theme="light"] .aurora-code .token:is(.operator, .entity, .url, .atrule, .attr-value, .keyword),
+  :root[data-theme="light"] .aurora-code :is(.language-css, .style) .token.string { color: #65428e; }
+  :root[data-theme="light"] .aurora-code .token:is(.function, .class-name) { color: #184e91; }
+  :root[data-theme="light"] .aurora-code .token:is(.regex, .important, .variable) { color: #973a4b; }
 
   /* ── Keyframes ── */
   @keyframes aurora-bg-flow {

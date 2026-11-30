@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
-import { createChart, ColorType, LineSeries, HistogramSeries, type IChartApi, type ISeriesApi, type IPriceLine, type Time } from 'lightweight-charts'
+import { createChart, LineSeries, HistogramSeries, type IChartApi, type ISeriesApi, type IPriceLine, type Time } from 'lightweight-charts'
 import type { MinuteBar } from '../types'
 import { useI18n } from '../i18n/I18nProvider'
-import { CHART_COLORS } from '../lib/chartTheme'
+import { readChartTheme } from '../lib/chartTheme'
+import { useAppearance } from '../contexts/AppearanceContext'
 
 interface Props {
   data: MinuteBar[]
@@ -43,22 +44,20 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
 
   // ── Create chart ──
   useEffect(() => {
-    if (!containerRef.current) return
+    const element = containerRef.current
+    if (!element) return
 
-    const chart = createChart(containerRef.current, {
+    const { line, average, ...appearance } = readChartTheme(element)
+    const chart = createChart(element, {
+      ...appearance,
       height,
       layout: {
-        background: { type: ColorType.Solid, color: CHART_COLORS.bgSecondary },
-        textColor: CHART_COLORS.textSecondary,
-        fontFamily: getComputedStyle(containerRef.current).fontFamily,
-      },
-      grid: {
-        vertLines: { color: CHART_COLORS.border },
-        horzLines: { color: CHART_COLORS.border },
+        ...appearance.layout,
+        fontFamily: getComputedStyle(element).fontFamily,
       },
       crosshair: { mode: 0 },
       timeScale: {
-        borderColor: CHART_COLORS.border,
+        ...appearance.timeScale,
         timeVisible: true,
         secondsVisible: false,
         tickMarkFormatter: (time: unknown) => {
@@ -67,21 +66,20 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
           return KEY_TIMES.has(t) ? t : ''
         },
       },
-      rightPriceScale: { borderColor: CHART_COLORS.border },
       leftPriceScale: { visible: false },
       handleScroll: { mouseWheel: true, pressedMouseMove: true },
       handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
     })
 
     const priceSeries = chart.addSeries(LineSeries, {
-      color: CHART_COLORS.white,
+      color: line,
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     })
 
     const avgSeries = chart.addSeries(LineSeries, {
-      color: CHART_COLORS.amber,
+      color: average,
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
@@ -131,8 +129,8 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
 
         el.innerHTML = [
           `<span class="text-accent-blue">${hoverTime}</span>`,
-          `<span class="ml-1.5">价格 <span style="color:${CHART_COLORS.white}">${nearest.price.toFixed(2)}</span></span>`,
-          `<span class="ml-1.5">均价 <span style="color:${CHART_COLORS.amber}">${nearest.avg_price.toFixed(2)}</span></span>`,
+          `<span class="ml-1.5">价格 <span style="color:var(--chart-canvas-line)">${nearest.price.toFixed(2)}</span></span>`,
+          `<span class="ml-1.5">均价 <span style="color:var(--chart-canvas-average)">${nearest.avg_price.toFixed(2)}</span></span>`,
           `<span class="ml-1.5 ${up ? 'text-up' : 'text-down'}">${up ? '+' : ''}${chg.toFixed(2)}%</span>`,
         ].join('')
         el.style.display = 'block'
@@ -144,10 +142,19 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
     const ro = new ResizeObserver(() => {
       if (containerRef.current) chart.applyOptions({ width: containerRef.current.clientWidth })
     })
-    ro.observe(containerRef.current)
+    ro.observe(element)
+    const themeObserver = new MutationObserver(() => {
+      const { line, average, ...appearance } = readChartTheme(element)
+      chart.applyOptions(appearance)
+      priceSeries.applyOptions({ color: line })
+      avgSeries.applyOptions({ color: average })
+      prevCloseLineRef.current?.applyOptions({ color: appearance.layout.textColor })
+    })
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
 
     return () => {
       ro.disconnect()
+      themeObserver.disconnect()
       chart.remove()
       chartRef.current = null
       priceSeriesRef.current = null
@@ -158,13 +165,14 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
     }
   }, [height])
 
+  const { prices } = useAppearance()
   // ── Update data ──
   useEffect(() => {
     const chart = chartRef.current
     const priceSeries = priceSeriesRef.current
     const avgSeries = avgSeriesRef.current
     const volSeries = volSeriesRef.current
-    if (!chart || !priceSeries || !avgSeries || !volSeries || !data.length) return
+    if (!chart || !priceSeries || !avgSeries || !volSeries) return
 
     dataRef.current = data
     prevCloseRef.current = prevClose
@@ -175,10 +183,10 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       prevCloseLineRef.current = null
     }
 
-    if (prevClose > 0) {
+    if (data.length && prevClose > 0) {
       prevCloseLineRef.current = priceSeries.createPriceLine({
         price: prevClose,
-        color: CHART_COLORS.textSecondary,
+        color: chart.options().layout.textColor,
         lineWidth: 1,
         lineStyle: 2,
         axisLabelVisible: true,
@@ -203,9 +211,15 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       return {
         time: toTimestamp(displayDate, bar.time) as Time,
         value: bar.volume,
-        color: bar.price >= prevPrice ? CHART_COLORS.upTransparent : CHART_COLORS.downTransparent,
+        color: `${bar.price >= prevPrice ? prices.up : prices.down}ad`,
       }
     }))
+
+    if (!data.length) {
+      initialFitDoneRef.current = false
+      if (tooltipRef.current) tooltipRef.current.style.display = 'none'
+      return
+    }
 
     const dataSetId = `${displayDate}:${data[0]?.time ?? ''}`
     if (!initialFitDoneRef.current || lastDataSetRef.current !== dataSetId) {
@@ -213,7 +227,7 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       initialFitDoneRef.current = true
       lastDataSetRef.current = dataSetId
     }
-  }, [data, prevClose, displayDate, height, t])
+  }, [data, prevClose, displayDate, height, t, prices])
 
   const hasData = data.length > 0
   const latest = hasData ? data[data.length - 1] : null
@@ -237,8 +251,8 @@ export default function MinuteChart({ data, prevClose, date, height = 420 }: Pro
       {hasData && (
         <div className="absolute top-2 left-3 z-10 flex items-center gap-3 text-[10px]">
           <span className="text-text-secondary">{displayDate}</span>
-          <span style={{ color: CHART_COLORS.white }}>{t('stockdetail.quote.price')} {latest!.price.toFixed(2)}</span>
-          <span style={{ color: CHART_COLORS.amber }}>{t('stockdetail.quote.avgPrice')} {latest!.avg_price.toFixed(2)}</span>
+          <span style={{ color: 'var(--chart-canvas-line)' }}>{t('stockdetail.quote.price')} {latest!.price.toFixed(2)}</span>
+          <span style={{ color: 'var(--chart-canvas-average)' }}>{t('stockdetail.quote.avgPrice')} {latest!.avg_price.toFixed(2)}</span>
           <span className={`font-medium ${color}`}>
             {change >= 0 ? '+' : ''}{change.toFixed(2)}%
           </span>

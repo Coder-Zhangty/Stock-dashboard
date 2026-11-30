@@ -45,20 +45,22 @@ export default function SectorBoard({ onSelectStock }: Props) {
       <div className="flex gap-1 px-3 py-1.5 border-b border-border-color">
         <button
           onClick={() => setType('industry')}
+          aria-pressed={type === 'industry'}
           className={`px-2 py-0.5 text-[10px] rounded ${
             type === 'industry'
-              ? 'bg-accent-blue text-white'
-              : 'text-text-secondary hover:text-text-primary bg-bg-primary'
+              ? 'bg-[var(--workspace-selection)] text-[var(--workspace-accent)]'
+              : 'text-text-secondary hover:text-text-primary hover:bg-[var(--ui-hover)]'
           }`}
         >
           {t('dashboard.sectors.industry')}
         </button>
         <button
           onClick={() => setType('concept')}
+          aria-pressed={type === 'concept'}
           className={`px-2 py-0.5 text-[10px] rounded ${
             type === 'concept'
-              ? 'bg-accent-blue text-white'
-              : 'text-text-secondary hover:text-text-primary bg-bg-primary'
+              ? 'bg-[var(--workspace-selection)] text-[var(--workspace-accent)]'
+              : 'text-text-secondary hover:text-text-primary hover:bg-[var(--ui-hover)]'
           }`}
         >
           {t('dashboard.sectors.concept')}

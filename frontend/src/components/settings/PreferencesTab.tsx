@@ -22,10 +22,10 @@ export default function PreferencesTab() {
   return (
     <div className="space-y-5 overflow-y-auto">
       {/* Memory */}
-      <div className="rounded-xl border border-white/5 bg-white/[0.03] p-4">
+      <div className="rounded-xl border border-border-color bg-bg-card p-4">
         <p className="text-sm font-medium text-text-primary">Memory</p>
         <p className="mt-1 text-xs text-text-secondary">{t('chat.memoryDesc')}</p>
-        <div className="mt-3 flex items-center justify-between rounded-lg bg-white/[0.06] px-3 py-2">
+        <div className="mt-3 flex items-center justify-between rounded-lg bg-bg-secondary px-3 py-2">
           <span className="text-xs text-text-primary">{t('chat.enableMemory')}</span>
           <button
             type="button"
@@ -53,12 +53,12 @@ export default function PreferencesTab() {
             <p className="text-xs text-text-secondary">{t('chat.noMemories')}</p>
           ) : (
             memories.map((memory) => (
-              <div key={memory.id} className="rounded-lg bg-white/[0.06] px-3 py-2">
+              <div key={memory.id} className="rounded-lg bg-bg-secondary px-3 py-2">
                 <div className="flex items-start justify-between gap-2">
                   <p className="text-xs text-text-primary">{memory.content}</p>
                   <button
                     onClick={() => removeMemory(memory.id)}
-                    className="p-0.5 rounded text-text-secondary hover:text-red-400 transition shrink-0"
+                    className="p-0.5 rounded text-text-secondary hover:text-[var(--ui-error)] transition shrink-0"
                   >
                     <Trash2 size={12} />
                   </button>
@@ -70,7 +70,7 @@ export default function PreferencesTab() {
       </div>
 
       {/* Tone & Style */}
-      <div className="rounded-xl border border-white/5 bg-white/[0.03] p-4">
+      <div className="rounded-xl border border-border-color bg-bg-card p-4">
         <p className="text-sm font-medium text-text-primary">{t('chat.toneStyle')}</p>
         <div className="mt-3 flex flex-wrap gap-1.5">
           {tones.map((tone) => (
@@ -85,7 +85,7 @@ export default function PreferencesTab() {
               className={`rounded-full px-3 py-1 text-xs transition ${
                 tone.id === preferences?.toneStyle
                   ? 'bg-accent-blue/20 text-accent-blue'
-                  : 'bg-white/[0.06] text-text-secondary hover:text-text-primary'
+                  : 'bg-bg-secondary text-text-secondary hover:text-text-primary'
               }`}
             >
               {t(tone.labelKey)}
@@ -132,7 +132,7 @@ export default function PreferencesTab() {
             type="button"
             onClick={savePreferences}
             disabled={!preferences || saving}
-            className="rounded-full bg-accent-blue px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 transition"
+            className="rounded-full bg-accent-blue/15 px-4 py-1.5 text-xs font-medium text-[var(--workspace-accent)] hover:bg-accent-blue/25 disabled:opacity-50 transition"
           >
             {saving ? t('chat.saving') : t('chat.savePreferences')}
           </button>

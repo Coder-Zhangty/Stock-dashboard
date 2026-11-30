@@ -17,6 +17,8 @@ import type { ScanMatch, ScanSelection } from './types/research'
 import type { IndicatorPreferences } from './types/indicator'
 import { pageForLink, type Page, type TabQuote } from './features/desktop/tabs'
 import { useDesktopTabs } from './features/desktop/useDesktopTabs'
+import { AppearanceProvider } from './contexts/AppearanceContext'
+import type { SettingsPage } from './components/settings/SettingsDrawer'
 
 const StockDetail = lazy(() => import('./features/dashboard/StockDetail'))
 const ChartWorkspace = lazy(() => import('./features/dashboard/ChartWorkspace'))
@@ -62,7 +64,7 @@ function WorkspaceNotice({ open }: { open: (page: Page) => void }) {
 }
 
 function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession, logout, authLoading,
-  onOpenSettings, desktop }: {
+  onOpenSettings, onOpenAccount, desktop }: {
   page: Page
   setPage: (page: Page) => void
   chatOpen: boolean
@@ -72,6 +74,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
   logout: () => Promise<void>
   authLoading: boolean
   onOpenSettings: () => void
+  onOpenAccount: () => void
   desktop?: { id: string; localTab?: string; setPeriod: (period: string) => void; setQuote: (quote?: TabQuote) => void;
     openHome: () => void; openPrimary?: () => void; crosshair: boolean }
 }) {
@@ -115,7 +118,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
             initialPanel={page.initialPanel} initialKnowledge={page.initialKnowledge}
             localTab={desktop?.localTab} onPeriodChange={desktop?.setPeriod} openPrimary={desktop?.openPrimary}
             onOpenHome={desktop?.openHome} onQuoteChange={desktop?.setQuote} desktopTab={desktop?.id} syncAcrossWindows={desktop?.crosshair}
-            session={session} logout={logout}
+            session={session} logout={logout} onOpenAccount={onOpenAccount}
             scanRows={scanSelection?.rows} onScanSymbol={(row) => { if (scanSelection) openScanned(scanSelection, row) }}
             chatPanel={chat} onCloseChat={closeChat} onToggleChat={toggleChat}
             onOpenDetails={() => setPage({ view: 'detail', stock })} onOpenScreener={(scanIndicator) => setPage({ view: 'screener', stock, scanIndicator })}
@@ -133,7 +136,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
     <>
       {desktop ? content : <Layout view={view === 'screener' ? 'screener' : 'chart'}
         onNavigate={(next) => setPage({ view: next, stock })}
-        onOpenChat={toggleChat} onOpenSettings={onOpenSettings}>{content}</Layout>}
+        onOpenChat={toggleChat} onOpenSettings={onOpenSettings} onOpenAccount={onOpenAccount} accountName={session?.name}>{content}</Layout>}
       {view !== 'chart' && chat}
     </>
   )
@@ -141,7 +144,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
 
 function App() {
   const { session, acceptSession, logout, isLoading } = useAuth()
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settings, setSettings] = useState<SettingsPage>()
   const [launch] = useState(() => {
     const url = new URL(location.href)
     const alert = pageForAlert(url)
@@ -155,14 +158,17 @@ function App() {
   const [page, setPage] = useState(launch.page)
   const [chatOpen, setChatOpen] = useState(launch.chatOpen)
   const desktop = useDesktopTabs(launch.desktop, launch.entry)
-  const props = { session, acceptSession, logout, authLoading: isLoading, onOpenSettings: () => setSettingsOpen(true) }
+  const props = { session, acceptSession, logout, authLoading: isLoading, onOpenSettings: () => setSettings('appearance'),
+    onOpenAccount: () => setSettings('account') }
 
   return (
     <ErrorBoundary>
+      <AppearanceProvider desktopTheme={launch.desktop ? desktop.preferences.theme : undefined}
+        changeDesktopTheme={(theme) => desktop.changePreferences({ ...desktop.preferences, theme })}>
       <ChatProvider key={session?.userId ?? 'guest'} session={session}>
         <CloudWorkspaceProvider userId={session?.userId ?? null}>
           {launch.desktop ? <Suspense fallback={<StockDetailFallback />}>
-            <DesktopShell {...desktop} onOpenSettings={props.onOpenSettings}
+            <DesktopShell {...desktop} onOpenSettings={setSettings} accountName={session?.name}
               renderNotice={(open) => <WorkspaceNotice open={open} />}
               renderPage={(tab, actions) => <AppInner {...props} page={tab.page} setPage={actions.setPage}
                 chatOpen={!!tab.chatOpen} setChatOpen={actions.setChatOpen}
@@ -173,11 +179,14 @@ function App() {
             <AppInner {...props} page={page} setPage={setPage} chatOpen={chatOpen} setChatOpen={setChatOpen} />
             <WorkspaceNotice open={setPage} />
           </>}
-          <Suspense fallback={null}>
-            <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-          </Suspense>
+          {settings && <Suspense fallback={null}>
+            <SettingsDrawer page={settings} setPage={setSettings} close={() => setSettings(undefined)}
+              session={session} acceptSession={acceptSession} logout={logout} authLoading={isLoading}
+              desktop={launch.desktop ? desktop : undefined} />
+          </Suspense>}
         </CloudWorkspaceProvider>
       </ChatProvider>
+      </AppearanceProvider>
     </ErrorBoundary>
   )
 }

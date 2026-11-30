@@ -9,8 +9,8 @@
   --knowledge-chart-bg: var(--chart-canvas-bg, rgb(var(--db-chart-bg)));
   --knowledge-chart-grid: var(--chart-canvas-grid, #272727);
   --knowledge-chart-text: var(--knowledge-muted);
-  --knowledge-price-up: var(--workspace-up, #56b9aa);
-  --knowledge-price-down: var(--workspace-down, #e87c8e);
+  --knowledge-price-up: rgb(var(--db-up));
+  --knowledge-price-down: rgb(var(--db-down));
   --knowledge-level-entry: #7ccebd;
   --knowledge-level-stop: #f092a0;
   --knowledge-study-1: #e7b46e;
@@ -21,7 +21,6 @@
   width: min(68rem, calc(100% - 2rem));
   max-height: calc(100dvh - 2rem);
   margin: auto;
-  color-scheme: dark;
   color: var(--knowledge-text);
   background: var(--knowledge-panel);
   border: 1px solid var(--knowledge-line);
@@ -30,7 +29,7 @@
   overflow: hidden;
   font-size: 13px;
 }
-.desktop-workbench[data-theme="light"] .knowledge-dialog {
+:root[data-theme="light"] .knowledge-dialog {
   --knowledge-chart-grid: var(--chart-canvas-grid, #eff0f2);
   --knowledge-level-entry: #087460;
   --knowledge-level-stop: #b32e45;
@@ -39,11 +38,10 @@
   --knowledge-study-3: #0c747c;
   --knowledge-study-4: #a8346c;
   --knowledge-study-5: #587228;
-  color-scheme: light;
   box-shadow: 0 24px 75px #22283450;
 }
 .knowledge-dialog::backdrop { background: #000a; }
-.desktop-workbench[data-theme="light"] .knowledge-dialog::backdrop { background: #151b254f; }
+:root[data-theme="light"] .knowledge-dialog::backdrop { background: #151b254f; }
 .knowledge-shell { display: grid; grid-template-rows: auto minmax(0, 1fr); height: min(54rem, calc(100dvh - 2rem - 2px)); }
 .knowledge-shell > header, .knowledge-actions, .micro-animation-header {
   display: flex;

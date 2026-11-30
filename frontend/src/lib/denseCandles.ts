@@ -97,7 +97,7 @@ export class DenseCandles implements ISeriesPrimitive {
           }
           if (this.showVolume && maxVolume && value.volume) {
             const height = value.volume / maxVolume * mediaSize.height * .22
-            context.fillStyle = `${color}80`
+            context.fillStyle = `${color}ad`
             context.fillRect(x, mediaSize.height - height, 1, height)
           }
         }

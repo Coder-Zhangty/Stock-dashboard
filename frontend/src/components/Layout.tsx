@@ -1,5 +1,5 @@
 import { type ReactNode, useState, useEffect } from 'react'
-import { Activity, Bot, ChartCandlestick, CircleHelp, ListFilter, Settings } from 'lucide-react'
+import { Activity, Bot, ChartCandlestick, CircleHelp, ListFilter, Settings, UserRound } from 'lucide-react'
 import { useI18n } from '../i18n/I18nProvider'
 
 const marketClock = new Intl.DateTimeFormat('en-GB', {
@@ -25,9 +25,11 @@ interface Props {
   onNavigate: (view: Props['view']) => void
   onOpenChat: () => void
   onOpenSettings: () => void
+  onOpenAccount: () => void
+  accountName?: string
 }
 
-export default function Layout({ children, view, onNavigate, onOpenChat, onOpenSettings }: Props) {
+export default function Layout({ children, view, onNavigate, onOpenChat, onOpenSettings, onOpenAccount, accountName }: Props) {
   const { t } = useI18n()
 
   return (
@@ -55,6 +57,10 @@ export default function Layout({ children, view, onNavigate, onOpenChat, onOpenS
             </button>
             <button type="button" onClick={onOpenSettings} className="terminal-icon-button terminal-icon-plain" aria-label={t('terminal.settings')} title={t('terminal.settings')}>
               <Settings size={17} />
+            </button>
+            <button type="button" onClick={onOpenAccount} className="terminal-account-button"
+              aria-label={accountName ? t('settings.account') : t('cloud.signIn')} title={accountName ?? t('account.entry')}>
+              <UserRound size={16} aria-hidden="true" /><span>{accountName ?? t('cloud.signIn')}</span>
             </button>
           </div>
         </div>

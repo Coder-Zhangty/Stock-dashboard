@@ -8,7 +8,8 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { useToast } from '../../components/Toast'
 import { useChatContext } from '../../contexts/ChatContext'
 import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
-import { TRADING_COLORS } from '../../lib/chartTheme'
+import { useAppearance } from '../../contexts/AppearanceContext'
+import MarketColorSettings from '../../components/settings/MarketColorSettings'
 import { createDrawing, drawingPointCount, isFreehandDrawing, validPosition, type DrawingPoint, type DrawingTool } from '../../lib/chartDrawings'
 import { ChartSync, normalizedComparisons, type ChartCursor } from '../../lib/chartSync'
 import type { MarketContext } from '../../types'
@@ -62,6 +63,7 @@ interface Props {
   onChatWithAI: (context: MarketContext) => void
   chatPanel: ReactNode
   onToggleChat: () => void
+  onOpenAccount: () => void
   onCloseChat: () => void
   scanRows?: ScanMatch[]
   onScanSymbol: (row: ScanMatch) => void
@@ -76,10 +78,6 @@ interface Props {
   syncAcrossWindows?: boolean
 }
 
-const PRICE_COLORS = { up: TRADING_COLORS.teal, down: TRADING_COLORS.red }
-const RED_UP_COLORS = { up: PRICE_COLORS.down, down: PRICE_COLORS.up }
-const DESKTOP_PRICE_COLORS = { up: '#089981', down: '#f23645' }
-const DESKTOP_RED_UP_COLORS = { up: DESKTOP_PRICE_COLORS.down, down: DESKTOP_PRICE_COLORS.up }
 const DESKTOP_PANEL_ORDER: WorkspacePanel[] = ['watchlist', 'alerts', 'objects', 'research', 'radar', 'micro', 'events', 'news', 'studio', 'scan', 'trading']
 const DESKTOP_PANELS = DESKTOP_PANEL_ORDER.map((key) => ({
   key, icon: key === 'watchlist' ? Bookmark : key === 'alerts' ? AlarmClock : WORKSPACE_PANELS.find((panel) => panel.key === key)!.icon,
@@ -104,6 +102,7 @@ const paneSettings = (pane: NonNullable<WorkspaceLayout['panes'][number]>): Pane
 export default function ChartWorkspace(props: Props) {
   const { symbol, initialPeriod, chatPanel, localTab, onPeriodChange, desktopTab } = props
   const { t } = useI18n()
+  const { prices, migrateRedUp } = useAppearance()
   const { userId } = useChatContext()
   const cloud = useCloudWorkspace()
   const studioLibrary = useIndicatorStudio(userId)
@@ -160,6 +159,7 @@ export default function ChartWorkspace(props: Props) {
     setAdjustment(main.adjustment)
     setChartStyle(snapshot.chart_style)
     setRedUp(snapshot.red_up)
+    if (snapshot.red_up) migrateRedUp()
     setShowVolume(snapshot.show_volume)
     setGrid({ count: PANES_BY_GRID[snapshot.layout_grid], crosshair: snapshot.crosshair, linked: snapshot.symbol_link,
       sharedAxis: snapshot.shared_time_axis === true,
@@ -234,10 +234,9 @@ export default function ChartWorkspace(props: Props) {
 
   return (
     <CanvasAgentContext.Provider value={canvasAgent}>
-    <section className="workspace" aria-label={t('chart.workspace')} data-focus={focusMode && !chatPanel && cutoff == null} data-red-up={redUp}>
+    <section className="workspace" aria-label={t('chart.workspace')} data-focus={focusMode && !chatPanel && cutoff == null}>
       {cutoff !== null ? <ReplayWorkspace key={`${symbolKey}:${cutoff}`} symbol={symbol} timeframe={toTimeframe(actualPeriod)}
-        cutoff={cutoff} adjustment={replay?.adjustment} prices={props.onOpenHome
-          ? (redUp ? DESKTOP_RED_UP_COLORS : DESKTOP_PRICE_COLORS) : (redUp ? RED_UP_COLORS : PRICE_COLORS)}
+        cutoff={cutoff} adjustment={replay?.adjustment} prices={prices}
         preferences={indicatorPreferences} onIndicator={onIndicator}
         close={() => setReplay(null)} /> :
          <WorkspaceChart key={symbolKey} {...props} layoutName={layoutName} period={actualPeriod} onPeriod={setPeriod} grid={grid} setGrid={setGrid}
@@ -249,7 +248,7 @@ export default function ChartWorkspace(props: Props) {
             ...previous, [entry.manifest.indicator_id]: { enabled: true, params: {}, colors: {} },
           }))
         }}
-        redUp={redUp} setRedUp={setRedUp} chartStyle={chartStyle} setChartStyle={setChartStyle}
+         chartStyle={chartStyle} setChartStyle={setChartStyle}
         panel={panel} setPanel={setPanel} focusMode={focusMode && !chatPanel}
         research={research} setResearch={setResearch}
           paneLimit={userId && !localTab ? layout.maxPanes : 8} primaryRatio={primaryRatio} setPrimaryRatio={setPrimaryRatio}
@@ -257,7 +256,7 @@ export default function ChartWorkspace(props: Props) {
           openCloud={() => setCloudOpen(true)} cloudStatus={userId && !localTab ? layout.status : undefined}
          setFocusMode={setFocusMode} pickerOpen={pickerOpen} setPickerOpen={setPickerOpen} />}
        {cloudOpen && <CloudWorkspacePanel session={props.session} logout={props.logout} layout={layout} openPrimary={props.openPrimary}
-        close={() => setCloudOpen(false)} signIn={props.onToggleChat} instrument={symbol.expression ? null : {
+         close={() => setCloudOpen(false)} signIn={props.onOpenAccount} instrument={symbol.expression ? null : {
           code: symbol.code, market: symbol.market, name: cloud.assets?.watch_groups.flatMap((group) => group.items)
             .find((item) => item.code === symbol.code)?.name ?? symbol.code,
           added_at: new Date().toISOString(), notes: '',
@@ -277,8 +276,6 @@ interface ChartProps extends Props {
   onReplay: (cutoff: number, adjustment?: Adjustment) => void
   studioLibrary: ReturnType<typeof useIndicatorStudio>
   onIndicatorInstalled: (entry: GeneratedSummary) => void
-  redUp: boolean
-  setRedUp: (value: boolean) => void
   chartStyle: ChartStyle
   setChartStyle: (style: ChartStyle) => void
   panel: WorkspacePanel | null
@@ -303,7 +300,7 @@ interface ChartProps extends Props {
 }
 
 function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener, onChatWithAI, period, onPeriod,
-  showVolume, setShowVolume, indicatorPreferences, onIndicator, onReplay, studioLibrary, onIndicatorInstalled, redUp, setRedUp, chartStyle, setChartStyle,
+  showVolume, setShowVolume, indicatorPreferences, onIndicator, onReplay, studioLibrary, onIndicatorInstalled, chartStyle, setChartStyle,
   panel, setPanel, focusMode, setFocusMode, pickerOpen, setPickerOpen, chatPanel, onToggleChat, onCloseChat, research, setResearch, grid, setGrid,
   scanRows, onScanSymbol, paneLimit, primaryRatio, setPrimaryRatio, adjustment, setAdjustment, setPrimaryPreferences, openCloud, cloudStatus,
   chartRequest, initialKnowledge, onOpenHome, onQuoteChange, layoutName, syncAcrossWindows, desktopTab }: ChartProps) {
@@ -457,7 +454,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
     window.addEventListener('keydown', openIndicators)
     return () => window.removeEventListener('keydown', openIndicators)
   }, [targetPane])
-  const colors = onOpenHome ? (redUp ? DESKTOP_RED_UP_COLORS : DESKTOP_PRICE_COLORS) : (redUp ? RED_UP_COLORS : PRICE_COLORS)
+  const { prices: colors } = useAppearance()
   const [comparePicker, setComparePicker] = useState(false)
   const [compared, setCompared] = useState<WorkspaceSymbol[]>([])
   const compareA = useWorkspaceSeries(compared[0] ?? null, period)
@@ -805,7 +802,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
               <SlidersHorizontal size={17} />
             </summary>
             <div className="workspace-menu-content workspace-menu-right">
-               <label><input type="checkbox" checked={redUp} onChange={(event) => setRedUp(event.target.checked)} />{t('workspace.redUp')}</label>
+                <MarketColorSettings compact />
                <label className="studio-field">{t('cloud.paneRatio')}<input type="range" min=".45" max=".9" step=".01" value={primaryRatio}
                  onChange={(event) => setPrimaryRatio(Number(event.target.value))} /></label>
               {canAdjust && <label>{t('research.adjustment')}

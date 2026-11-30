@@ -63,7 +63,7 @@ function FAB({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className="fixed bottom-4 right-4 z-30 grid h-11 w-11 place-items-center rounded-xl border border-[#4e80b9] bg-[#25466e] text-[#dbeaff] shadow-lg shadow-black/30 transition-colors hover:bg-[#345d8e] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-blue"
+      className="fixed bottom-4 right-4 z-30 grid h-11 w-11 place-items-center rounded-xl border border-border-color bg-[var(--ui-accent-bg)] text-[var(--workspace-accent)] shadow-lg shadow-black/30 transition-colors hover:bg-[var(--workspace-selection)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-blue"
       title="AI助手"
     >
       <Bot size={21} />
@@ -270,7 +270,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
               onClick={() => setShowConversations(!showConversations)}
               aria-label={t('workspace.aiHistory')}
               aria-expanded={showConversations}
-              className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]"
+              className="p-1 rounded hover:bg-[var(--ui-hover)] text-[rgb(var(--subtle))]"
             >
               {showConversations ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
             </button>}
@@ -279,10 +279,10 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
             </span>
             {inChat && <ContextIndicator context={ctx.marketContext} />}
           </div>
-          {inChat && <button type="button" onClick={handleNewChat} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]" aria-label={t('chat.newChat')} title={t('chat.newChat')}>
+          {inChat && <button type="button" onClick={handleNewChat} className="p-1 rounded hover:bg-[var(--ui-hover)] text-[rgb(var(--subtle))]" aria-label={t('chat.newChat')} title={t('chat.newChat')}>
             <Plus size={14} />
           </button>}
-          <button onClick={onClose} aria-label={t('workspace.closePanel')} className="p-1 rounded hover:bg-white/10 text-[rgb(var(--subtle))]">
+          <button onClick={onClose} aria-label={t('workspace.closePanel')} className="p-1 rounded hover:bg-[var(--ui-hover)] text-[rgb(var(--subtle))]">
             <X size={14} />
           </button>
         </div>
@@ -301,7 +301,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
             {ctx.conversations.map((conv) => (
               <div
                 key={conv.id}
-                className={`flex items-center gap-2 px-4 hover:bg-white/5 text-xs ${
+                className={`flex items-center gap-2 px-4 hover:bg-[var(--ui-hover)] text-xs ${
                   conv.id === conversation?.id ? 'bg-[rgb(var(--surface))] text-[rgb(var(--text))]' : 'text-[rgb(var(--muted))]'
                 }`}
               >
@@ -314,7 +314,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
                   type="button"
                   onClick={() => ctx.deleteConversation(conv.id)}
                   aria-label={`${t('workspace.aiDeleteChat')}: ${conv.title}`}
-                  className="p-0.5 rounded hover:bg-red-500/20 text-[rgb(var(--muted))] hover:text-red-400"
+                  className="p-0.5 rounded hover:bg-red-500/10 text-[rgb(var(--muted))] hover:text-[var(--ui-error)]"
                 >
                   <Trash2 size={12} />
                 </button>
