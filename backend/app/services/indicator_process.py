@@ -99,6 +99,12 @@ async def run_indicator(code: str, rows: dict, params: dict, outputs: dict, sess
                 sys.executable, "-I", str(WORKER), cwd=str(WORKER.parent), env=env, limit=OUTPUT_LIMIT + 2,
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             ))
+            try:
+                ready = await asyncio.wait_for(worker.process.stdout.readline(), timeout=10)
+            except TimeoutError as exc:
+                raise SandboxTimeout("Indicator worker initialization timed out") from exc
+            if ready != b'{"ready":true}\n' and ready != b'{"ready":true}\r\n':
+                raise SandboxError("Indicator worker initialization failed")
         try:
             stdout = await asyncio.wait_for(exchange(worker.process, request), timeout=timeout)
         except TimeoutError as exc:

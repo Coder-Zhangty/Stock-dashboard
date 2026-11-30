@@ -1,0 +1,51 @@
+.active-studies {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  order: 4;
+  color: var(--desktop-ink, #eee);
+  pointer-events: auto;
+}
+.workspace-chart-legend .active-studies { flex-basis: 100%; }
+.active-study {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: 24px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 4px;
+  background: var(--workspace-surface, #181818);
+}
+.active-study > span { overflow: hidden; max-width: 120px; padding: 0 4px 0 6px; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.active-study[data-hidden="true"] > span { opacity: .58; text-decoration: line-through; }
+.active-study button, .active-study-more summary { display: inline-flex; height: 22px; min-width: 22px; align-items: center; justify-content: center; gap: 4px; border-radius: 3px; cursor: pointer; }
+.active-study button:hover, .active-study-more summary:hover { background: var(--workspace-selection, #333); }
+.active-study button:last-child:hover { color: #f23645; }
+.active-study-more { position: relative; }
+.active-study-more summary { padding-inline: 5px; list-style: none; background: var(--workspace-surface, #181818); }
+.active-study-more summary::-webkit-details-marker { display: none; }
+.active-study-more > div {
+  display: grid;
+  gap: 3px;
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  z-index: 10;
+  overflow: auto;
+  width: max-content;
+  max-width: min(250px, 65vw);
+  max-height: min(330px, 45vh);
+  padding: 5px;
+  border: 1px solid var(--workspace-line);
+  border-radius: 6px;
+  background: var(--workspace-surface, #181818);
+  box-shadow: 0 5px 16px #0005;
+}
+.active-study-more .active-study > span { flex: 1; max-width: 170px; }
+.active-study-clear { font-size: 11px; padding: 4px; color: #f23645; }
+.workspace-secondary[data-shared-study-controls] > header { flex-wrap: wrap; }
+.workspace-volume-hide { display: inline-flex; vertical-align: middle; margin-left: 4px; padding: 2px; border-radius: 3px; }
+.workspace-volume-hide:hover { background: var(--workspace-selection); color: #f23645; }

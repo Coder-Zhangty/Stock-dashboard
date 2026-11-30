@@ -68,6 +68,7 @@ def main():
 
         offline = True
         a.set_offline(True)
+        p.get_by_role("button", name="趋势工具", exact=True).click()
         p.get_by_role("button", name="水平线", exact=True).click()
         bounds = p.locator(".workspace-primary-canvas canvas").first.bounding_box()
         p.mouse.click(bounds["x"] + bounds["width"] * .6, bounds["y"] + bounds["height"] * .4)

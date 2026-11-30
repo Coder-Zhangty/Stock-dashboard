@@ -107,6 +107,25 @@ def test_drawing_and_script_lifecycle_and_failed_operation_isolation(app):
     assert push(a, operation("SCRIPT", script_id, saved["entity"]["revision"]))[0]["entity"]["is_deleted"]
 
 
+def test_freehand_round_trips_between_drawings_and_delta_sync(app):
+    client = TestClient(app)
+    sign_up(client, "freehand")
+    points = [{"timestamp": 1760000000000 + index * 60_000, "price": 100 + index / 10} for index in range(96)]
+    shape = {"drawing_id": "ink", "market": "US", "symbol": "NVDA", "tool_type": "brush",
+             "points": points, "visible_timeframes": ["2m", "3M"]}
+    key = "US:NVDA:ink"
+    applied, = push(client, operation("DRAWING", key, 0, shape))
+    assert applied["status"] == "applied"
+    stored, = client.get("/api/drawings?market=US&symbol=NVDA").json()
+    assert stored["points"] == points and stored["visible_timeframes"] == ["2m", "3M"]
+
+    response = client.put("/api/drawings", headers=HEADERS, json=shape | {"points": points[::-1]})
+    assert response.is_success, response.text
+    latest = find(client, "DRAWING", key)
+    assert latest["payload"]["points"] == points[::-1]
+    assert push(client, operation("DRAWING", key, latest["revision"], {"points": points + points[:1]}))[0]["status"] == "rejected"
+
+
 def test_legacy_watchlist_changes_merge_with_other_devices_and_broadcast(app):
     a, b = TestClient(app), TestClient(app)
     owner = sign_up(a, "watch")

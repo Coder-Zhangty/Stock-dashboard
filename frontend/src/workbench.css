@@ -236,6 +236,7 @@
   color: #c8c8c8;
   font-size: 12px;
 }
+.workspace-chart-legend button { pointer-events: auto; }
 
 .chart-hover-legend { top: 5px; right: 10px; font-size: 11px; background: #181818dc; border-radius: 4px; }
 .workspace-chart-symbol { display: flex; max-width: 100%; align-items: baseline; gap: 5px; white-space: nowrap; }
@@ -659,4 +660,15 @@
   .workspace-axis-tools time { font-size: 10px; }
   .workspace-ranges { gap: 0; }
   .workspace-ranges .workspace-tool { padding-inline: 3px; }
+}
+.workspace-live-status {
+  font-size: .7rem;
+  color: rgb(var(--muted));
+  white-space: nowrap;
+}
+.workspace-live-status[data-market-stream="live"] {
+  color: #6bc9a7;
+}
+.workspace-live-status[data-market-stream="recovering"] {
+  color: #efbb74;
 }

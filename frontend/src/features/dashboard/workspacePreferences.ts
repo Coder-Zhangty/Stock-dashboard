@@ -1,4 +1,5 @@
 import type { Market } from '../../components/MarketSwitcher'
+import type { Adjustment } from '../../types/research'
 import { chartPeriods } from './chartPeriods'
 
 export interface WorkspaceSymbol {
@@ -7,8 +8,31 @@ export interface WorkspaceSymbol {
   expression?: true
 }
 export type ChartStyle = 'candles' | 'line'
+type LocalChartSettings = { showVolume: boolean; ratio?: number; adjustment?: Adjustment }
 
 const STORAGE_KEY = 'trade-dashboard:workspace'
+export const GRID_KEY = 'trade-dashboard:chart-grid'
+export const INDICATORS_KEY = 'trade-dashboard:indicators-v1'
+const chartViewStorage = (pane: number) => `trade-dashboard:desktop-viewport-${pane}`
+const LOCAL_LAYOUT_KEYS = [STORAGE_KEY, GRID_KEY, INDICATORS_KEY, ...Array.from({ length: 8 }, (_, pane) => chartViewStorage(pane))]
+
+export const localLayoutKey = (key: string, tab?: string) => tab ? `${key}:${tab}` : key
+export const desktopViewportKey = (tab: string, pane: number) => localLayoutKey(chartViewStorage(pane), tab)
+
+export function clearLocalLayout(tab: string) {
+  try {
+    for (const key of LOCAL_LAYOUT_KEYS) localStorage.removeItem(localLayoutKey(key, tab))
+  } catch { /* Storage may be disabled. */ }
+}
+
+export function copyLocalLayout(source: string, target: string, primary: boolean) {
+  try {
+    for (const key of LOCAL_LAYOUT_KEYS) {
+      const value = localStorage.getItem(localLayoutKey(key, source)) ?? (primary ? localStorage.getItem(key) : null)
+      if (value !== null) localStorage.setItem(localLayoutKey(key, target), value)
+    }
+  } catch { /* Storage may be disabled. */ }
+}
 
 export const toWorkspaceMarket = (market: string): Market => market === 'HK' || market === 'US' ? market : 'CN'
 export const workspaceSymbolKey = ({ code, market }: WorkspaceSymbol) => `${market}:${code}`
@@ -33,26 +57,32 @@ export function parseWorkspaceSymbol(value: string, market: WorkspaceSymbol['mar
   return { code: expression, market: defaultMarket, expression: true }
 }
 
-export function readWorkspacePreferences() {
-  const fallback = { symbol: { code: '600519', market: 'CN' } as WorkspaceSymbol, period: 'daily', redUp: false, style: 'candles' as ChartStyle }
+export function readWorkspacePreferences(tab?: string) {
+  const fallback = { symbol: { code: '600519', market: 'CN' } as WorkspaceSymbol, period: 'daily', redUp: false,
+    style: 'candles' as ChartStyle, chart: undefined as LocalChartSettings | undefined }
   try {
-    const value = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    const value = JSON.parse(localStorage.getItem(localLayoutKey(STORAGE_KEY, tab)) ?? '{}')
     const market = value.symbol?.market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(value.symbol?.market)
     const symbol = parseWorkspaceSymbol(typeof value.symbol?.code === 'string' ? value.symbol.code : '', market) ?? fallback.symbol
     return {
       symbol,
-      period: chartPeriods(symbol.market, true).includes(value.period) ? value.period as string : fallback.period,
+      period: chartPeriods(symbol, true).includes(value.period) ? value.period as string : fallback.period,
       redUp: value.redUp === true,
       style: value.style === 'line' ? 'line' as const : fallback.style,
+      chart: tab && value.chart ? {
+        showVolume: value.chart.showVolume !== false,
+        ratio: typeof value.chart.ratio === 'number' && value.chart.ratio >= .45 && value.chart.ratio <= .9 ? value.chart.ratio : undefined,
+        adjustment: value.chart.adjustment === 'forward' || value.chart.adjustment === 'unadjusted' ? value.chart.adjustment as Adjustment : undefined,
+      } : undefined,
     }
   } catch {
     return fallback
   }
 }
 
-export function saveWorkspacePreferences(symbol: WorkspaceSymbol, period: string, redUp: boolean, style: ChartStyle) {
+export function saveWorkspacePreferences(symbol: WorkspaceSymbol, period: string, redUp: boolean, style: ChartStyle, tab?: string, chart?: LocalChartSettings) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ symbol, period, redUp, style }))
+    localStorage.setItem(localLayoutKey(STORAGE_KEY, tab), JSON.stringify({ symbol, period, redUp, style, chart }))
   } catch {
     // The workspace remains usable when storage is disabled.
   }

@@ -9,12 +9,12 @@ import exchange_calendars
 import numpy as np
 import pandas as pd
 
-from app.schemas.market_series import Market, OHLCVBar, StandardOHLCV, Timeframe
+from app.schemas.market_series import CALENDAR_TIMEFRAMES, MINUTES, MONTHS, Market, OHLCVBar, StandardOHLCV, Timeframe
 
 DAY_MS = 86_400_000
-MINUTES = {"5m": 5, "15m": 15, "30m": 30, "1H": 60}
-TIMEFRAME_ORDER = (*MINUTES, "1D", "1W", "1M")
+TIMEFRAME_ORDER = (*MINUTES, *CALENDAR_TIMEFRAMES)
 EXCHANGES = {"CN": "XSHG", "HK": "XHKG", "US": "XNYS"}
+EPOCH = date(1970, 1, 1)
 
 
 @lru_cache(maxsize=3)
@@ -25,7 +25,7 @@ def _calendar(market: Market):
 @lru_cache(maxsize=16_384)
 def session(market: Market, day: date) -> tuple[tuple[int, int], ...]:
     if market == "CRYPTO":
-        start = (day - date(1970, 1, 1)).days * DAY_MS
+        start = (day - EPOCH).days * DAY_MS
         return ((start, start + DAY_MS),)
     schedule = _calendar(market).schedule
     key = pd.Timestamp(day)
@@ -37,6 +37,21 @@ def session(market: Market, day: date) -> tuple[tuple[int, int], ...]:
         return ((opening, closing),)
     return ((opening, int(row["break_start"].value // 1_000_000)),
             (int(row["break_end"].value // 1_000_000), closing))
+
+
+def calendar_label(day: date, timeframe: Timeframe) -> date:
+    if timeframe == "1W":
+        return day - timedelta(days=day.weekday())
+    if timeframe in MONTHS:
+        return day.replace(month=(day.month - 1) // MONTHS[timeframe] * MONTHS[timeframe] + 1, day=1)
+    return day
+
+
+def calendar_end(label: date, timeframe: Timeframe) -> date:
+    if timeframe in MONTHS:
+        month = label.month - 1 + MONTHS[timeframe]
+        return date(label.year + month // 12, month % 12 + 1, 1)
+    return label + timedelta(days=7 if timeframe == "1W" else 1)
 
 
 @lru_cache(maxsize=8192)
@@ -51,10 +66,7 @@ def bar_bounds(markets: tuple[Market, ...], timeframe: Timeframe, timestamp: int
             ends.append(min(segment, timestamp + MINUTES[timeframe] * 60_000))
         return timestamp, max(ends)
 
-    if timeframe == "1M":
-        end = (day.replace(day=28) + timedelta(days=4)).replace(day=1)
-    else:
-        end = day + timedelta(days=7 if timeframe == "1W" else 1)
+    end = calendar_end(day, timeframe)
     # Refuse periods that extend beyond an authoritative holiday schedule.
     for market in markets:
         if market == "CRYPTO":
@@ -92,11 +104,7 @@ def containing_bar(markets: tuple[Market, ...], timeframe: Timeframe, stamp: int
         width = MINUTES[timeframe] * 60_000
         opening = start + (stamp - start) // width * width
         return opening, min(end, opening + width)
-    if timeframe == "1W":
-        day -= timedelta(days=day.weekday())
-    elif timeframe == "1M":
-        day = day.replace(day=1)
-    return bar_bounds(markets, timeframe, (day - date(1970, 1, 1)).days * DAY_MS)
+    return bar_bounds(markets, timeframe, (calendar_label(day, timeframe) - EPOCH).days * DAY_MS)
 
 
 def missing_open(markets: tuple[Market, ...], timeframe: Timeframe, after: int, before: int) -> bool:
@@ -112,8 +120,8 @@ def missing_open(markets: tuple[Market, ...], timeframe: Timeframe, after: int, 
                 first = start + max(0, (after - start + width - 1) // width) * width
                 if first < min(end, before):
                     return True
-        elif timeframe == "1D" or timeframe == "1W" and opening.weekday() == 0:
-            span = bar_bounds(markets, timeframe, (opening - date(1970, 1, 1)).days * DAY_MS)
+        elif opening == calendar_label(opening, timeframe):
+            span = bar_bounds(markets, timeframe, (opening - EPOCH).days * DAY_MS)
             if span and after <= span[0] < before:
                 return True
         opening += timedelta(days=1)

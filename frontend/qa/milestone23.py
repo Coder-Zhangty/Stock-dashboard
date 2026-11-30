@@ -32,7 +32,10 @@ def main():
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(root + "/?panel=ai")
         expect(page.locator(".workspace-primary-canvas canvas").first).to_be_visible(timeout=45_000)
-        with page.expect_response(lambda response: "/api/v1/knowledge/cards?" in response.url, timeout=20_000) as catalog:
+        expect(page.locator(".workspace-primary-canvas .workspace-chart-symbol")).to_contain_text(
+            re.compile(r"NVDA|NVIDIA"), timeout=30_000)
+        with deck.expect_event("response", predicate=lambda response: "/api/v1/knowledge/cards?" in response.url,
+                               timeout=20_000) as catalog:
             page.get_by_role("button", name="图解知识库", exact=True).click()
         dialog = page.get_by_role("dialog", name="图解知识库")
         assert catalog.value.ok, (catalog.value.status, catalog.value.text()[:400])
@@ -68,7 +71,8 @@ def main():
         page.get_by_role("button", name="数据锚定研报", exact=True).click()
         expect(page.get_by_role("textbox", name="针对活跃图窗的投研问题")).to_be_visible()
         page.get_by_role("textbox", name="针对活跃图窗的投研问题").fill("请对比短期和长期均线，并检查量价与形态是否共振。")
-        with page.expect_response(lambda response: response.url.endswith("/api/v1/research/report"), timeout=120_000) as pending:
+        with deck.expect_event("response", predicate=lambda response: response.url.endswith("/api/v1/research/report"),
+                               timeout=120_000) as pending:
             page.get_by_role("button", name="生成研报", exact=True).click()
         response = pending.value
         assert response.ok, response.status

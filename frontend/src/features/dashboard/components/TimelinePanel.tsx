@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { Sparkles } from 'lucide-react'
 import { useChatContext } from '../../../contexts/ChatContext'
 import { useI18n } from '../../../i18n/I18nProvider'
+import { chartPeriodEnd } from '../../../lib/chartSync'
 import { requestJson, toErrorMessage } from '../../../services/api'
 import type { IndicatorPayload, PlotPayload } from '../../../types/indicator'
 import type { Attribution, Timeline, TimelineEvent } from '../../../types/research'
-import type { Timeframe } from '../chartPeriods'
+import { isIntradayTimeframe, type Timeframe } from '../chartPeriods'
 import { STUDIO_HEADERS } from '../useIndicatorStudio'
 import type { WorkspaceSymbol } from '../workspacePreferences'
 
@@ -22,7 +23,7 @@ export function useEventTimeline(symbol: WorkspaceSymbol, timeframe: Timeframe, 
   const [result, setResult] = useState<{ query: string; data?: Timeline; error?: string }>()
   const query = first != null && last != null && !symbol.expression
     ? new URLSearchParams({ symbol: symbol.code, market: symbol.market, timeframe, start: String(first - Math.min(first, 2 * 86_400_000)),
-      end: String(last + (timeframe === '1M' ? 32 : timeframe === '1W' ? 8 : 1) * 86_400_000) }).toString()
+      end: String(isIntradayTimeframe(timeframe) ? last + 86_400_000 : chartPeriodEnd(last / 1000, timeframe) * 1000) }).toString()
     : ''
   useEffect(() => {
     if (!query) return
@@ -125,7 +126,7 @@ export default function TimelinePanel({ data, loading, error, events, active, to
     </section>
     <section className="studio-section">
       <h3>{t('research.attribution')}</h3>
-      <p>{selected == null ? t('research.selectBar') : date(selected, timeframe.endsWith('m') || timeframe === '1H' ? 'minute' : 'date')}</p>
+      <p>{selected == null ? t('research.selectBar') : date(selected, isIntradayTimeframe(timeframe) ? 'minute' : 'date')}</p>
       <button type="button" className="workspace-tool studio-primary" disabled={!isLoggedIn || selected == null || !!pending} onClick={() => void attribute()}>
         <Sparkles size={14} />{t(pending === query ? 'studio.running' : 'research.attribute')}</button>
       {!isLoggedIn && <p>{t('research.login')}</p>}

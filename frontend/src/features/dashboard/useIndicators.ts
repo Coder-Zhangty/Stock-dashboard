@@ -5,11 +5,12 @@ import type {
   IndicatorPreferences, IndicatorWorkerBatch, IndicatorWorkerReply,
 } from '../../types/indicator'
 import { TIMEFRAMES, type Timeframe } from './chartPeriods'
-import type { WorkspaceSymbol } from './workspacePreferences'
+import { INDICATORS_KEY, localLayoutKey, type WorkspaceSymbol } from './workspacePreferences'
 import { STUDIO_API, STUDIO_HEADERS, type GeneratedSummary } from './useIndicatorStudio'
 import type { Adjustment } from '../../types/research'
+import type { Study } from '../../lib/realtime/protocol'
+import { customStudy, nativeStudy } from '../../lib/realtime/kernel'
 
-const STORAGE = 'trade-dashboard:indicators-v1'
 const ORDER = Object.values(TIMEFRAMES)
 const DEFAULT_BARS: IndicatorBar[] = []
 const COLOR = /^#[0-9a-f]{6}$/i
@@ -38,9 +39,9 @@ export function indicatorAvailability(entry: IndicatorManifest, market: Workspac
   return null
 }
 
-export function readIndicatorPreferences(): IndicatorPreferences {
+export function readIndicatorPreferences(tab?: string): IndicatorPreferences {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE) ?? '{}')
+    const saved: unknown = JSON.parse(localStorage.getItem(localLayoutKey(INDICATORS_KEY, tab)) ?? '{}')
     if (saved !== null && typeof saved === 'object' && !Array.isArray(saved)) return saved as IndicatorPreferences
   } catch {
     // Session remains usable with unavailable storage.
@@ -48,9 +49,9 @@ export function readIndicatorPreferences(): IndicatorPreferences {
   return {}
 }
 
-export function saveIndicatorPreferences(preferences: IndicatorPreferences) {
+export function saveIndicatorPreferences(preferences: IndicatorPreferences, tab?: string) {
   try {
-    localStorage.setItem(STORAGE, JSON.stringify(preferences))
+    localStorage.setItem(localLayoutKey(INDICATORS_KEY, tab), JSON.stringify(preferences))
   } catch {
     // Session remains usable with unavailable storage.
   }
@@ -103,7 +104,8 @@ type Result = {
 }
 
 export function useIndicators(symbol: WorkspaceSymbol, timeframe: Timeframe, barsInput: IndicatorBar[] | undefined,
-  volumeUnit: string | undefined, preferences: IndicatorPreferences, generated: GeneratedSummary[], localOnly = false, adjustment?: Adjustment) {
+  volumeUnit: string | undefined, preferences: IndicatorPreferences, generated: GeneratedSummary[], localOnly = false, adjustment?: Adjustment,
+  streamOwnsStudies = false) {
   const bars = barsInput ?? DEFAULT_BARS
   const [catalog, setCatalog] = useState<IndicatorManifest[]>([])
   const [catalogError, setCatalogError] = useState(false)
@@ -164,10 +166,18 @@ export function useIndicators(symbol: WorkspaceSymbol, timeframe: Timeframe, bar
     const params = indicatorParams(entry, preferences[id]?.params, higher)
     return { id, entry, params, key: JSON.stringify([market, code, timeframe, entry.indicator_id, params, adjustment, volumeUnit]) }
   }), [selected, preferences, higher, market, code, timeframe, adjustment, volumeUnit])
+  const streamStudies = useMemo(() => configurations.map(({ id, entry, params }): Study => ({
+    id, params, manifest: { ...entry, plots: entry.plots.map((plot) => {
+      const color = preferences[id]?.colors?.[plot.id]
+      return color && COLOR.test(color) ? { ...plot, color } : plot
+    }) },
+  })).filter((study) => nativeStudy(study) || customStudy(study)), [configurations, preferences])
+  const streaming = useMemo(() => streamOwnsStudies ? new Set(streamStudies.map(({ id }) => id)) : new Set<string>(),
+    [streamOwnsStudies, streamStudies])
 
   useEffect(() => {
     const jobs = pending.current
-    const enabled = new Set(configurations.map((item) => item.id))
+    const enabled = new Set(configurations.filter((item) => !streaming.has(item.id)).map((item) => item.id))
     const retired: string[] = []
     for (const [id, request] of jobs) {
       if (!enabled.has(id) || !bars.length) {
@@ -196,6 +206,7 @@ export function useIndicators(symbol: WorkspaceSymbol, timeframe: Timeframe, bar
     const inline: { instance_id: string; indicator_id: string; params: IndicatorParams; job: number }[] = []
     const local: IndicatorWorkerBatch['studies'] = []
     for (const { id, entry: manifest, params, key } of configurations) {
+      if (streaming.has(id)) continue
       const existing = jobs.get(id)
       if (existing?.key === key && existing.bars === bars) continue
       existing?.abort?.abort()
@@ -280,7 +291,7 @@ export function useIndicators(symbol: WorkspaceSymbol, timeframe: Timeframe, bar
     }
     const live = new Set([...jobs.values()].map((request) => request.batch))
     for (const abort of flights.current) if (!live.has(abort)) abort.abort()
-  }, [configurations, bars, code, market, timeframe, adjustment, volumeUnit])
+  }, [configurations, bars, code, market, timeframe, adjustment, volumeUnit, streaming])
 
   const payloads = useMemo(() => configurations.flatMap(({ id, key }) => {
     const result = results[id]
@@ -302,7 +313,7 @@ export function useIndicators(symbol: WorkspaceSymbol, timeframe: Timeframe, bar
   })
   const noData = payloads.filter((payload) => payload.plots.every((plot) => plot.data.every((value) => value === null)))
   return { catalog: entries, catalogError, retryCatalog: () => setAttempt((value) => value + 1), higher, volumeAvailable,
-    payloads, errors, noData, activeCount: selected.length, availability }
+    payloads, errors, noData, activeCount: selected.length, availability, streamStudies }
 }
 
 function sameBar(a: IndicatorBar, b: IndicatorBar) {

@@ -20,10 +20,27 @@ type Layer = {
   timestamps: number[]
   series: GraphSeries[]
   update: (plot: PlotPayload, points: Point[]) => void
+  append?: (point: Point, historical: boolean) => void
+  last?: number
   detach?: () => void
 }
 
 const DISPLAY_LIMIT = 4000
+
+function replacePoint(points: Point[], point: Point) {
+  const last = points.at(-1)?.time
+  if (last === undefined || point.time > last) points.push(point)
+  else if (point.time === last) points[points.length - 1] = point
+  else {
+    let left = 0, right = points.length
+    while (left < right) {
+      const middle = (left + right) >>> 1
+      if (points[middle].time < point.time) left = middle + 1
+      else right = middle
+    }
+    if (points[left]?.time === point.time) points[left] = point
+  }
+}
 
 /** Render bounded slices on the native time scale; dense buckets retain both vertical extremes. */
 class LineViewport implements ISeriesPrimitive {
@@ -40,6 +57,12 @@ class LineViewport implements ISeriesPrimitive {
   update(plot: PlotPayload, points: Point[]) {
     this.plot = plot
     this.points = points
+    this.levels.clear()
+    this.repaint?.()
+  }
+
+  append(point: Point) {
+    replacePoint(this.points, point)
     this.levels.clear()
     this.repaint?.()
   }
@@ -174,6 +197,11 @@ class BandFill implements ISeriesPrimitive {
     this.repaint?.()
   }
 
+  append(point: Point) {
+    replacePoint(this.points, point)
+    this.repaint?.()
+  }
+
   private view: ReturnType<NonNullable<ISeriesPrimitive['paneViews']>>[number] = {
     zOrder: () => 'bottom',
     renderer: () => ({
@@ -200,7 +228,17 @@ class BandFill implements ISeriesPrimitive {
         }
         context.save()
         context.fillStyle = transparency(this.color, '26')
-        for (const { time, value } of this.points) {
+        const visible = scale.getVisibleRange()
+        const first = typeof visible?.from === 'number' ? visible.from : -Infinity
+        const last = typeof visible?.to === 'number' ? visible.to : Infinity
+        let begin = 0, end = this.points.length
+        while (begin < end) {
+          const middle = (begin + end) >>> 1
+          if (this.points[middle].time < first) begin = middle + 1
+          else end = middle
+        }
+        for (let index = Math.max(0, begin - 1); index < this.points.length; index++) {
+          const { time, value } = this.points[index]
           const x = scale.timeToCoordinate(time)
           if (x == null || (left != null && x < left - spacing) || (right != null && x > right + spacing)
             || !isBand(value)) {
@@ -211,6 +249,7 @@ class BandFill implements ISeriesPrimitive {
           const lower = this.line.priceToCoordinate(value.lower)
           if (upper == null || lower == null) fill()
           else patch.push({ x, upper, lower })
+          if (time > last) break
         }
         fill()
         context.restore()
@@ -308,6 +347,7 @@ export class IndicatorLayers {
   private markerSeries?: PriceSeries
   private markers?: ISeriesMarkersPluginApi<Time>
   private available?: Set<number>
+  private markerPoints = new Map<string, SeriesMarker<Time>>()
 
   constructor(private chart: IChartApi) {}
 
@@ -320,6 +360,7 @@ export class IndicatorLayers {
         series: [],
         detach: () => price.detachPrimitive(viewport),
         update: (next: PlotPayload, points: Point[]) => viewport.update(next, points),
+        append: (point: Point) => viewport.append(point),
       }
     }
     if (plot.type === 'band') {
@@ -327,13 +368,19 @@ export class IndicatorLayers {
       const lower = this.chart.addSeries(LineSeries, seriesOptions, place)
       const fill = new BandFill(this.chart, upper)
       upper.attachPrimitive(fill)
+      const bandPoint = ({ time, value, color }: Point, side: 'upper' | 'lower') =>
+        isBand(value) ? { time, value: value[side], color: color ?? undefined } : { time }
       return {
         series: [upper, lower],
+        append: (point: Point, historical: boolean) => {
+          upper.update(bandPoint(point, 'upper'), historical)
+          lower.update(bandPoint(point, 'lower'), historical)
+          fill.append(point)
+        },
         update: (next: PlotPayload, points: Point[]) => {
           upper.applyOptions(lineOptions(next))
           lower.applyOptions(lineOptions(next))
-          const bandPoints = (side: 'upper' | 'lower') => points.map(({ time, value, color }) =>
-            isBand(value) ? { time, value: value[side], color: color ?? undefined } : { time })
+          const bandPoints = (side: 'upper' | 'lower') => points.map((point) => bandPoint(point, side))
           upper.setData(bandPoints('upper'))
           lower.setData(bandPoints('lower'))
           fill.update(points, next.color)
@@ -351,59 +398,69 @@ export class IndicatorLayers {
     }
     if (plot.type === 'histogram') {
       const series = this.chart.addSeries(HistogramSeries, { ...seriesOptions, title: plot.title }, place)
+      let maximum = 0
+      let style = plot
+      const pointData = ({ time, value, color }: Point) => {
+        if (typeof value !== 'number') return { time }
+        const base = value < 0 ? style.negative_color ?? style.color : style.color
+        const alpha = maximum ? Math.round(75 + 180 * Math.min(1, Math.abs(value) / maximum)).toString(16).padStart(2, '0') : null
+        return { time, value, color: color ?? (alpha ? transparency(base, alpha) : base) }
+      }
       return {
         series: [series],
+        append: (point: Point, historical: boolean) => series.update(pointData(point), historical),
         update: (next: PlotPayload, points: Point[]) => {
           series.applyOptions({ color: next.color })
-          const maximum = next.graduated ? points.reduce((peak, { value }) =>
+          style = next
+          maximum = next.graduated ? points.reduce((peak, { value }) =>
             typeof value === 'number' ? Math.max(peak, Math.abs(value)) : peak, 0) : 0
-          series.setData(points.map(({ time, value, color }) => {
-            if (typeof value !== 'number') return { time }
-            const base = value < 0 ? next.negative_color ?? next.color : next.color
-            const alpha = maximum ? Math.round(75 + 180 * (Math.abs(value) / maximum)).toString(16).padStart(2, '0') : null
-            return { time, value, color: color ?? (alpha ? transparency(base, alpha) : base) }
-          }))
+          series.setData(points.map(pointData))
         },
       }
     }
     if (plot.type === 'area') {
       const series = this.chart.addSeries(AreaSeries, { ...seriesOptions, title: plot.title }, place)
+      const pointData = ({ time, value, color }: Point) => typeof value === 'number'
+        ? { time, value, lineColor: color ?? undefined,
+          topColor: color ? transparency(color, '60') : undefined, bottomColor: color ? transparency(color, '08') : undefined } : { time }
       return {
         series: [series],
+        append: (point: Point, historical: boolean) => series.update(pointData(point), historical),
         update: (next: PlotPayload, points: Point[]) => {
           const { color, ...line } = lineOptions(next)
           series.applyOptions({ ...line, lineColor: color, topColor: transparency(color, '60'), bottomColor: transparency(color, '08') })
-          series.setData(points.map(({ time, value, color }) => typeof value === 'number'
-            ? { time, value, lineColor: color ?? undefined,
-              topColor: color ? transparency(color, '60') : undefined, bottomColor: color ? transparency(color, '08') : undefined } : { time }))
+          series.setData(points.map(pointData))
         },
       }
     }
     const series = this.chart.addSeries(LineSeries, { ...seriesOptions, title: plot.title }, place)
+    const pointData = ({ time, value, color }: Point) => typeof value === 'number'
+      ? { time, value, color: color ?? undefined } : { time }
     return {
       series: [series],
+      append: (point: Point, historical: boolean) => series.update(pointData(point), historical),
       update: (next: PlotPayload, points: Point[]) => {
         series.applyOptions(lineOptions(next))
-        series.setData(points.map(({ time, value, color }) => typeof value === 'number'
-          ? { time, value, color: color ?? undefined } : { time }))
+        series.setData(points.map(pointData))
       },
     }
   }
 
-  reconcile(payloads: IndicatorPayload[], available: Set<number>, price: PriceSeries) {
+  reconcile(payloads: IndicatorPayload[], available: Set<number>, price: PriceSeries, hideSubpanes = false) {
     const present = new Set<string>()
     const usedPanes = new Set<string>()
-    const markerData: SeriesMarker<Time>[] = []
+    this.markerPoints.clear()
     for (const payload of payloads) {
       for (const plot of payload.plots) {
         const identity = payload.instance_id ?? payload.indicator_id
         const id = `${identity}:${plot.id}`
         const pane = plot.pane === 'main' && payload.overlay ? 'main' : `${identity}:${plot.pane}`
+        if (hideSubpanes && pane !== 'main') continue
         if (plot.type === 'marker') {
           if (pane !== 'main') continue
           payload.timestamps.forEach((stamp, index) => {
             if (plot.data[index] === true && available.has(stamp)) {
-              markerData.push({ time: pointTime(stamp), position: plot.position ?? 'belowBar',
+              this.markerPoints.set(`${id}:${stamp}`, { time: pointTime(stamp), position: plot.position ?? 'belowBar',
                 shape: plot.shape ?? 'arrowUp', color: plot.colors?.[index] ?? plot.color, text: plot.text })
             }
           })
@@ -430,7 +487,7 @@ export class IndicatorLayers {
         const next = layer ?? this.create(pane, plot, price)
         next.update(plot, payload.timestamps.flatMap((stamp, index) => available.has(stamp)
           ? [{ time: pointTime(stamp), value: plot.data[index], color: plot.colors?.[index] }] : []))
-        this.layers.set(id, { ...next, pane, plot, timestamps: payload.timestamps })
+        this.layers.set(id, { ...next, pane, plot, timestamps: payload.timestamps, last: payload.timestamps.at(-1) })
       }
     }
     for (const [id, layer] of this.layers) {
@@ -451,13 +508,41 @@ export class IndicatorLayers {
       this.markers = undefined
       this.markerSeries = price
     }
-    if (markerData.length) {
+    this.paintMarkers(price)
+    this.available = available
+  }
+
+  private paintMarkers(price: PriceSeries) {
+    if (this.markerPoints.size) {
       if (!this.markers) this.markers = createSeriesMarkers(price, [], { autoScale: false })
-      this.markers.setMarkers(markerData.sort((a, b) => Number(a.time) - Number(b.time)))
+      this.markers.setMarkers([...this.markerPoints.values()].sort((a, b) => Number(a.time) - Number(b.time)))
     } else if (this.markers) {
       this.markers.setMarkers([])
     }
-    this.available = available
+  }
+
+  append(stamp: number, updates: { instance: string; plot: PlotPayload; value: PlotValue }[], price: PriceSeries) {
+    let markersChanged = false
+    for (const { instance, plot, value } of updates) {
+      const id = `${instance}:${plot.id}`
+      if (plot.type === 'marker' && plot.pane === 'main') {
+        const key = `${id}:${stamp}`
+        if (value === true && !this.markerPoints.has(key)) {
+          this.markerPoints.set(key, { time: pointTime(stamp), position: plot.position ?? 'belowBar',
+            shape: plot.shape ?? 'arrowUp', color: plot.color, text: plot.text })
+          markersChanged = true
+        } else if (value !== true && this.markerPoints.delete(key)) {
+          markersChanged = true
+        }
+        continue
+      }
+      const layer = this.layers.get(id)
+      if (layer?.append) {
+        layer.append({ time: pointTime(stamp), value }, layer.last !== undefined && stamp < layer.last)
+        layer.last = Math.max(stamp, layer.last ?? stamp)
+      }
+    }
+    if (markersChanged) this.paintMarkers(price)
   }
 
   clear(price: PriceSeries) {

@@ -176,7 +176,7 @@ async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, 
     elif period == "weekly":
         range_str = "2y"
     else:
-        range_str = "5y"
+        range_str = "5y" if count <= 60 else "10y" if count <= 120 else "max"
 
     yahoo_symbol = symbol if symbol.endswith(".HK") else symbol.replace(".", "-")
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"

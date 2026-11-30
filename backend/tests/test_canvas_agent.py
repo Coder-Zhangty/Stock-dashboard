@@ -150,7 +150,7 @@ async def test_exact_instance_is_required_and_view_switch_validates_timeframe():
         assert actions[0].instance_id == "slow" and actions[0].params["timeperiod"] == 50
         assert actions[1].instance_id == "fast"
         with pytest.raises(ValueError, match="timeframe"):
-            await agent.plan(user, request, history, [("switch_chart_view", agent.schema.CanvasView(symbol="BTC-USD", market="CRYPTO", timeframe="1M"))])
+            await agent.plan(user, request, history, [("switch_chart_view", agent.schema.CanvasView(symbol="600519", market="CN", timeframe="1m"))])
 
 
 def test_canvas_wick_anchors_use_only_three_bars_on_either_side():

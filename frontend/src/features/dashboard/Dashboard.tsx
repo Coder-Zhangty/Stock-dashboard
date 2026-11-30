@@ -32,11 +32,12 @@ interface Props {
   onSelectStock: (code: string, market: string) => void
   onScanSelection: (selection: ScanSelection) => void
   initialIndicator?: string
+  initialTab?: 'watchlist' | 'scan'
 }
 
-export default function Dashboard({ onSelectStock, onScanSelection, initialIndicator }: Props) {
+export default function Dashboard({ onSelectStock, onScanSelection, initialIndicator, initialTab }: Props) {
   const { t } = useI18n()
-  const [tab, setTab] = useState<(typeof MARKET_TABS)[number]['key']>(initialIndicator ? 'scan' : 'market')
+  const [tab, setTab] = useState<(typeof MARKET_TABS)[number]['key']>(initialIndicator ? 'scan' : initialTab ?? 'market')
   const [expandedColumns, setExpandedColumns] = useState(false)
   const [marketWidth, setMarketWidth] = useState(70)
   const [newsOpen, setNewsOpen] = useState(false)

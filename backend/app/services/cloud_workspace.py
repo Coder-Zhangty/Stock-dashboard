@@ -9,6 +9,7 @@ from app.schemas.cloud_workspace import (
     GRID_SIZE, HistoryEntry, LayoutSummary, ObjectVersion, UserWorkspaceSnapshot, VersionedAssets, WorkspaceAssets,
     WorkspaceDelta, WorkspaceLayout, WorkspaceState,
 )
+from app.schemas.market_series import CALENDAR_TIMEFRAMES
 from app.services.market_gateway import ADAPTERS, series_markets
 from app.services.workspace_quota import quota_for
 from app.services import sync_journal
@@ -145,7 +146,7 @@ def _validate_layout(user, layout):
             markets = series_markets(pane.symbol, pane.market) if pane.symbol else (pane.market,)
             if any(pane.timeframe not in ADAPTERS[market].timeframes for market in markets):
                 raise ValueError("A pane uses an unsupported timeframe.")
-            if pane.adjustment and (pane.market == "CRYPTO" or pane.timeframe not in {"1D", "1W", "1M"}):
+            if pane.adjustment and (pane.market == "CRYPTO" or pane.timeframe not in CALENDAR_TIMEFRAMES):
                 raise ValueError("Adjustment only applies to stock calendar bars.")
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

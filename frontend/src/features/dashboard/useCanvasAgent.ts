@@ -6,10 +6,11 @@ import { summarizeChart } from '../../lib/semanticChart'
 import { requestJson, toErrorMessage, WORKSPACE_HEADERS } from '../../services/api'
 import { fingerprint } from '../../services/cloudWorkspace'
 import type { AgentChartResponse, CanvasAction, CanvasContext, CanvasView, MountedIndicator } from '../../types/canvasAgent'
-import type { IndicatorPreference, IndicatorPreferences } from '../../types/indicator'
+import type { IndicatorPayload, IndicatorPreference, IndicatorPreferences } from '../../types/indicator'
 import type { Adjustment } from '../../types/research'
+import type { ReadLiveSnapshot } from '../../components/KLineChart'
 import type { FactInput } from '../knowledge/contracts'
-import { TIMEFRAMES, type Timeframe } from './chartPeriods'
+import { isIntradayTimeframe, TIMEFRAMES, type Timeframe } from './chartPeriods'
 import { indicatorParams, type useIndicators } from './useIndicators'
 import type { GeneratedSummary } from './useIndicatorStudio'
 import { toDrawingObject } from './useWorkspaceDrawings'
@@ -61,15 +62,18 @@ type Entry = {
 export function snapshotCanvas(
   pane: number, symbol: WorkspaceSymbol, timeframe: Timeframe, series: MarketSeries | undefined,
   chart: RefObject<IChartApi | null>, preferences: IndicatorPreferences, engine: ReturnType<typeof useIndicators>,
-  drawings: Drawing[],
+  drawings: Drawing[], realtime?: ReadLiveSnapshot | null,
 ): CanvasContext | null {
+  const live = realtime?.()
+  if (series && live) series = { ...series, source: live.source, adjustment: live.adjustment, volume_unit: live.volume_unit, bars: live.bars }
   if (!series?.bars.length) return null
   const range = chart.current?.timeScale().getVisibleRange()
   const seriesEnd = series.bars.at(-1)!.timestamp
   const visible: [number, number] = range && typeof range.from === 'number' && typeof range.to === 'number'
     ? [Math.round(range.from * 1000), Math.round(range.to * 1000)] : [series.bars[0].timestamp, seriesEnd]
   const byId = new Map(engine.catalog.map((item) => [item.indicator_id, item]))
-  const payloads = new Map(engine.payloads.map((item) => [item.instance_id ?? item.indicator_id, item]))
+  const payloads = new Map<string, IndicatorPayload>(engine.payloads.map((item) => [item.instance_id ?? item.indicator_id, item]))
+  for (const item of live?.payloads ?? []) payloads.set(item.instance_id ?? item.indicator_id, item)
   const errors = new Set(engine.errors.map(({ id }) => id))
   const bars = series.bars.slice(-120)
   const allowed = new Set(bars.map((bar) => bar.timestamp))
@@ -109,7 +113,7 @@ export function prepareTransaction(id: string, pane: number, scope: string, befo
   for (const action of actions) {
     if (action.action_type === 'SWITCH_VIEW') {
       const crossMarket = action.view.market !== before.view.market
-      const intraday = ['5m', '15m', '30m', '1H'].includes(action.view.timeframe)
+      const intraday = isIntradayTimeframe(action.view.timeframe)
       const synthetic = parseWorkspaceSymbol(action.view.symbol, action.view.market)?.expression
       after.view = { ...action.view, adjustment: crossMarket || intraday || synthetic ? undefined : before.view.adjustment }
     } else if (action.action_type !== 'DRAW_SHAPE') {

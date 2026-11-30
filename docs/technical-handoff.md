@@ -71,6 +71,10 @@ python qa/v4_soak.py --url http://127.0.0.1:8021 --seconds 600 --cycles 100
 3. **[确定性 FactSheet 与 Hybrid RAG](terminal-milestones-2-3.md)**：行情、指标与结构位在服务端计算；元数据、关键词、向量三路召回，用事实锚点验证数值、比较及失效边界。在 AI 助手内选择「数据锚定研报」。
 4. **桌面／移动端整合**：当前只有响应式 Web 已验证；原生桌面与移动客户端、本地 SQLite 同步、弱网冲突测试留给后续里程碑。
 
+## 6. `11.30技术文档4.txt` 实时流式架构
+
+[V5 实时行情与增量指标](terminal-v5.md)记录网关、MessagePack/回补契约、WASM 工作线程、桌面与移动原生 ABI、脚本尾差，以及真实联调和压测边界。旧文档的 Milestone 4 暂停。
+
 ### 给新对话的起始提示
 
-> 继续 `C:\Users\Zty20\Desktop\项目\trade-dashboard` 的开发。先读 `CLAUDE.md`、`docs/technical-handoff.md`、`docs/terminal-v4.md`，核对现有未提交改动和最新 600 秒 V4 验收结果。保留 Phase 1–10 的已有实现。下一份需求参考 `11.30技术文档3.txt`，从我指定的里程碑开始，优先复用现有模块；把真实外部验证、夹具测试和待完成项分开记录。
+> 继续 `C:\Users\Zty20\Desktop\项目\trade-dashboard` 的开发。先读 `CLAUDE.md`、本页、`docs/terminal-v4.md` 和 `docs/terminal-v5.md`，保留既有改动，区分真实外部联调、夹具测试和未验收项。

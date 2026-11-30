@@ -4,7 +4,7 @@ import { cached, updateCache } from '../../services/workspaceSync'
 import type { KLineItem } from '../../types'
 import type { IndicatorBar } from '../../types/indicator'
 import type { Adjustment } from '../../types/research'
-import { toTimeframe, type Timeframe } from './chartPeriods'
+import { isIntradayTimeframe, toTimeframe, type Timeframe } from './chartPeriods'
 import type { WorkspaceSymbol } from './workspacePreferences'
 
 export interface MarketSeries {
@@ -25,7 +25,7 @@ const MARKET_CACHE_KEY = 'public-market-series'
 export function chartRows(bars: IndicatorBar[], timeframe: Timeframe): KLineItem[] {
   return bars.map((bar) => {
     const iso = new Date(bar.timestamp).toISOString()
-    const trade_date = ['1D', '1W', '1M'].includes(timeframe) ? iso.slice(0, 10) : iso.slice(0, 16).replace('T', ' ')
+    const trade_date = isIntradayTimeframe(timeframe) ? iso.slice(0, 16).replace('T', ' ') : iso.slice(0, 10)
     return { ...bar, trade_date, amount: 0 }
   })
 }
@@ -40,6 +40,12 @@ export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: strin
     if (!query) return
     const abort = new AbortController()
     let timer: number | undefined
+    function poll() {
+      if (live && !abort.signal.aborted) {
+        window.clearTimeout(timer)
+        timer = window.setTimeout(() => { if (document.hidden) poll(); else void load() }, 30_000)
+      }
+    }
     async function load() {
       try {
         const series = await requestJson<MarketSeries>(`/api/market/series?${query}`, { signal: abort.signal })
@@ -64,13 +70,14 @@ export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: strin
           ? current : saved ? { query, series: saved, error: null }
             : { query, error: error instanceof Error ? error.message : String(error) })
       } finally {
-        if (live && !abort.signal.aborted) timer = window.setTimeout(() => {
-          if (document.hidden) timer = window.setTimeout(() => void load(), 30_000)
-          else void load()
-        }, 30_000)
+        poll()
       }
     }
-    const online = () => { window.clearTimeout(timer); void load() }
+    const online = () => {
+      window.clearTimeout(timer)
+      if (live && document.hidden) poll()
+      else void load()
+    }
     window.addEventListener('online', online)
     void load()
     return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', online) }

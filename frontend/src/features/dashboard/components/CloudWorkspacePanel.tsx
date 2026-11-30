@@ -16,13 +16,14 @@ import type { useCloudLayout } from '../useCloudLayout'
 type Tab = 'layouts' | 'watchlist' | 'history' | 'account'
 type HistoryKind = 'layout' | 'assets' | 'drawings' | 'scripts'
 
-export default function CloudWorkspacePanel({ session, layout, instrument, close, signIn, logout }: {
+export default function CloudWorkspacePanel({ session, layout, instrument, close, signIn, logout, openPrimary }: {
   session: AuthSession | null
   layout: ReturnType<typeof useCloudLayout>
   instrument: WatchlistItem | null
   close: () => void
   signIn: () => void
   logout: () => Promise<void>
+  openPrimary?: () => void
 }) {
   const { t, locale } = useI18n()
   const cloud = useCloudWorkspace()
@@ -136,7 +137,12 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
         </li>)}</ul>}
         {error && <p className="studio-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-        {tab === 'layouts' && <section className="studio-section">
+        {tab === 'layouts' && (openPrimary ? <section className="studio-section">
+          <p>{t('desktop.localLayout')}</p>
+          <button type="button" className="workspace-tool studio-primary" onClick={() => { close(); openPrimary() }}>
+            {t('desktop.lastLayout')}
+          </button>
+        </section> : <section className="studio-section">
           {layout.quota && <p>{t('cloud.quota')} · {layout.quota.panes} {t('workspace.charts')} · {layout.quota.active_alerts} {t('cloud.alertQuota')}
             {' · '}{layout.quota.deep_agent_daily} {t('cloud.agentQuota')} · {layout.quota.concurrent_scans} {t('cloud.scanQuota')}</p>}
           {active && <label className="studio-field">{t('cloud.layouts')}<select value={active.workspace_id} disabled={layoutBusy || busy}
@@ -157,7 +163,7 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
           </div>
           <p role="status">{t(`cloud.status.${layout.status}`)}{active && ` · v${active.version}`}</p>
           {layout.error && <p className="studio-error">{layout.error}</p>}
-        </section>}
+        </section>)}
         {tab === 'watchlist' && <section className="studio-section">
           <div className="studio-actions">
             {groups.map((group) => <button type="button" className="workspace-tool" key={group.id} aria-pressed={group.id === selectedGroup?.id}

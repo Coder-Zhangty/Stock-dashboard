@@ -1,13 +1,23 @@
-const { contextBridge, ipcRenderer, shell } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
 // Expose safe electron APIs to the renderer process
-contextBridge.exposeInMainWorld('electronAPI', {
+if (process.isMainFrame && process.argv.includes(`--trade-app-origin=${location.origin}`)) contextBridge.exposeInMainWorld('electronAPI', {
   // Platform info
   platform: process.platform,
   isElectron: true,
+  workbench: {
+    session: () => ipcRenderer.sendSync('desktop:session'),
+    save: (revision, state) => ipcRenderer.send('desktop:save', revision, state),
+    command: (action, args) => ipcRenderer.invoke('desktop:window-command', action, args),
+    onSession: (callback) => {
+      const listener = (_event, state) => callback(state)
+      ipcRenderer.on('desktop:state-changed', listener)
+      return () => ipcRenderer.removeListener('desktop:state-changed', listener)
+    },
+  },
 
   // Open external links in default browser
-  openExternal: (url) => shell.openExternal(url),
+  openExternal: (url) => ipcRenderer.send('desktop:open-external', url),
 
   // App version
   version: process.env.npm_package_version || '1.0.0',

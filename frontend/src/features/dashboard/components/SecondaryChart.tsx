@@ -1,23 +1,26 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IChartApi } from 'lightweight-charts'
 import { ArrowUpLeft, Search, SlidersHorizontal } from 'lucide-react'
 import { PriceScaleMode } from 'lightweight-charts'
-import KLineChart from '../../../components/KLineChart'
+import KLineChart, { type ChartViewport, type ReadLiveSnapshot } from '../../../components/KLineChart'
 import { useI18n } from '../../../i18n/I18nProvider'
 import type { ChartSync } from '../../../lib/chartSync'
 import type { Drawing } from '../../../lib/chartDrawings'
 import type { WatchlistItem } from '../../../types'
-import { chartPeriods, toTimeframe } from '../chartPeriods'
+import { toTimeframe } from '../chartPeriods'
 import { useWorkspaceSeries } from '../useWorkspaceSeries'
+import { useChartStream, useChartStreamRequest } from '../useChartStream'
 import { useWorkspaceDrawings } from '../useWorkspaceDrawings'
 import { changeIndicator, useIndicators } from '../useIndicators'
 import type { GeneratedSummary } from '../useIndicatorStudio'
 import { EMPTY_PREFERENCES, type Pane } from '../multiChartPreferences'
 import type { Adjustment } from '../../../types/research'
-import { parseWorkspaceSymbol, type WorkspaceSymbol } from '../workspacePreferences'
+import { desktopViewportKey, parseWorkspaceSymbol, workspaceSymbolKey, type WorkspaceSymbol } from '../workspacePreferences'
 import { periodForCanvas, snapshotCanvas, useCanvasPane } from '../useCanvasAgent'
 import { EMPTY_BARS, useMicrostructure } from '../useMicrostructure'
 import IndicatorCatalog from './IndicatorCatalog'
+import ActiveStudies from './ActiveStudies'
+import { ChartIntervalMenu } from './ChartIntervalMenu'
 import SymbolPicker from './SymbolPicker'
 
 interface Props {
@@ -43,29 +46,39 @@ interface Props {
   closeCatalog: () => void
   openKnowledge: (card: string) => void
   onScriptSaved: (definition: GeneratedSummary) => void
+  owner?: string | null
+  desktopTab?: string
 }
 
 export default function SecondaryChart({ id, symbol, period, prices, sync, sharedChart, watchlist, sharedDrawings, setSymbol, setPeriod, promote,
-  pane, generated, adjustPane, active, linked, activate, catalogOpen, openCatalog, closeCatalog, openKnowledge, onScriptSaved }: Props) {
+  pane, generated, adjustPane, active, linked, activate, catalogOpen, openCatalog, closeCatalog, openKnowledge, onScriptSaved, owner,
+  desktopTab }: Props) {
   const { t } = useI18n()
   const [picker, setPicker] = useState(false)
+  const [collapsedIndicators, setCollapsedIndicators] = useState(false)
   const surface = useRef<HTMLDivElement>(null)
+  const section = useRef<HTMLElement>(null)
   const chart = useRef<IChartApi | null>(null)
   const [height, setHeight] = useState(170)
   const canAdjust = !period.endsWith('min') && symbol.market !== 'CRYPTO' && !symbol.expression
   const adjustment = canAdjust ? pane.adjustment : undefined
+  const viewport = useMemo(() => desktopTab ? { current: null as ChartViewport | null } : undefined,
+    [desktopTab, symbol.code, symbol.market, period, adjustment])
   const { data, error, loading, series } = useWorkspaceSeries(symbol, period, adjustment, active)
   const [scaleMode, setScaleMode] = useState(PriceScaleMode.Normal)
   const { drawings, retry } = useWorkspaceDrawings(symbol, false)
   const timeframe = toTimeframe(period)
   const profile = useMicrostructure(symbol, timeframe, series?.bars ?? EMPTY_BARS, adjustment)
   const preferences = pane.indicators ?? EMPTY_PREFERENCES
-  const engine = useIndicators(symbol, timeframe, series?.bars, series?.volume_unit, preferences, generated, false, adjustment)
+  const realtime = useChartStream(symbol, timeframe, true, series?.adjustment === 'forward' ? 'forward' : adjustment)
+  const engine = useIndicators(symbol, timeframe, series?.bars, series?.volume_unit, preferences, generated, false, adjustment, realtime.ownsStudies)
+  const liveRequest = useChartStreamRequest(symbol, timeframe, realtime.supported, engine.streamStudies, owner)
+  const liveSnapshot = useRef<ReadLiveSnapshot | null>(null)
   const visibleDrawings = (sharedDrawings ?? drawings).filter((drawing) =>
     !drawing.visible_timeframes?.length || drawing.visible_timeframes.includes(timeframe))
   useCanvasPane({
     pane: id, active, canSwitchSymbol: !linked, view: { symbol: symbol.code, market: symbol.market, timeframe, adjustment },
-    preferences, snapshot: () => snapshotCanvas(id, symbol, timeframe, series, chart, preferences, engine, visibleDrawings),
+    preferences, snapshot: () => snapshotCanvas(id, symbol, timeframe, series, chart, preferences, engine, visibleDrawings, liveSnapshot.current),
     update: (next, viewChanged) => {
       const target = viewChanged ? parseWorkspaceSymbol(next.view.symbol, next.view.market) : null
       if (viewChanged && !target) return
@@ -83,17 +96,22 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
     return () => resize.disconnect()
   }, [])
   return (
-    <section className="workspace-secondary" aria-label={`${t('workspace.chart')} ${id + 1}`} data-active-pane={active}>
+    <section ref={section} className="workspace-secondary" aria-label={`${t('workspace.chart')} ${id + 1}`} data-active-pane={active}
+      data-shared-study-controls={sharedChart !== undefined || undefined}>
       <header>
         {sharedChart !== undefined && <button type="button" className="workspace-tool" onClick={activate}
           aria-label={`${t('workspace.chart')} ${id + 1}`} aria-pressed={active}>{id + 1}</button>}
         <button type="button" className="workspace-tool workspace-secondary-symbol" onClick={() => setPicker(true)}
           aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={symbol.code}><Search size={13} /><strong>{symbol.code}</strong></button>
-        <select value={period} onChange={(event) => setPeriod(event.target.value)} aria-label={t('workspace.interval')}>
-          {chartPeriods(symbol.market, true).map((key) => <option key={key} value={key}>{t(`stockdetail.period.${key}`)}</option>)}
-        </select>
+        <ChartIntervalMenu symbol={symbol} period={period} onPeriodChange={setPeriod} live={realtime.current?.status === 'live'} compact />
         <button type="button" className="workspace-tool workspace-indicator-trigger" aria-label={`${t('catalog.title')} · ${id + 1}`}
           onClick={() => { activate(); openCatalog() }}><span className="catalog-fx">ƒx</span></button>
+        <small className="workspace-live-status" data-market-stream={realtime.current?.status ?? 'snapshot'}
+          data-market-memory={realtime.current?.memory}>{t(`realtime.${realtime.current?.status ?? 'snapshot'}`)}</small>
+        {engine.activeCount > 0 && <button type="button" className="workspace-tool" aria-pressed={collapsedIndicators}
+          onClick={() => setCollapsedIndicators((value) => !value)}>
+          {t(collapsedIndicators ? 'realtime.showStudies' : 'realtime.hideStudies')}
+        </button>}
         <button type="button" className="workspace-tool" aria-label={`${t('micro.profile.visible')} · ${id + 1}`}
           disabled={!series || series.volume_unit === 'none'} aria-pressed={profile.profileMode === 'visible'}
           onClick={() => profile.setProfileMode(profile.profileMode === 'visible' ? 'off' : 'visible')}>VPVR</button>
@@ -117,16 +135,26 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
         </details>
         <button type="button" className="workspace-tool" title={t('workspace.promoteChart')}
           aria-label={t('workspace.promoteChart')} onClick={promote}><ArrowUpLeft size={15} /></button>
+        {sharedChart !== undefined && <ActiveStudies preferences={preferences} catalog={engine.catalog}
+          change={(id, value) => adjustPane({ indicators: changeIndicator(preferences, id, value) })}
+          removeAll={() => adjustPane({ indicators: {} })} />}
       </header>
       <div className="workspace-canvas" ref={surface} onPointerDown={activate} hidden={sharedChart !== undefined}>
         {loading ? <div className="workspace-chart-placeholder">{t('workspace.loadingChart')}</div> :
           <KLineChart terminal preserveRangeOnAppend data={data} error={error} height={height} controls={chart}
-            sharedChart={sharedChart} sharedSlot={id} onPaneActivate={activate}
+             sharedChart={sharedChart} sharedSlot={id} onPaneActivate={activate} viewport={viewport}
+             viewportStorage={desktopTab && !sharedChart ? {
+               key: desktopViewportKey(desktopTab, id), basis: `${workspaceSymbolKey(symbol)}:${period}:${adjustment ?? ''}`,
+             } : undefined}
             showMA={false} showBoll={false} showVolume={false} priceScaleMode={scaleMode}
-            subIndicators={[]} priceColors={prices} mainPaneRatio={pane.ratio ?? .72} plotPayloads={engine.payloads}
+             subIndicators={[]} priceColors={prices} mainPaneRatio={pane.ratio ?? .72} plotPayloads={engine.payloads}
+             realtime={liveRequest} realtimeHost={sharedChart ? section : surface} liveSnapshot={liveSnapshot} onRealtimeStatus={realtime.update}
+             collapseIndicatorPanes={collapsedIndicators}
             volumeProfile={profile.profile} sessionBreaks={series?.breaks} onVisibleBars={profile.profileMode === 'visible' ? profile.onVisible : undefined}
             crosshairSync={sync ? { controller: sync, id, timeframe } : undefined}
-             drawings={visibleDrawings} />}
+              drawings={visibleDrawings} legend={<ActiveStudies preferences={preferences} catalog={engine.catalog}
+                change={(id, value) => adjustPane({ indicators: changeIndicator(preferences, id, value) })}
+                removeAll={() => adjustPane({ indicators: {} })} />} />}
       </div>
       {picker && <SymbolPicker symbol={symbol} watchlist={watchlist} onSelect={setSymbol} onClose={() => setPicker(false)} />}
       {catalogOpen && <IndicatorCatalog engine={engine} preferences={preferences} close={closeCatalog} pane={id}

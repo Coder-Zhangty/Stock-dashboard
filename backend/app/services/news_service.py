@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 
-from app.core.database import get_connection
+from app.core.config import settings
+from app.core.database import PROJECT_ROOT, get_connection
 
 logger = logging.getLogger(__name__)
 
@@ -300,13 +302,14 @@ async def _ai_chat(prompt: str, max_tokens: int = 300) -> str:
         return ""
 
 
+def _summary_file(name: str) -> Path:
+    return (Path(settings.runtime_storage_dir) if settings.runtime_storage_dir else PROJECT_ROOT / "storage") / name
+
+
 async def get_news_summary() -> dict:
     """Return cached AI-generated market news summary (generated in background)."""
-    from pathlib import Path
-    from app.core.config import settings
-
-    cache_path = Path(__file__).resolve().parent.parent.parent / "storage" / "news_summary.txt"
-    enabled_path = Path(__file__).resolve().parent.parent.parent / "storage" / "news_summary_enabled.txt"
+    cache_path = _summary_file("news_summary.txt")
+    enabled_path = _summary_file("news_summary_enabled.txt")
 
     # Respect the enable/disable flag
     if enabled_path.exists():
@@ -324,8 +327,6 @@ async def get_news_summary() -> dict:
 
 async def refresh_news_summary() -> dict:
     """Generate AI summary and cache to file. Called by APScheduler and manual refresh."""
-    from pathlib import Path
-
     conn = get_connection()
     rows = conn.execute(
         "SELECT title, content, published_at FROM news_cache ORDER BY published_at DESC LIMIT 30"
@@ -346,7 +347,7 @@ async def refresh_news_summary() -> dict:
     if not summary:
         return {"summary": "", "status": "no_api_key"}
 
-    cache_path = Path(__file__).resolve().parent.parent.parent / "storage" / "news_summary.txt"
+    cache_path = _summary_file("news_summary.txt")
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(summary, encoding="utf-8")
 
@@ -360,16 +361,14 @@ def _invalidate_news_summary_cache():
 
 
 def get_news_summary_enabled() -> bool:
-    from pathlib import Path
-    p = Path(__file__).resolve().parent.parent.parent / "storage" / "news_summary_enabled.txt"
+    p = _summary_file("news_summary_enabled.txt")
     if not p.exists():
         return True  # default enabled
     return p.read_text(encoding="utf-8").strip() != "0"
 
 
 def set_news_summary_enabled(enabled: bool) -> None:
-    from pathlib import Path
-    p = Path(__file__).resolve().parent.parent.parent / "storage" / "news_summary_enabled.txt"
+    p = _summary_file("news_summary_enabled.txt")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("1" if enabled else "0", encoding="utf-8")
 

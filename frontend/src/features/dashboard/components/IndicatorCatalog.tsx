@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ChartNoAxesCombined, Code2, Search, Star, Trash2, X } from 'lucide-react'
+import { BookOpen, ChartNoAxesCombined, Code2, Search, Star, Trash2, X } from 'lucide-react'
 import { useCloudWorkspace } from '../../../contexts/CloudWorkspaceContext'
 import { useI18n } from '../../../i18n/I18nProvider'
 import { indexIndicators, normalizeIndicatorQuery, rankedIndicators } from '../../../lib/indicators/catalogSearch'
 import { requestJson, toErrorMessage, WORKSPACE_HEADERS } from '../../../services/api'
 import type { IndicatorManifest, IndicatorPreference, IndicatorPreferences } from '../../../types/indicator'
+import type { KnowledgeCard } from '../../knowledge/contracts'
+import { requestKnowledgeCard } from '../../knowledge/knowledgeApi'
 import type { Timeframe } from '../chartPeriods'
 import { STUDIO_API, STUDIO_HEADERS, type GeneratedIndicator } from '../useIndicatorStudio'
-import { indicatorParams, type useIndicators } from '../useIndicators'
+import { indicatorParams, inputOptions, type useIndicators } from '../useIndicators'
 import type { WorkspaceSymbol } from '../workspacePreferences'
 import { InputField } from './IndicatorInputField'
+import './indicatorCatalog.css'
 
 const FAVORITES = 'trade-dashboard:guest-indicator-favorites'
 const DEFAULT_POPULAR = ['tv_supertrend', 'talib_ema', 'boll', 'rsi', 'macd', 'tv_ichimoku', 'tv_squeeze_momentum',
@@ -64,11 +67,12 @@ function PlotPreview({ entry }: { entry: IndicatorManifest }) {
   const types = new Set(entry.plots.map((plot) => plot.type))
   const color = entry.plots[0]?.color ?? '#812cf0'
   return <svg viewBox="0 0 180 76" aria-hidden="true" className="catalog-style-preview">
-    <path d="M0 20 H180 M0 38 H180 M0 56 H180 M30 0 V76 M70 0 V76 M110 0 V76 M150 0 V76" stroke="#2e2d36" />
+    <path d="M0 20 H180 M0 38 H180 M0 56 H180 M30 0 V76 M70 0 V76 M110 0 V76 M150 0 V76" stroke="var(--catalog-line)" />
     {entry.overlay && [43, 31, 53, 41, 27, 40, 18, 29, 14].map((point, i) => {
       const x = 13 + i * 19
-      return <g key={x} stroke={i % 3 === 1 ? '#cf7b94' : '#6cc3ac'}>
-        <line x1={x} x2={x} y1={point - 7} y2={point + 17} /><rect x={x - 3} y={point} width={6} height={9} fill="currentColor" />
+      const direction = i % 3 === 1 ? 'var(--workspace-down, #e87c8e)' : 'var(--workspace-up, #56b9aa)'
+      return <g key={x} stroke={direction}>
+        <line x1={x} x2={x} y1={point - 7} y2={point + 17} /><rect x={x - 3} y={point} width={6} height={9} fill={direction} />
       </g>
     })}
     {types.has('zones') && <><rect x="42" y="40" width="101" height="15" fill={`${color}38`} stroke={color} />
@@ -82,6 +86,67 @@ function PlotPreview({ entry }: { entry: IndicatorManifest }) {
       stroke={color} strokeWidth="2" fill={types.has('area') ? `${color}37` : 'none'} /> : null}
     {types.has('marker') && <><path d="m53 68 5-8 5 8" fill="#57c3a8" /><path d="m136 11 5 8 5-8" fill="#d87b9b" /></>}
   </svg>
+}
+
+function CatalogExplanation({ entry, cards, higher }: {
+  entry: IndicatorManifest
+  cards: Map<string, KnowledgeCard>
+  higher: Timeframe[]
+}) {
+  const { locale, t } = useI18n()
+  const zh = locale.startsWith('zh')
+  const id = entry.indicator_id
+  const [card, setCard] = useState(() => cards.get(id))
+  const spec = card?.quant_rag_spec
+  const interpretation = card?.intuitive_guide.why_it_works
+  const description = (zh ? entry.description : entry.description_en) || entry.description
+  const defaults = indicatorParams(entry, undefined, higher)
+
+  useEffect(() => {
+    if (cards.has(id) || id.startsWith('ai_')) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      void requestKnowledgeCard(id, controller.signal).then((result) => {
+        if (controller.signal.aborted) return
+        cards.set(id, result)
+        setCard(result)
+      }).catch(() => { /* Manifest documentation remains available. */ })
+    }, 150)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [cards, id])
+
+  return <div className="catalog-explanation">
+    {(interpretation || description) && <section>
+      <h4>{zh ? '指标解读' : 'Interpretation'}</h4>
+      {description && (!interpretation || !zh) && <p>{description}</p>}
+      {interpretation && interpretation !== description && <p>{interpretation}</p>}
+      {spec?.entry_and_stop.entry_trigger && <p>{spec.entry_and_stop.entry_trigger}</p>}
+      {spec?.synergy_indicators.map((item) => <p key={item}>{item}</p>)}
+    </section>}
+    {spec?.formula && <section>
+      <h4>{t('knowledge.rules')}</h4>
+      <p>{spec.formula}</p>
+    </section>}
+    {entry.inputs.length > 0 && <section>
+      <h4>{t('catalog.parameters')}</h4>
+      <dl>{entry.inputs.map((input) => {
+        const options = inputOptions(input.id, input.options, higher)
+        const range = input.min != null && input.max != null ? `${input.min}–${input.max}` : undefined
+        return <div key={input.id}>
+          <dt>{zh ? input.label : input.label_en}</dt>
+          <dd><strong>{String(defaults[input.id])}</strong>
+            {range && <small>{zh ? '范围：' : 'Range: '}{range}</small>}
+            {!!options.length && <small>{options.join(' / ')}</small>}
+          </dd>
+        </div>
+      })}</dl>
+    </section>}
+    {spec && (spec.entry_and_stop.invalidation_stop || spec.pitfalls.length > 0) && <section>
+      <h4>{t('knowledge.invalidation')}</h4>
+      {spec.entry_and_stop.invalidation_stop && <p>{spec.entry_and_stop.invalidation_stop}</p>}
+      {!!spec.pitfalls.length && <ul>{spec.pitfalls.map((pitfall) => <li key={pitfall}>{pitfall}</li>)}</ul>}
+    </section>}
+  </div>
 }
 
 export default function IndicatorCatalog({ engine, preferences, onChange, close, pane, showVolume, onVolume, script, openKnowledge }: Props) {
@@ -105,6 +170,8 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
   const dialog = useRef<HTMLDialogElement>(null)
   const search = useRef<HTMLInputElement>(null)
   const scroll = useRef<HTMLDivElement>(null)
+  const previewPane = useRef<HTMLElement>(null)
+  const cards = useRef(new Map<string, KnowledgeCard>())
 
   useEffect(() => {
     const node = dialog.current
@@ -139,6 +206,10 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
   }, [index, tab, favSet, order, query, group, locale])
   const activeIndex = Math.max(0, ordered.findIndex(({ entry }) => entry.indicator_id === preview))
   const current = ordered[activeIndex]?.entry
+  const currentId = current?.indicator_id
+  useEffect(() => {
+    if (previewPane.current) previewPane.current.scrollTop = 0
+  }, [currentId, manual])
   const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 4)
   const last = Math.min(ordered.length, Math.ceil((scrollTop + viewport) / ROW_HEIGHT) + 4)
   const active = useMemo(() => {
@@ -217,7 +288,7 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
 
   const title = (entry: IndicatorManifest) => zh ? entry.name : entry.name_en
 
-  return <dialog className="indicator-catalog" ref={dialog} aria-labelledby="indicator-catalog-title"
+  return <dialog className="indicator-catalog indicator-catalog-dialog" ref={dialog} aria-labelledby="indicator-catalog-title"
     onCancel={(event) => { event.preventDefault(); close() }} onClick={(event) => { if (event.target === dialog.current) close() }}>
     <div className="catalog-shell">
       <header className="catalog-heading">
@@ -271,10 +342,12 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
                 .find((keyword) => normalizeIndicatorQuery(keyword).includes(match)
                   && !normalizeIndicatorQuery(`${entry.name} ${entry.name_en}`).includes(match))
               return <div className="catalog-result" key={entry.indicator_id} style={{ top: index * ROW_HEIGHT, height: ROW_HEIGHT }}
-                data-selected={current?.indicator_id === entry.indicator_id} onMouseEnter={() => { if (!manual) setPreview(entry.indicator_id) }}>
+                data-selected={current?.indicator_id === entry.indicator_id}
+                onMouseEnter={() => { if (!manual) setPreview(entry.indicator_id) }}
+                onFocus={() => { if (!manual) setPreview(entry.indicator_id) }}>
                 <button type="button" className="workspace-tool catalog-star" aria-label={`${t('cloud.favorite')} ${title(entry)}`} aria-pressed={liked}
                   disabled={!!cloud.userId && !cloud.assets} onClick={() => toggleFavorite(entry.indicator_id)}><Star size={15} fill={liked ? 'currentColor' : 'none'} /></button>
-                <button type="button" className="catalog-result-main" onFocus={() => setPreview(entry.indicator_id)} onClick={() => mount(entry)}
+                <button type="button" className="catalog-result-main" onClick={() => mount(entry)}
                   title={unavailable ? t(unavailable) : t('catalog.add')} aria-label={`${t('catalog.add')} ${title(entry)}`}>
                   <strong>{highlight(title(entry), query)}</strong>
                   <small>{highlight(zh ? entry.name_en : entry.name, query)}
@@ -290,7 +363,7 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
             })}
           </div>
         </section>
-        <aside className="catalog-preview" aria-label={t('catalog.preview')}>
+        <aside className="catalog-preview" aria-label={t('catalog.preview')} ref={previewPane}>
           <button type="button" className="workspace-tool catalog-back" onClick={() => { setMobilePreview(false); setManual(undefined) }}>{t('catalog.results')}</button>
           {manual && script ? <ScriptEditor key={manual === 'new' ? 'new' : manual.manifest.indicator_id} initial={manual} script={script}
             complete={(saved) => {
@@ -298,15 +371,16 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
               setManual(undefined); setMobilePreview(false); setPreview(saved.manifest.indicator_id)
               setNotice(`${t('catalog.scriptSaved')} · ${saved.manifest.name}`)
             }} /> : current ? <>
-              <header className="catalog-preview-heading"><h3>{title(current)}</h3><small>{current.provider ?? 'Workspace'}
-                {current.provider !== 'Workspace' && ` · ${current.short_name ?? current.indicator_id}`}</small></header>
-               <p>{(zh ? current.description : current.description_en) || current.description || title(current)}</p>
-               {openKnowledge && !current.indicator_id.startsWith('ai_') && <button type="button" className="workspace-tool"
-                 onClick={() => openKnowledge(current.indicator_id)}>{t('knowledge.openCard')}</button>}
+              <header className="catalog-preview-heading">
+                <h3>{title(current)}</h3>
+                <small>{current.provider ?? 'Workspace'}
+                  {current.provider !== 'Workspace' && ` · ${current.short_name ?? current.indicator_id}`}</small>
+                {openKnowledge && !current.indicator_id.startsWith('ai_') && <button type="button" className="workspace-tool catalog-open-card"
+                  onClick={() => openKnowledge(current.indicator_id)}><BookOpen size={15} />{t('knowledge.openCard')}</button>}
+              </header>
               <PlotPreview entry={current} />
               {engine.availability(current) && <p className="studio-error">{t(engine.availability(current)!)}</p>}
-              {current.inputs.length > 0 && <><h4>{t('catalog.parameters')}</h4>
-                <dl>{current.inputs.map((input) => <div key={input.id}><dt>{zh ? input.label : input.label_en}</dt><dd>{String(input.default)}</dd></div>)}</dl></>}
+              <CatalogExplanation key={current.indicator_id} entry={current} cards={cards.current} higher={engine.higher} />
               {current.indicator_id.startsWith('ai_') && script && <button type="button" className="workspace-tool" onClick={() => {
                 setManualError('')
                 const cached = cloud.delta?.entities[`SCRIPT:${current.indicator_id}`]?.payload

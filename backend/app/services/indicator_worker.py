@@ -9,4 +9,5 @@ if __name__ == "__main__":
     restrict_worker()
     from app.services.indicator_process import worker_main
 
+    print('{"ready":true}', flush=True)
     worker_main()

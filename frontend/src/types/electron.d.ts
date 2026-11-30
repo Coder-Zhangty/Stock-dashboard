@@ -1,4 +1,5 @@
-// Type declarations for Electron preload API
+import type { DesktopSession, DesktopTabs } from '../features/desktop/tabs'
+
 export {}
 
 declare global {
@@ -12,6 +13,12 @@ declare global {
       checkForUpdates: () => void
       onUpdateAvailable: (callback: (info: any) => void) => void
       onUpdateDownloaded: (callback: (info: any) => void) => void
+      workbench: {
+        session: () => DesktopSession | null
+        save: (revision: number, state: DesktopTabs) => void
+        command: (action: string, args?: unknown) => Promise<boolean | string | number>
+        onSession: (callback: (session: DesktopSession) => void) => () => void
+      }
     }
   }
 }

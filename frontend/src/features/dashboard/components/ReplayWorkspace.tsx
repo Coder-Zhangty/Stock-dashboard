@@ -11,6 +11,7 @@ import { useIndicators } from '../useIndicators'
 import { chartRows } from '../useWorkspaceSeries'
 import type { WorkspaceSymbol } from '../workspacePreferences'
 import IndicatorCatalog from './IndicatorCatalog'
+import ActiveStudies from './ActiveStudies'
 import { BacktestResult } from './IndicatorStudio'
 
 type Action = 'step' | 'reset' | 'finish' | 'cancel' | 'buy_close' | 'sell_close' | 'buy_open' | 'sell_open' | 'risk'
@@ -178,7 +179,9 @@ export default function ReplayWorkspace({ symbol, timeframe, cutoff, adjustment,
     <div className="workspace-body replay-body">
       <div className="workspace-canvas replay-canvas" ref={surface}>
         {data.length ? <KLineChart data={data} height={height} priceColors={prices} terminal preserveRangeOnAppend
-          showVolume={volume && state?.volume_unit !== 'none'} showMA={false} showBoll={false} subIndicators={[]} plotPayloads={plotPayloads} />
+           showVolume={volume && state?.volume_unit !== 'none'} showMA={false} showBoll={false} subIndicators={[]} plotPayloads={plotPayloads}
+           legend={<ActiveStudies preferences={preferences} catalog={engine.catalog} change={onIndicator}
+             removeAll={() => Object.keys(preferences).forEach((id) => onIndicator(id, null))} />} />
           : <div className="workspace-chart-placeholder">{error || t('replay.loading')}</div>}
       </div>
       <aside className="workspace-sidebar replay-sidebar" aria-label={t('replay.broker')}>

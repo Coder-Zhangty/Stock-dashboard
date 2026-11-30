@@ -1,12 +1,32 @@
 import type { UTCTimestamp } from 'lightweight-charts'
 import type { KLineItem } from '../types'
-import type { Timeframe } from '../features/dashboard/chartPeriods'
+import { TIMEFRAME_MINUTES, TIMEFRAME_MONTHS, type Timeframe } from '../features/dashboard/chartPeriods'
 
-type ChartCursor = { time: UTCTimestamp; timeframe: Timeframe }
+export type ChartCursor = { time: UTCTimestamp; timeframe: Timeframe }
 
 export class ChartSync {
   private listeners = new Map<number, (cursor: ChartCursor | null) => void>()
   private active: number | null = null
+  private remote: ((cursor: ChartCursor | null) => void) | undefined
+  private local = true
+
+  setLocalEnabled(enabled: boolean) {
+    if (this.local && !enabled) this.receive(null)
+    this.local = enabled
+  }
+
+  connect(send: (cursor: ChartCursor | null) => void) {
+    this.remote = send
+    return () => {
+      if (this.active !== null) send(null)
+      this.remote = undefined
+    }
+  }
+
+  receive(cursor: ChartCursor | null) {
+    this.active = null
+    for (const listener of this.listeners.values()) listener(cursor)
+  }
 
   subscribe(id: number, listener: (cursor: ChartCursor | null) => void) {
     this.listeners.set(id, listener)
@@ -19,7 +39,8 @@ export class ChartSync {
   publish(id: number, cursor: ChartCursor | null) {
     if (cursor === null && this.active !== id) return
     this.active = cursor ? id : null
-    for (const [target, listener] of this.listeners) if (target !== id) listener(cursor)
+    if (this.local) for (const [target, listener] of this.listeners) if (target !== id) listener(cursor)
+    this.remote?.(cursor)
   }
 }
 
@@ -32,7 +53,6 @@ export function toChartTime(date: string | KLineItem): UTCTimestamp {
   return Math.floor(Date.parse(`${iso}Z`) / 1000) as UTCTimestamp
 }
 
-const MINUTES: Partial<Record<Timeframe, number>> = { '5m': 5, '15m': 15, '30m': 30, '1H': 60 }
 export function chartBarAt(data: readonly KLineItem[], time: number) {
   const bar = data[chartBarIndex(data, time)]
   return bar && toChartTime(bar) === time ? bar : undefined
@@ -51,23 +71,24 @@ export function chartBarIndex(data: readonly KLineItem[], time: number, inclusiv
 const DAY = 86_400
 const midnight = (time: number) => Math.floor(time / DAY) * DAY
 
-function periodEnd(time: number, timeframe: Timeframe) {
-  if (timeframe === '1M') {
+export function chartPeriodEnd(time: number, timeframe: Timeframe) {
+  const months = TIMEFRAME_MONTHS[timeframe]
+  if (months) {
     const date = new Date(time * 1000)
-    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) / 1000
+    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + months, 1) / 1000
   }
-  return time + (timeframe === '1W' ? 7 * DAY : (MINUTES[timeframe] ?? 1440) * 60)
+  return time + (timeframe === '1W' ? 7 * DAY : (TIMEFRAME_MINUTES[timeframe] ?? 1440) * 60)
 }
 
 export function matchingBar(data: KLineItem[], cursor: ChartCursor, timeframe: Timeframe) {
-  if (!MINUTES[cursor.timeframe] && MINUTES[timeframe]) {
+  if (!TIMEFRAME_MINUTES[cursor.timeframe] && TIMEFRAME_MINUTES[timeframe]) {
     const start = midnight(cursor.time)
-    const end = periodEnd(start, cursor.timeframe)
+    const end = chartPeriodEnd(start, cursor.timeframe)
     const index = chartBarIndex(data, start)
     return index < data.length && toChartTime(data[index]) < end ? index : -1
   }
   const index = chartBarIndex(data, cursor.time, true) - 1
-  return index >= 0 && cursor.time < periodEnd(toChartTime(data[index]), timeframe) ? index : -1
+  return index >= 0 && cursor.time < chartPeriodEnd(toChartTime(data[index]), timeframe) ? index : -1
 }
 
 export function normalizedComparisons(primary: KLineItem[], comparisons: { label: string; data: KLineItem[] }[]) {

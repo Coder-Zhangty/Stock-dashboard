@@ -6,22 +6,36 @@ import re
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from time import monotonic
 
 import httpx
 from pydantic import ValidationError
 
-from app.schemas.market_series import Adjustment, Market, OHLCVBar, StandardOHLCV, Timeframe
+from app.schemas.market_series import CALENDAR_TIMEFRAMES, Adjustment, Market, OHLCVBar, StandardOHLCV, Timeframe
 from app.services import hk_market_service, market_service, us_market_service
+from app.services.indicator_clock import DAY_MS, EPOCH, bar_bounds, calendar_end, calendar_label, missing_open
 from app.services.indicators import attach_all_indicators
+from app.services.market_series_aggregation import aggregate_bars, source_count
 
 UTC = timezone.utc
-PERIODS = {"5m": "5min", "15m": "15min", "30m": "30min", "1H": "60min",
+PERIODS = {"1m": "1min", "5m": "5min", "15m": "15min", "30m": "30min", "1H": "60min",
            "1D": "daily", "1W": "weekly", "1M": "monthly"}
-CALENDAR = {"1D", "1W", "1M"}
+CALENDAR = set(CALENDAR_TIMEFRAMES)
 CN_END_LABELED = {"5m": 5, "15m": 15, "30m": 30, "1H": 60}
 COINBASE_STEPS = {"5m": 300, "15m": 900, "1H": 3600, "1D": 86400}
+COINBASE_SNAPSHOT_STEPS = {"1m": 60, **COINBASE_STEPS}
+STOCK_AGGREGATES: dict[Timeframe, Timeframe] = {
+    "10m": "5m", "45m": "15m", "2H": "15m", "3H": "15m", "4H": "15m",
+    "3M": "1M", "6M": "1M", "12M": "1M",
+}
+MINUTE_AGGREGATES: dict[Timeframe, Timeframe] = {"2m": "1m", "3m": "1m"}
+YAHOO_AGGREGATES = {**STOCK_AGGREGATES, **MINUTE_AGGREGATES}
+CRYPTO_AGGREGATES: dict[Timeframe, Timeframe] = {
+    **MINUTE_AGGREGATES, "10m": "5m", "30m": "15m", "45m": "15m",
+    "2H": "1H", "3H": "1H", "4H": "1H",
+    "1W": "1D", "1M": "1D", "3M": "1D", "6M": "1D", "12M": "1D",
+}
 INDICATOR_WARMUP = {
     "ma5": 4, "ma10": 9, "ma20": 19, "ma60": 59, "dif": 25, "dea": 33, "macd": 33,
     "kdj_k": 8, "kdj_d": 8, "kdj_j": 8, "rsi6": 6, "rsi12": 12, "rsi24": 24,
@@ -107,11 +121,7 @@ def parse_expression(text: str, market: Market) -> Expression:
 def _timestamp(row: dict, market: Market, timeframe: Timeframe) -> int:
     if timeframe in CALENDAR:
         session = date.fromisoformat(row["trade_date"][:10])
-        if timeframe == "1W":
-            session -= timedelta(days=session.weekday())
-        elif timeframe == "1M":
-            session = session.replace(day=1)
-        return int(datetime.combine(session, time(), UTC).timestamp()) * 1000
+        return (calendar_label(session, timeframe) - EPOCH).days * DAY_MS
     if "timestamp" in row:
         return int(row["timestamp"])
     local = datetime.fromisoformat(row["trade_date"])
@@ -138,6 +148,7 @@ def normalize(rows: list[dict], market: Market, timeframe: Timeframe) -> list[OH
 
 class BaseMarketAdapter(ABC):
     timeframes: set[str]
+    aggregates: dict[Timeframe, Timeframe] = {}
 
     @abstractmethod
     async def fetch(self, symbol: str, timeframe: Timeframe, count: int) -> tuple[list[dict], str, str]:
@@ -145,7 +156,8 @@ class BaseMarketAdapter(ABC):
 
 
 class ChinaAdapter(BaseMarketAdapter):
-    timeframes = set(PERIODS)
+    aggregates = STOCK_AGGREGATES
+    timeframes = (set(PERIODS) - {"1m"}) | set(aggregates)
 
     async def fetch(self, symbol, timeframe, count):
         period = PERIODS[timeframe]
@@ -164,8 +176,17 @@ class ChinaAdapter(BaseMarketAdapter):
         return await market_service.get_kline(symbol, period, count), "provider", "legacy_cache"
 
 
+class USAdapter(BaseMarketAdapter):
+    aggregates = YAHOO_AGGREGATES
+    timeframes = set(PERIODS) | set(aggregates)
+
+    async def fetch(self, symbol, timeframe, count):
+        return await us_market_service.get_us_kline(symbol, PERIODS[timeframe], count), "unadjusted", "yahoo"
+
+
 class HongKongAdapter(BaseMarketAdapter):
-    timeframes = set(PERIODS)
+    aggregates = YAHOO_AGGREGATES
+    timeframes = set(PERIODS) | set(aggregates)
 
     async def fetch(self, symbol, timeframe, count):
         period = PERIODS[timeframe]
@@ -176,15 +197,9 @@ class HongKongAdapter(BaseMarketAdapter):
         return await us_market_service.get_us_kline(f"{int(symbol):04d}.HK", period, count), "unadjusted", "yahoo"
 
 
-class USAdapter(BaseMarketAdapter):
-    timeframes = set(PERIODS)
-
-    async def fetch(self, symbol, timeframe, count):
-        return await us_market_service.get_us_kline(symbol, PERIODS[timeframe], count), "unadjusted", "yahoo"
-
-
 class CryptoAdapter(BaseMarketAdapter):
-    timeframes = set(COINBASE_STEPS)
+    aggregates = CRYPTO_AGGREGATES
+    timeframes = set(COINBASE_SNAPSHOT_STEPS) | set(aggregates)
 
     async def fetch(self, symbol, timeframe, count):
         if symbol.endswith("-USDT"):
@@ -198,7 +213,7 @@ class CryptoAdapter(BaseMarketAdapter):
         return await us_market_service.get_us_kline(symbol, PERIODS[timeframe], count), "unadjusted", "yahoo"
 
     async def _coinbase(self, symbol: str, timeframe: Timeframe, count: int) -> list[dict]:
-        step = COINBASE_STEPS[timeframe]
+        step = COINBASE_SNAPSHOT_STEPS[timeframe]
         end = int(datetime.now(UTC).timestamp()) // step * step
         rows = []
         async with httpx.AsyncClient(timeout=12) as client:
@@ -303,27 +318,38 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
     if adjustment and (not isinstance(expression, Instrument) or timeframe not in CALENDAR or expression.market == "CRYPTO"):
         raise ValueError("Explicit adjustment is available on stock calendar bars")
 
+    as_of = int(datetime.now(UTC).timestamp() * 1000)
+
     async def fetch(instrument: Instrument):
         cache_key = (instrument, timeframe, count, adjustment)
         cached = SERIES_CACHE.get(cache_key)
         if not fresh and cached and monotonic() - cached[0] < 60:
             SERIES_CACHE.move_to_end(cache_key)
             return cached[1], cached[2], cached[3]
+        adapter = ADAPTERS[instrument.market]
+        base = adapter.aggregates.get(timeframe, timeframe)
+        limit = count if base == timeframe else source_count(timeframe, base, count)
         if adjustment is None:
-            rows, basis, source = await ADAPTERS[instrument.market].fetch(instrument.symbol, timeframe, count)
+            rows, basis, source = await adapter.fetch(instrument.symbol, base, limit)
         elif instrument.market in {"CN", "HK"}:
             ticker = market_service._sina_symbol(instrument.symbol) if instrument.market == "CN" else f"hk{instrument.symbol}"
             rows = await hk_market_service.get_tencent_calendar_kline(
-                ticker, PERIODS[timeframe], count, forward=adjustment == "forward")
+                ticker, PERIODS[base], limit, forward=adjustment == "forward")
             basis, source = rows[-1]["adjustment"] if rows else adjustment, "tencent"
             if basis != adjustment:
                 raise MarketUnavailable("The selected price adjustment is unavailable")
             if instrument.market == "CN":
                 rows = [{**row, "volume": row["volume"] * 100} for row in rows]
         else:
-            rows = await us_market_service.get_us_kline(instrument.symbol, PERIODS[timeframe], count, forward=adjustment == "forward")
+            rows = await us_market_service.get_us_kline(instrument.symbol, PERIODS[base], limit, forward=adjustment == "forward")
             basis, source = adjustment, "yahoo"
-        bars = normalize(rows, instrument.market, timeframe)[-count:]
+        bars = normalize(rows, instrument.market, base)
+        if base != timeframe:
+            # The provider may start its requested history in the middle of a month.
+            if base == "1M":
+                bars = bars[1:]
+            bars = aggregate_bars(bars, instrument.market, timeframe, base, as_of)
+        bars = bars[-count:]
         if not bars:
             raise MarketUnavailable(f"No usable bars from the provider for {instrument.market}:{instrument.symbol}")
         SERIES_CACHE[cache_key] = (monotonic(), bars, basis, source)
@@ -334,19 +360,26 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
 
     replies = await asyncio.gather(*(fetch(instrument) for instrument in instruments))
     bars = _evaluate(expression, {instrument: reply[0] for instrument, reply in zip(instruments, replies)})[-count:]
-    breaks = []
-    if not isinstance(expression, Instrument):
-        from app.services.indicator_clock import bar_bounds
-
-        markets = tuple(sorted({instrument.market for instrument in instruments}))
+    direct = isinstance(expression, Instrument)
+    base = ADAPTERS[expression.market].aggregates.get(timeframe) if direct else None
+    markets = tuple(sorted({instrument.market for instrument in instruments}))
+    breaks: list[int] = []
+    if not direct:
         aligned = [(bar, bounds) for bar in bars if (bounds := bar_bounds(markets, timeframe, bar.timestamp)) is not None]
         bars = [bar for bar, _ in aligned]
-        step = 604_800_000 if timeframe == "1W" else 86_400_000
         if timeframe != "1M":
             breaks = [
                 right.timestamp for (left, span), (right, _) in zip(aligned, aligned[1:])
-                if right.timestamp > (left.timestamp + step if timeframe in CALENDAR else span[1])
+                if right.timestamp > (
+                    (calendar_end(EPOCH + timedelta(days=left.timestamp // DAY_MS), timeframe) - EPOCH).days * DAY_MS
+                    if timeframe in CALENDAR else span[1]
+                )
             ]
+    elif base is not None:
+        for left, right in zip(bars, bars[1:]):
+            span = bar_bounds(markets, timeframe, left.timestamp)
+            if span and missing_open(markets, timeframe, span[1], right.timestamp):
+                breaks.append(right.timestamp)
     indicators = None
     if include_indicators and bars:
         rows = [bar.model_dump() for bar in bars]
@@ -356,7 +389,6 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
                   for index, row in enumerate(rows)]
             for key, start in INDICATOR_WARMUP.items()
         }
-    direct = isinstance(expression, Instrument)
     source = replies[0][2] if direct else "synthetic"
     if not direct:
         volume_unit = "none"
@@ -369,4 +401,4 @@ async def load_series(text: str, market: Market, timeframe: Timeframe, count: in
     return StandardOHLCV(symbol=expression.symbol if direct else text.strip().upper(),
                         market=expression.market if direct else "SYNTHETIC",
                         timeframe=timeframe, bars=bars, adjustment=replies[0][1] if direct else "synthetic",
-                         source=source, volume_unit=volume_unit, indicators=indicators, breaks=breaks)
+                         source=source, volume_unit=volume_unit, indicators=indicators, breaks=breaks, aggregated_from=base)

@@ -175,7 +175,7 @@ function WatchlistPanel({ watchlist, watchlistLoading, symbol, quote, quoteError
           <button type="button" className="workspace-tool" onClick={addCurrent} disabled={!quote || saved || adding}>
             <Plus size={15} /> {t('workspace.addCurrent')}
           </button>
-          <button type="button" className="workspace-tool" onClick={onOpenScreener}>{t('workspace.screener')} <ArrowRight size={14} /></button>
+          <button type="button" className="workspace-tool" onClick={() => onOpenScreener()}>{t('workspace.screener')} <ArrowRight size={14} /></button>
         </div>
       </div>
       <section className="workspace-quote-panel" aria-label={t('workspace.details')}>

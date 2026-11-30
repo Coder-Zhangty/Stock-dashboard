@@ -17,7 +17,7 @@ from app.core.scheduler import init_scheduler, shutdown_scheduler
 from app.api.deps import access_user
 from app.api.routes import market, news, watchlist, ws as ws_routes
 from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
-from app.api.routes import cloud_workspace, delta_sync, grounded_report, knowledge, research, microstructure, trading
+from app.api.routes import cloud_workspace, delta_sync, grounded_report, knowledge, realtime_market, research, microstructure, trading
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
 from app.services.auth_service import AuthService
@@ -58,11 +58,16 @@ async def lifespan(app: FastAPI):
     # Initialize stock lists in background
     from app.services.indicator_process import indicator_workers
     from app.services.knowledge_store import lifespan as knowledge_lifespan
+    from app.services.realtime_market import Gateway
+    from app.services.realtime_studies import StudyPool
+    app.state.market_stream = Gateway()
+    app.state.live_studies = StudyPool()
     stock_lists = asyncio.create_task(_init_stock_list_bg())
     try:
         async with indicator_workers(), knowledge_lifespan():
             yield
     finally:
+        await app.state.market_stream.close()
         stock_lists.cancel()
         await asyncio.gather(stock_lists, return_exceptions=True)
         await ws_manager.shutdown()
@@ -107,6 +112,10 @@ async def verify_workspace_owner(request: Request, call_next):
             return JSONResponse({"detail": "The browser account changed."}, status_code=409,
                                 headers={"X-Workspace-Account-Changed": "1"})
     response = await call_next(request)
+    if settings.realtime_isolate_web and (path in {"/", "/index.html", "/realtime_core.wasm", "/workspace-offline.js"}
+                                          or path.startswith(("/assets/", "/intro"))):
+        response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
     if owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/drawings", "/api/watchlist")):
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -142,6 +151,7 @@ app.include_router(cloud_workspace.router)
 app.include_router(delta_sync.router)
 app.include_router(knowledge.router)
 app.include_router(grounded_report.router)
+app.include_router(realtime_market.router)
 
 # Chat / Auth routes
 app.include_router(auth.router, prefix="/api", tags=["auth"])

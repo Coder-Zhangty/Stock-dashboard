@@ -19,7 +19,7 @@ function selectedLayout(user: string) {
   try { return localStorage.getItem(preferenceKey(user)) ?? 'default' } catch { return 'default' }
 }
 
-export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: WorkspaceLayout) => void, defaultName: string) {
+export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: WorkspaceLayout) => void, defaultName: string, localOnly = false) {
   const cloud = useCloudWorkspace()
   const { userId, state, reload: refreshCloud } = cloud
   const delta = cloud.delta
@@ -84,7 +84,7 @@ export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: Workspace
 
   const ready = !!state
   useEffect(() => {
-    if (!userId || !ready || !deltaReady || current.current || busy.current || !state) return
+    if (localOnly || !userId || !ready || !deltaReady || current.current || busy.current || !state) return
     busy.current = true
     const generation = ++fetching.current
     const id = selectedLayout(userId)
@@ -119,7 +119,7 @@ export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: Workspace
       busy.current = false
       fail(cause)
     })
-  }, [userId, ready, deltaReady, state, bind, defaultName, refreshCloud, readLayout, writeLayout, active])
+  }, [localOnly, userId, ready, deltaReady, state, bind, defaultName, refreshCloud, readLayout, writeLayout, active])
 
   const save = async (name = current.current?.workspace_name) => {
     const previous = current.current

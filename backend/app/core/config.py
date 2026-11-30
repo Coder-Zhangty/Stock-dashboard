@@ -37,7 +37,15 @@ class Settings(BaseSettings):
     # Database & Uploads
     database_url: str = ""
     upload_dir: str = ""
+    runtime_storage_dir: str = ""
     frontend_dist_dir: str = ""
+    realtime_batch_ms: int = Field(default=150, ge=100, le=250)
+    realtime_binance_ws: str = "wss://data-stream.binance.vision/ws"
+    realtime_coinbase_ws: str = "wss://advanced-trade-ws.coinbase.com"
+    realtime_isolate_web: bool = True
+    realtime_equity_ws: str = ""
+    realtime_equity_bearer: str = ""
+    realtime_equity_markets: str = ""
 
     # ── AI Provider (canonical names) ──
     ai_provider: str = "deepseek"

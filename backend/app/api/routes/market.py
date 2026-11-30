@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Query
 
 from app.services import market_service
+from app.services.symbol_search import SearchMarket, SymbolSuggestion, search_symbols
 
 router = APIRouter(prefix="/api/market", tags=["market"])
 
@@ -86,6 +87,16 @@ async def search(
 ):
     """Search stocks by code or name."""
     return await market_service.search_stock(q)
+
+
+@router.get("/symbols")
+async def symbols(
+    q: str = Query("", max_length=160),
+    market: SearchMarket = "ALL",
+    limit: int = Query(24, ge=1, le=50),
+) -> list[SymbolSuggestion]:
+    """Suggest chartable symbols by partial ticker or name."""
+    return await search_symbols(q, market, limit)
 
 
 @router.get("/minute/{code}")

@@ -1,14 +1,34 @@
 import type { IChartApi, ISeriesApi, ISeriesPrimitive, Logical, SeriesAttachedParameter, UTCTimestamp } from 'lightweight-charts'
 import type { Timeframe } from '../features/dashboard/chartPeriods'
+import { extraGeometry } from './extraDrawingGeometry'
+import type { KLineItem } from '../types'
 
 export interface DrawingPoint {
   time: UTCTimestamp
   price: number
 }
 
+const SINGLE_TOOLS = {
+  horizontal: 'horizontal_line', marker: 'signal_marker', vertical: 'vertical_line', horizontalRay: 'horizontal_ray',
+  crossLine: 'cross_line', text: 'text_label', note: 'chart_note', priceLabel: 'price_label',
+  arrowUp: 'arrow_up', arrowDown: 'arrow_down', icon: 'chart_icon', anchoredVwap: 'anchored_vwap',
+} as const
+const MULTI_TOOLS = {
+  trend: 'trend_line', rectangle: 'rectangle', ray: 'ray', fibonacci: 'fib_retracement', channel: 'parallel_channel',
+  long: 'long_position', short: 'short_position', arrow: 'arrow_line', extended: 'extended_line', infoLine: 'info_line',
+  angle: 'trend_angle', circle: 'circle', ellipse: 'ellipse', triangle: 'triangle', path: 'polyline',
+  brush: 'brush', highlighter: 'highlighter', fibExtension: 'fib_extension', fibChannel: 'fib_channel',
+  fibTime: 'fib_time_zone', fibFan: 'fib_speed_fan', pitchfork: 'pitchfork', disjointChannel: 'disjoint_channel',
+  flatChannel: 'flat_channel', rectangleRange: 'rectangle_range', priceRange: 'price_range', dateRange: 'date_range',
+  datePriceRange: 'date_price_range', forecast: 'forecast', elliottImpulse: 'elliott_impulse',
+  elliottCorrection: 'elliott_correction', xabcd: 'xabcd', abcd: 'abcd', headShoulders: 'head_shoulders',
+  gannBox: 'gann_box', gannFan: 'gann_fan', regressionTrend: 'regression_trend',
+} as const
+type SingleTool = keyof typeof SINGLE_TOOLS
+type MultiTool = keyof typeof MULTI_TOOLS
 type DrawingGeometry =
-  | { kind: 'horizontal' | 'marker'; start: DrawingPoint }
-  | { kind: 'trend' | 'rectangle' | 'ray' | 'fibonacci' | 'channel' | 'long' | 'short'; start: DrawingPoint; end: DrawingPoint; third?: DrawingPoint }
+  | { kind: SingleTool; start: DrawingPoint }
+  | { kind: MultiTool; start: DrawingPoint; end: DrawingPoint; third?: DrawingPoint; more?: DrawingPoint[] }
 
 export type Drawing = DrawingGeometry & {
   id?: string
@@ -19,11 +39,27 @@ export type Drawing = DrawingGeometry & {
 }
 export type DrawingTool = Drawing['kind']
 
-export const DRAWING_TOOLS = {
-  horizontal: 'horizontal_line', trend: 'trend_line', rectangle: 'rectangle', ray: 'ray',
-  fibonacci: 'fib_retracement', channel: 'parallel_channel', long: 'long_position', short: 'short_position', marker: 'signal_marker',
-} as const
+export const DRAWING_TOOLS = { ...SINGLE_TOOLS, ...MULTI_TOOLS }
 export const NEEDS_THIRD = new Set<DrawingTool>(['channel', 'long', 'short'])
+const THREE_POINTS = new Set<DrawingTool>([...NEEDS_THIRD, 'triangle', 'path', 'fibExtension', 'fibChannel', 'pitchfork', 'disjointChannel', 'flatChannel'])
+const POINT_COUNTS: Partial<Record<DrawingTool, number>> = { elliottImpulse: 6, elliottCorrection: 4, xabcd: 5, abcd: 4, headShoulders: 5 }
+export const MAX_DRAWING_POINTS = 96
+export const isSingleDrawing = (tool: DrawingTool): tool is SingleTool => Object.hasOwn(SINGLE_TOOLS, tool)
+export const isFreehandDrawing = (tool: DrawingTool) => tool === 'brush' || tool === 'highlighter'
+export const drawingPointCount = (tool: DrawingTool) => isSingleDrawing(tool) ? 1 : THREE_POINTS.has(tool) ? 3 : POINT_COUNTS[tool] ?? 2
+
+export function drawingPoints(drawing: Drawing): DrawingPoint[] {
+  if (!('end' in drawing)) return [drawing.start]
+  return [drawing.start, drawing.end, ...(drawing.third ? [drawing.third] : []), ...(drawing.more ?? [])]
+}
+
+export function createDrawing(kind: DrawingTool, points: readonly DrawingPoint[]): Drawing | undefined {
+  const [start, end, third, ...more] = points
+  if (!start) return undefined
+  if (isSingleDrawing(kind)) return { kind, start }
+  if (!end) return undefined
+  return { kind, start, end, ...(third ? { third } : {}), ...(more.length ? { more } : {}) }
+}
 
 export function validPosition(tool: DrawingTool, entry: number, stop: number, target: number) {
   if (tool === 'long') return stop < entry && entry < target
@@ -39,9 +75,11 @@ function isPoint(value: unknown): value is DrawingPoint {
 
 function isDrawing(value: unknown): value is Drawing {
   if (!value || typeof value !== 'object') return false
-  const drawing = value as { kind?: DrawingTool; start?: unknown; end?: unknown; third?: unknown }
-  return isPoint(drawing.start) && !!drawing.kind && Object.hasOwn(DRAWING_TOOLS, drawing.kind)
-    && (drawing.kind === 'horizontal' || drawing.kind === 'marker' || (isPoint(drawing.end) && (!NEEDS_THIRD.has(drawing.kind) || isPoint(drawing.third))))
+  const drawing = value as Drawing
+  if (!drawing.kind || !Object.hasOwn(DRAWING_TOOLS, drawing.kind) || ('more' in drawing && drawing.more && !Array.isArray(drawing.more))) return false
+  const points = drawingPoints(drawing)
+  return points.every(isPoint) && (isFreehandDrawing(drawing.kind)
+    ? points.length >= 2 && points.length <= MAX_DRAWING_POINTS : points.length === drawingPointCount(drawing.kind))
 }
 
 const storageKey = (symbol: string) => `trade-dashboard:chart-drawings:${symbol}`
@@ -78,9 +116,9 @@ export function segmentHit(cursor: Pixel, a: Pixel, b: Pixel, ray = false) {
 }
 
 export function snapPrice(price: number, pointer: Pixel, x: number | null, values: readonly number[],
-  project: (value: number) => number | null) {
-  if (x == null) return price
-  let best = 8, snapped = price
+  project: (value: number) => number | null, magnet: 'off' | 'weak' | 'strong' = 'weak') {
+  if (x == null || magnet === 'off') return price
+  let best = magnet === 'strong' ? Infinity : 8, snapped = price
   for (const value of values) {
     const y = project(value)
     if (y == null) continue
@@ -94,11 +132,13 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
   private requestUpdate?: () => void
   private drawings: Drawing[] = []
   private preview: Drawing | null = null
+  private measurement?: Drawing
   private selected?: Drawing
   private hovered?: Drawing
   private moving?: Drawing
 
-  constructor(private chart: IChartApi, private series: Pick<ISeriesApi<'Candlestick'>, 'priceToCoordinate'>) {}
+  constructor(private chart: IChartApi, private series: Pick<ISeriesApi<'Candlestick'>, 'priceToCoordinate'>,
+    private bars: () => readonly KLineItem[]) {}
 
   attached({ requestUpdate }: SeriesAttachedParameter) {
     this.requestUpdate = requestUpdate
@@ -120,6 +160,11 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
     this.requestUpdate?.()
   }
 
+  setMeasurement(measurement?: Drawing) {
+    this.measurement = measurement
+    this.requestUpdate?.()
+  }
+
   setInteraction(hovered?: Drawing, selected?: Drawing, moving?: Drawing) {
     if (this.hovered === hovered && this.selected === selected && this.moving === moving) return
     this.hovered = hovered
@@ -133,9 +178,9 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
     return x == null || y == null ? null : { x, y }
   }
 
-  hit(pointer: Pixel, width: number, handles: Drawing | undefined) {
+  hit(pointer: Pixel, width: number, height: number, handles: Drawing | undefined) {
     if (handles) {
-      const anchors = 'end' in handles ? [handles.start, handles.end, handles.third] : [handles.start]
+      const anchors = isFreehandDrawing(handles.kind) ? [] : drawingPoints(handles)
       for (let i = 0; i < anchors.length; i++) {
         const a = anchors[i] && this.project(anchors[i]!)
         if (a && Math.hypot(a.x - pointer.x, a.y - pointer.y) <= 8) return { drawing: handles, handle: i }
@@ -147,7 +192,21 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
       const a = this.project(drawing.start)
       if (!a) continue
       let distance = Infinity
-      if (drawing.kind === 'horizontal' && pointer.x >= 0 && pointer.x <= width) distance = Math.abs(pointer.y - a.y)
+      const paths = extraGeometry(drawing, drawingPoints(drawing), (p) => this.project(p),
+        (price) => this.series.priceToCoordinate(price), width, height, this.bars)
+      if (paths) {
+        for (const path of paths.paths) {
+          for (let index = 1; index < path.points.length; index++) {
+            distance = Math.min(distance, segmentHit(pointer, path.points[index - 1], path.points[index]))
+          }
+          if (path.closed && path.points.length) distance = Math.min(distance, segmentHit(pointer, path.points.at(-1)!, path.points[0]))
+        }
+        for (const { point, text } of paths.labels) {
+          if (pointer.x >= point.x - 7 && pointer.x <= point.x + Math.min(235, text.length * 12) + 7) {
+            distance = Math.min(distance, Math.abs(pointer.y - point.y + 9))
+          }
+        }
+      } else if (drawing.kind === 'horizontal' && pointer.x >= 0 && pointer.x <= width) distance = Math.abs(pointer.y - a.y)
       else if (drawing.kind === 'marker') distance = Math.hypot(pointer.x - a.x, pointer.y - a.y)
       else if ('end' in drawing) {
         const b = this.project(drawing.end)
@@ -182,7 +241,7 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
       }
       if (distance <= best) { best = distance; selected = drawing }
     }
-    return selected ? { drawing: selected, handle: selected.kind === 'horizontal' ? 0 : undefined } : null
+    return selected ? { drawing: selected, handle: isSingleDrawing(selected.kind) ? 0 : undefined } : null
   }
 
   private x(time: UTCTimestamp) {
@@ -204,8 +263,40 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
           const active = drawing === this.selected || drawing === this.hovered || drawing === this.moving
           context.lineWidth = (style?.lineWidth ?? 1.5) + (active ? 1 : 0)
           context.setLineDash(preview || style?.lineStyle === 'dashed' ? [4, 3] : style?.lineStyle === 'dotted' ? [1, 3] : [])
+          const geometry = extraGeometry(drawing, drawingPoints(drawing), (point) => this.project(point),
+            (price) => this.series.priceToCoordinate(price), mediaSize.width, mediaSize.height, this.bars)
           context.beginPath()
-          if (drawing.kind === 'marker') {
+          if (geometry) {
+            if (drawing.kind === 'highlighter') {
+              context.strokeStyle = `${style?.color ?? '#eab308'}52`
+              context.lineWidth = Math.max(10, context.lineWidth * 4)
+            }
+            context.lineJoin = 'round'
+            context.lineCap = 'round'
+            for (const path of geometry.paths) {
+              const [first, ...points] = path.points
+              if (!first) continue
+              context.beginPath()
+              context.moveTo(first.x, first.y)
+              for (const point of points) context.lineTo(point.x, point.y)
+              if (path.closed) context.closePath()
+              if (path.fill) context.fill()
+              context.stroke()
+            }
+            context.beginPath()
+            for (const { point, text, pill } of geometry.labels) {
+              context.font = '12px system-ui'
+              const width = Math.min(220, context.measureText(text).width)
+              const x = Math.max(3, Math.min(point.x + 4, mediaSize.width - width - 10))
+              const textY = Math.max(14, Math.min(point.y - 5, mediaSize.height - 3))
+              if (pill) {
+                context.fillStyle = style?.color ?? '#2563eb'
+                context.fillRect(x - 4, textY - 13, width + 8, 18)
+              }
+              context.fillStyle = pill ? '#fff' : style?.color ?? '#60a5fa'
+              context.fillText(text, x, textY, 220)
+            }
+          } else if (drawing.kind === 'marker') {
             const x = this.x(drawing.start.time)
             if (x == null) return
             context.moveTo(x, y)
@@ -277,7 +368,7 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
           }
           context.stroke()
           if (active) {
-            const anchors = 'end' in drawing ? [drawing.start, drawing.end, drawing.third] : [drawing.start]
+            const anchors = isFreehandDrawing(drawing.kind) ? [] : drawingPoints(drawing)
             context.setLineDash([])
             context.fillStyle = '#191d2a'
             for (const point of anchors) {
@@ -289,7 +380,7 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
               context.stroke()
             }
           }
-          if (drawing.label && !preview) {
+          if (drawing.label && !preview && !geometry) {
             const x = drawing.kind === 'horizontal' ? 6 : this.x(drawing.start.time)
             if (x != null) {
               context.font = '11px system-ui'
@@ -300,6 +391,7 @@ export class ChartDrawingLayer implements ISeriesPrimitive {
         }
         context.save()
         this.drawings.forEach((drawing) => render(this.moving && drawing === this.selected ? this.moving : drawing))
+        if (this.measurement) render(this.measurement, true)
         if (this.preview) render(this.preview, true)
         context.restore()
       }),

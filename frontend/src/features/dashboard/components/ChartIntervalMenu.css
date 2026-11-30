@@ -1,0 +1,91 @@
+.chart-interval-favorites {
+  display: flex;
+  max-width: min(38vw, 13rem);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.chart-interval-menu .chart-interval-popup {
+  width: min(268px, calc(100vw - 16px));
+  max-height: min(500px, calc(100dvh - 155px));
+  gap: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chart-interval-compact .chart-interval-popup {
+  position: fixed;
+  z-index: 30;
+}
+
+.chart-interval-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px 2px;
+  color: #aaa;
+  font-size: 11px;
+}
+
+.chart-interval-heading small {
+  color: #8e8e8e;
+  font-size: inherit;
+}
+
+.chart-interval-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.chart-interval-option {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.chart-interval-option > button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.chart-interval-option > button:disabled {
+  color: #858585;
+  cursor: default;
+}
+
+.chart-interval-option .chart-interval-star {
+  min-width: 26px;
+  justify-content: center;
+  padding-inline: 4px;
+  color: #b4b4b4;
+}
+
+.chart-interval-option .chart-interval-star[aria-pressed="true"] {
+  background: transparent;
+  color: #e6ae53;
+}
+
+.chart-interval-status,
+.chart-interval-note {
+  color: #aaa;
+  font-size: 11px;
+}
+
+.chart-interval-status {
+  padding-inline: 4px;
+  white-space: nowrap;
+}
+
+.chart-interval-status[data-live="true"] { color: #75c9a4; }
+
+.chart-interval-note {
+  margin: 0;
+  padding: 6px;
+  border-top: 1px solid var(--workspace-line);
+}
+
+@media (max-width: 650px) {
+  .workspace-periods .chart-interval-menu { position: static; }
+  .workspace-periods .chart-interval-popup { left: 5px; }
+}

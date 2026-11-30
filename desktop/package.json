@@ -8,10 +8,10 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "build": "electron-builder",
-    "build:win": "electron-builder --win",
-    "build:mac": "electron-builder --mac",
-    "build:linux": "electron-builder --linux"
+    "build": "npm --prefix ../frontend run build && electron-builder",
+    "build:win": "npm run build -- --win",
+    "build:mac": "npm run build -- --mac",
+    "build:linux": "npm run build -- --linux"
   },
   "dependencies": {
     "electron-updater": "^6.1.0"
@@ -29,19 +29,25 @@
     },
     "files": [
       "main.js",
+      "workbench.js",
       "preload.js",
-      "package.json"
+      "package.json",
+      "assets/icon.png"
     ],
     "extraResources": [
       {
         "from": "../backend",
         "to": "backend",
-        "filter": ["**/*", "!__pycache__", "!*.pyc", "!.env", "!*.db"]
+        "filter": ["app/**/*", "strategies/**/*", "migrations/**/*", "requirements.txt", "!**/__pycache__/**", "!**/*.pyc"]
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "frontend"
       }
     ],
     "win": {
       "target": ["nsis"],
-      "icon": "build/icon.ico"
+      "icon": "assets/icon.png"
     },
     "nsis": {
       "oneClick": false,
@@ -50,11 +56,11 @@
     },
     "mac": {
       "target": ["dmg"],
-      "icon": "build/icon.icns"
+      "icon": "assets/icon.png"
     },
     "linux": {
       "target": ["AppImage", "deb"],
-      "icon": "build/icon.png"
+      "icon": "assets/icon.png"
     },
     "publish": {
       "provider": "github",
