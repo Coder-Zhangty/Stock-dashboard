@@ -5,6 +5,7 @@ import { useWatchlist } from '../../hooks/useMarket'
 import { chartPeriodLabel } from '../dashboard/chartPeriods'
 import type { WorkspaceSymbol } from '../dashboard/workspacePreferences'
 import SymbolPicker from '../dashboard/components/SymbolPicker'
+import InstrumentIcon from '../dashboard/components/InstrumentIcon'
 import type { Page } from './tabs'
 
 const entries = [
@@ -47,7 +48,7 @@ export default function DesktopHome({ recent, period, openPrimary, open }: {
           <Plus size={21} />{t('desktop.createLayout')}
         </button>
         <button className="desktop-layout-recent" type="button" onClick={openPrimary}>
-          <Star size={15} />
+           <InstrumentIcon symbol={recent} size={24} />
           <strong>{t('desktop.lastLayout')}</strong>
           <small>{recent.code} · {chartPeriodLabel(period)} · {recent.market}</small>
         </button>

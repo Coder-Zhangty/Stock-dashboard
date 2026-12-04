@@ -126,13 +126,13 @@ def _code_digest(identity, code):
     return hmac.new(settings.jwt_secret.encode(), f"otp:{identity}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-async def send_code(channel, value, request: Request):
+async def send_code(channel, value, request: Request, *, purpose="login"):
     dest = email_address(value) if channel == "email" else phone_number(value)
     if not methods()["email_code" if channel == "email" else "sms_code"]:
         raise HTTPException(503, "This sign-in method is not configured.")
     throttle(request, "send_code", 10)
     throttle(request, "send_code", 5, target=dest)
-    identity = hash_opaque_token(f"{channel}:{dest}")
+    identity = challenge_identity(channel, dest, purpose)
     stamp = int(time())
     code = f"{secrets.randbelow(1_000_000):06d}"
     digest = _code_digest(identity, code)
@@ -154,9 +154,27 @@ async def send_code(channel, value, request: Request):
         raise HTTPException(503, "The verification message could not be delivered.") from exc
 
 
+def challenge_identity(channel, destination, purpose):
+    scope = f"{channel}:{destination}" if purpose == "login" else f"{purpose}:{channel}:{destination}"
+    return hash_opaque_token(scope)
+
+
+def consume_code(conn, identity, code):
+    row = conn.execute("SELECT * FROM auth_login_codes WHERE target=? AND expires>? AND attempts<5",
+                       (identity, int(time()))).fetchone()
+    if row and hmac.compare_digest(row["digest"], _code_digest(identity, code)):
+        conn.execute("DELETE FROM auth_login_codes WHERE target=?", (identity,))
+        return True
+    if row:
+        conn.execute("UPDATE auth_login_codes SET attempts=attempts+1 WHERE target=?", (identity,))
+    return False
+
+
 def _verified_email(conn, email, name, owner=None):
     row = account_by_email(conn, email)
     if not row:
+        if settings.auth_hardening_enabled:
+            raise HTTPException(401, "Create an account before signing in with this method.")
         return register_account(conn, name, email, verified=True)
     if not eligible(row):
         raise HTTPException(401, "This account is unavailable.")
@@ -187,6 +205,8 @@ def _external_account(conn, provider, subject, name, email=None, owner=None):
     elif email:
         row = _verified_email(conn, email, name)
     else:
+        if settings.auth_hardening_enabled:
+            raise HTTPException(401, "Link this sign-in method from your account settings first.")
         row = register_account(conn, name, f"{uuid4().hex}@identity.invalid")
     conn.execute("INSERT INTO auth_external_identities VALUES(?,?,?)", (provider, subject, row["id"]))
     return row
@@ -195,20 +215,15 @@ def _external_account(conn, provider, subject, name, email=None, owner=None):
 def verify_code(channel, value, code, request: Request, owner=None):
     dest = email_address(value) if channel == "email" else phone_number(value)
     throttle(request, "verify_code", 30)
-    identity = hash_opaque_token(f"{channel}:{dest}")
+    identity = challenge_identity(channel, dest, "login")
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM auth_login_codes WHERE target=? AND expires>? AND attempts<5",
-                           (identity, int(time()))).fetchone()
-        if row and hmac.compare_digest(row["digest"], _code_digest(identity, code)):
-            conn.execute("DELETE FROM auth_login_codes WHERE target=?", (identity,))
+        if consume_code(conn, identity, code):
             if channel == "email":
                 if owner and not conn.execute("SELECT 1 FROM users WHERE id=? AND email=?", (owner, dest)).fetchone():
                     raise HTTPException(422, "Use the email address on the current account.")
                 return _verified_email(conn, dest, dest.split("@")[0], owner)
             return _external_account(conn, "phone", identity, f"用户 {dest[-4:]}", owner=owner)
-        if row:
-            conn.execute("UPDATE auth_login_codes SET attempts=attempts+1 WHERE target=?", (identity,))
     raise HTTPException(401, "Invalid or expired verification code.")
 
 

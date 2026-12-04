@@ -1,17 +1,27 @@
-const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } = require('electron')
+const { app, BrowserWindow, Menu, Tray, clipboard, dialog, ipcMain, nativeImage, nativeTheme, safeStorage, screen, session, shell } = require('electron')
 const { spawn } = require('node:child_process')
+const { createHash, X509Certificate } = require('node:crypto')
 const { once } = require('node:events')
 const { existsSync, readFileSync } = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
+const { pathToFileURL } = require('node:url')
 const { Workbench, inBounds } = require('./workbench')
+const { DesktopAccount } = require('./account')
 
-const dev = process.argv.includes('--dev')
+const cloud = app.isPackaged
+if (cloud) app.commandLine.appendSwitch('ssl-version-min', 'tls1.3')
+const dev = !cloud && process.argv.includes('--dev')
 const backendOrigin = `http://127.0.0.1:${Number(process.env.TRADE_DESKTOP_PORT || (dev ? 8021 : 8032))}`
-const appOrigin = dev ? 'http://localhost:5174' : backendOrigin
-const backendDir = path.join(app.isPackaged ? process.resourcesPath : path.join(__dirname, '..'), 'backend')
-const frontendDir = app.isPackaged ? path.join(process.resourcesPath, 'frontend') : path.join(__dirname, '../frontend/dist')
+const appOrigin = cloud ? 'https://trading.hyeroomy.com' : dev ? 'http://localhost:5174' : backendOrigin
+const cloudPartition = 'persist:trade-dashboard-cloud'
+const serverSpkiPins = require('./package.json').serverSpkiPins
+const backendDir = path.join(__dirname, '../backend')
+const frontendDir = path.join(__dirname, '../frontend/dist')
+const connectionPage = path.join(__dirname, 'connection.html')
+const connectionUrl = pathToFileURL(connectionPage).href
+const connectionArgument = `--trade-connection-page=${connectionUrl}`
 const oauthOrigins = new Set(['https://accounts.google.com', 'https://github.com', 'https://appleid.apple.com'])
 
 const windows = new Map()
@@ -23,6 +33,9 @@ let backend = null
 let updater
 let quitting = false
 let restarting = false
+let previewPrompt
+let previewAuthorization
+const previewCallbacks = []
 
 function probe(url, accept) {
   return new Promise((resolve) => {
@@ -53,15 +66,8 @@ async function ensureBackend() {
   const python = process.env.TRADE_DESKTOP_PYTHON || venv || (process.platform === 'win32' ? 'python' : 'python3')
   const env = { ...process.env }
   if (!dev) env.FRONTEND_DIST_DIR = frontendDir
-  const dataDir = path.join(app.getPath('userData'), 'backend')
-  if (app.isPackaged) {
-    env.DATABASE_URL ||= path.join(dataDir, 'app.db')
-    env.UPLOAD_DIR ||= path.join(dataDir, 'uploads')
-    env.RUNTIME_STORAGE_DIR ||= dataDir
-    env.PYTHONDONTWRITEBYTECODE ||= '1'
-  }
-  const envFile = process.env.TRADE_DESKTOP_ENV_FILE || (app.isPackaged ? path.join(dataDir, '.env') : '')
-  const envArgs = envFile && (process.env.TRADE_DESKTOP_ENV_FILE || existsSync(envFile)) ? ['--env-file', envFile] : []
+  const envFile = process.env.TRADE_DESKTOP_ENV_FILE
+  const envArgs = envFile ? ['--env-file', envFile] : []
   const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', new URL(backendOrigin).port, ...envArgs], {
     cwd: backendDir, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, env,
   })
@@ -106,6 +112,43 @@ function refreshChrome() {
   for (const win of windows.values()) win.setTitleBarOverlay(titleBarOverlay())
 }
 
+function loadConnectionPage(main, reason) {
+  if (main.isDestroyed() || quitting) return
+  return main.loadFile(connectionPage, { hash: reason })
+}
+
+function askForPreviewAccess(owner) {
+  if (previewPrompt) return
+  const prompt = new BrowserWindow({
+    parent: owner, width: 445, height: 370, show: false, resizable: false,
+    minimizable: false, maximizable: false, autoHideMenuBar: true, title: 'Trade Dashboard',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true,
+      additionalArguments: [connectionArgument],
+    },
+  })
+  previewPrompt = prompt
+  prompt.webContents.on('will-navigate', (event) => event.preventDefault())
+  prompt.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  prompt.once('ready-to-show', () => { prompt.show(); prompt.focus() })
+  prompt.on('closed', () => {
+    previewPrompt = undefined
+    for (const callback of previewCallbacks.splice(0)) callback()
+  })
+  void prompt.loadFile(connectionPage, { hash: 'preview' }).catch(() => {
+    if (!prompt.isDestroyed()) prompt.destroy()
+  })
+}
+
+async function loadWorkspace(main) {
+  try {
+    await main.loadURL(`${appOrigin}/`)
+  } catch (error) {
+    if (!cloud) throw error
+    if (error.code !== 'ERR_ABORTED') await loadConnectionPage(main, 'offline')
+  }
+}
+
 function createWindow(id, near) {
   const chrome = process.platform === 'darwin' ? {} : { titleBarOverlay: titleBarOverlay() }
   const saved = workbench.windows.get(id)?.bounds
@@ -123,7 +166,8 @@ function createWindow(id, near) {
     backgroundColor: '#131313', show: false, icon: appIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true,
-      additionalArguments: [`--trade-app-origin=${appOrigin}`],
+      additionalArguments: [`--trade-app-origin=${appOrigin}`, `--trade-app-version=${app.getVersion()}`, connectionArgument],
+      ...(cloud ? { partition: cloudPartition } : {}),
     },
   })
   windows.set(id, main)
@@ -156,6 +200,14 @@ function createWindow(id, near) {
   }
   main.webContents.on('will-navigate', allowNavigation)
   main.webContents.on('will-redirect', allowNavigation)
+  if (cloud) {
+    main.webContents.on('did-navigate', (_event, url, status) => {
+      if (new URL(url).origin !== appOrigin) return
+      if (status === 401 || status >= 500) {
+        void loadConnectionPage(main, status === 401 ? 'restricted' : 'offline')?.catch(() => {})
+      }
+    })
+  }
   main.on('close', (event) => {
     rememberBounds()
     if (tray && !quitting && windows.size === 1) { event.preventDefault(); main.hide() }
@@ -169,7 +221,7 @@ function createWindow(id, near) {
       notify(...windows.keys())
     }
   })
-  return main.loadURL(`${appOrigin}/`)
+  return loadWorkspace(main)
 }
 
 function appIcon() {
@@ -205,13 +257,14 @@ async function restartBackend() {
 
 function createTray() {
   try { tray = new Tray(appIcon().resize({ width: 20, height: 20 })) } catch { return }
-  tray.setToolTip('Trade Dashboard')
+  tray.setToolTip(`Trade Dashboard ${app.getVersion()}`)
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Trade Dashboard', click: showWindow },
     { label: 'New Window', click: () => openNewWindow() },
     { label: 'Open in Browser', click: () => openExternal(`${appOrigin}/?desktop=1`) },
-    { label: 'Restart Local Backend', enabled: !!backend, click: restartBackend },
+    ...(!cloud ? [{ label: 'Restart Local Backend', enabled: !!backend, click: restartBackend }] : []),
     { type: 'separator' },
+    { label: `Trade Dashboard ${app.getVersion()}`, enabled: false },
     { label: 'Quit', click: () => app.quit() },
   ]))
   tray.on('double-click', showWindow)
@@ -275,6 +328,88 @@ function completeTransfer(source, target, empty) {
 }
 
 function registerDesktopIpc() {
+  if (cloud) {
+    const socketOrigin = appOrigin.replace('https:', 'wss:')
+    // Chromium uses separate auth caches for some fetches and sockets. Reuse the
+    // preview credential in memory for this server only.
+    const network = session.fromPartition(cloudPartition)
+    if (serverSpkiPins !== undefined) {
+      const pins = new Set(String(serverSpkiPins).split(',').map((pin) => pin.trim()))
+      if (pins.size < 2 || [...pins].some((pin) => !/^[A-Za-z0-9+/]{43}=$/.test(pin))) {
+        throw new Error('The desktop release requires current and backup server public-key pins.')
+      }
+      network.setCertificateVerifyProc(({ hostname, errorCode, certificate }, reply) => {
+        if (hostname !== new URL(appOrigin).hostname) return reply(-3)
+        try {
+          const key = new X509Certificate(certificate.data).publicKey.export({ type: 'spki', format: 'der' })
+          const pin = createHash('sha256').update(key).digest('base64')
+          reply(errorCode === 0 && pins.has(pin) ? -3 : -2)
+        } catch {
+          reply(-2)
+        }
+      })
+    }
+    const account = new DesktopAccount(appOrigin, network, safeStorage, app.getPath('userData'), shell.openExternal)
+    network.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, ({ requestHeaders, url }, done) => {
+      const destination = new URL(url)
+      if (destination.origin !== appOrigin && destination.origin !== socketOrigin) {
+        for (const name of Object.keys(requestHeaders)) {
+          if (name.toLowerCase() === 'x-trade-access-token') delete requestHeaders[name]
+        }
+        return done({ requestHeaders })
+      }
+      if (previewAuthorization && !Object.keys(requestHeaders).some((name) => name.toLowerCase() === 'authorization')) {
+        requestHeaders.Authorization = previewAuthorization
+      }
+      const path = destination.pathname
+      if (path.startsWith('/api/')) {
+        requestHeaders['X-Trade-Client'] = 'desktop'
+        if (account.access && !/^\/api\/auth\/(?:refresh|logout|desktop\/)/.test(path)) {
+          requestHeaders['X-Trade-Access-Token'] = account.access
+        }
+      }
+      done({ requestHeaders })
+    })
+    ipcMain.handle('desktop:account', async (event, action) => {
+      if (!desktopWindow(event)) return { ok: false }
+      try {
+        if (action === 'sign-in') await account.signIn()
+        else if (action === 'restore') return { ok: await account.refresh(false) }
+        else if (action === 'refresh') return { ok: await account.refresh(true) }
+        else if (action === 'logout') return { ok: await account.logout() }
+        else return { ok: false }
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: error.message }
+      }
+    })
+    app.on('login', (event, contents, details, info, callback) => {
+      const owner = [...windows.values()].find((target) => target.webContents === contents)
+      const origin = new URL(details.url).origin
+      if (!owner || quitting || info.isProxy || info.scheme.toLowerCase() !== 'basic' ||
+          (origin !== appOrigin && origin !== socketOrigin)) return
+      event.preventDefault()
+      previewAuthorization = undefined
+      previewCallbacks.push(callback)
+      askForPreviewAccess(owner)
+    })
+    ipcMain.on('desktop:preview-submit', (event, username, password) => {
+      if (event.sender !== previewPrompt?.webContents || !event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+          event.senderFrame.url !== `${connectionUrl}#preview` ||
+          typeof username !== 'string' || typeof password !== 'string' ||
+          !username || !password || username.length > 256 || password.length > 1024) return
+      previewAuthorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+      const callbacks = previewCallbacks.splice(0)
+      previewPrompt.destroy()
+      for (const callback of callbacks) callback(username, password)
+    })
+    ipcMain.on('desktop:retry-connection', (event) => {
+      if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame ||
+          !['offline', 'restricted'].some((reason) => event.senderFrame.url === `${connectionUrl}#${reason}`)) return
+      const target = [...windows.values()].find((window) => window.webContents === event.sender)
+      if (target) void loadWorkspace(target).catch((error) => dialog.showErrorBox('Trade Dashboard', error.message))
+    })
+  }
   ipcMain.on('desktop:open-external', (event, url) => { if (desktopWindow(event)) openExternal(url) })
   ipcMain.on('check-for-updates', (event) => {
     if (desktopWindow(event)) updater?.checkForUpdatesAndNotify().catch(() => {})
@@ -391,10 +526,12 @@ if (!app.requestSingleInstanceLock()) {
     workbench = new Workbench(path.join(app.getPath('userData'), 'desktop-workbench.json'))
     registerDesktopIpc()
     nativeTheme.on('updated', refreshChrome)
-    await ensureBackend()
-    if (quitting) return
-    if (!await frontendReady()) throw new Error(dev ? 'Start the Vite dev server on port 5174 first.' :
-      `The backend at ${backendOrigin} is not serving the frontend build.`)
+    if (!cloud) {
+      await ensureBackend()
+      if (quitting) return
+      if (!await frontendReady()) throw new Error(dev ? 'Start the Vite dev server on port 5174 first.' :
+        `The backend at ${backendOrigin} is not serving the frontend build.`)
+    }
     createTray()
     const restoreFocus = workbench.focused
     await Promise.all([...workbench.windows.keys()].map((id) => createWindow(id)))

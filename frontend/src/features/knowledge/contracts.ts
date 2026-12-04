@@ -16,10 +16,11 @@ export type KnowledgeCard = CardSummary & { intuitive_guide: { analogy: string; 
   quant_rag_spec: QuantSpec; provenance: string[] }
 export type CatalogPage = { source: 'postgresql' | 'built_in'; total: number; counts: Record<CardSummary['card_type'], number>; items: CardSummary[] }
 
-export type FactInput = CanvasView & { adjustment?: Adjustment; visible?: [number, number];
+export type FactInput = CanvasView & { adjustment?: Adjustment; visible?: [number, number]; research_snapshot_id?: string;
   indicators: { instance_id: string; indicator_id: string; params: Record<string, string | number | boolean> }[] }
 export type BarStatus = 'CONFIRMED_CLOSED' | 'PENDING_CLOSE' | 'UNVERIFIED'
-export type Anchor = { id: string; label: string; value: number; timestamp: number; status: BarStatus; source: string }
+export type Anchor = { id: string; label: string; value: number; timestamp: number; status: BarStatus; source: string;
+  period_end?: string; currency?: string; unit?: string; method?: string }
 export type Claim = { text: string; anchor_ids: string[]; card_ids: string[];
   comparisons: { left: string; operator: 'ABOVE' | 'BELOW' | 'EQUAL'; right: string }[];
   level_id?: string; trigger?: 'CLOSE_BELOW' | 'CLOSE_ABOVE' }

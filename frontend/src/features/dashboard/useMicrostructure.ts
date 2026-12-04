@@ -26,7 +26,7 @@ export function useMicrostructure(symbol: WorkspaceSymbol, timeframe: Timeframe,
   const [showCone, setShowCone] = useState(true)
   const [count, setCount] = useState(PROFILE_BUCKETS)
   const { code, market, expression } = symbol
-  const flowKey = !expression && (showCvd || profileMode !== 'off') ? `${market}:${code}:${timeframe}:${flowMode}` : ''
+  const flowKey = !expression && market !== 'FUTU' && (showCvd || profileMode !== 'off') ? `${market}:${code}:${timeframe}:${flowMode}` : ''
   const optionKey = !expression && showOptions && (market === 'US' || market === 'CRYPTO' && /^(BTC|ETH)-USD$/.test(code))
     ? `${market}:${code}` : ''
 

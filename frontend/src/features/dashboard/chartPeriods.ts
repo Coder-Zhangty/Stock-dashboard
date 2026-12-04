@@ -1,4 +1,5 @@
 import type { WorkspaceSymbol } from './workspacePreferences'
+import { MACRO_CODE } from './futuSymbols'
 
 export const TIMEFRAMES = {
   '1min': '1m', '2min': '2m', '3min': '3m', '5min': '5m', '10min': '10m', '15min': '15m', '30min': '30m', '45min': '45m',
@@ -32,6 +33,10 @@ function includesChina(symbol: string | WorkspaceSymbol) {
 }
 
 export function chartPeriods(symbol: string | WorkspaceSymbol, unified = false): string[] {
+  if (typeof symbol !== 'string' && symbol.market === 'FUTU') {
+    if (MACRO_CODE.test(symbol.code)) return ['daily']
+    return Object.keys(TIMEFRAMES).filter((period) => !['2min', '45min', 'semiannual'].includes(period))
+  }
   if (!unified) return [...(includesChina(symbol) ? LEGACY_CN : LEGACY_CALENDAR)]
   const periods = Object.keys(TIMEFRAMES)
   return includesChina(symbol) ? periods.filter((period) => !ONE_MINUTE_PERIODS.includes(period)) : periods

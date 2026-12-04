@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 
 from pydantic import Field, FiniteFloat, model_validator
@@ -24,6 +25,7 @@ class FactRequest(Contract):
     adjustment: Adjustment | None = None
     indicators: list[ActiveStudy] = Field(default_factory=list, max_length=60)
     visible: tuple[int, int] | None = None
+    research_snapshot_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
     @model_validator(mode="after")
     def unique(self):
@@ -49,6 +51,10 @@ class NumericAnchor(Contract):
     source: str
     comparison_group: str | None = None
     invalidation_trigger: Literal["CLOSE_BELOW", "CLOSE_ABOVE"] | None = None
+    period_end: date | None = None
+    currency: str | None = None
+    unit: str | None = None
+    method: str | None = None
 
 
 class PriceSummary(Contract):

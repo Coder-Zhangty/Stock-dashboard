@@ -5,6 +5,7 @@ import { useRealtimeQuotes } from './useRealtimeQuotes'
 import { chooseNewerQuote } from '../lib/quoteSnapshot'
 import { useCloudWorkspace } from '../contexts/CloudWorkspaceContext'
 import {
+  requestJson,
   fetchSpotList,
   fetchQuote,
   fetchKLine,
@@ -110,8 +111,20 @@ async function loadStockQuote(market: Market, code: string): Promise<StockQuote>
   return response.data
 }
 
-export function useStockQuote(market: Market, code: string, enabled = true) {
+async function loadWorkspaceQuotes(market: Market | 'FUTU', codes: string[]) {
+  const query = new URLSearchParams({ market, codes: codes.join(',') })
+  const path = market === 'FUTU' ? '/api/v1/market/futu/quotes' : '/api/v1/market/quotes'
+  try {
+    return (await requestJson<{ data: Record<string, StockQuote> }>(`${path}?${query}`, { cache: 'no-store' })).data
+  } catch {
+    return {}
+  }
+}
+
+export function useStockQuote(market: Market | 'FUTU', code: string, enabled = true, workspace = false, pushedAt?: number) {
   const key = `${market}:${code}`
+  const lastPush = useRef(pushedAt)
+  lastPush.current = pushedAt
   const [result, setResult] = useState<{ key: string; quote: StockQuote | null; error: string | null }>()
 
   useEffect(() => {
@@ -120,9 +133,16 @@ export function useStockQuote(market: Market, code: string, enabled = true) {
     let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
-        const quote = await loadStockQuote(market, code)
+        const preferred = workspace && market !== 'CN' ? (await loadWorkspaceQuotes(market, [code]))[code] : undefined
+        if (market === 'FUTU' && !preferred) throw new Error('Futu quote unavailable')
+        let quote = preferred
+        if (!quote && market !== 'FUTU') quote = await loadStockQuote(market, code)
+        else if (quote?.stale && market !== 'FUTU') {
+          const fallback = await loadStockQuote(market, code).catch(() => null)
+          if (fallback) quote = chooseNewerQuote(quote, fallback)
+        }
         if (active) setResult((previous) => ({
-          key, quote: chooseNewerQuote(previous?.key === key ? previous.quote : null, quote), error: null,
+          key, quote: quote ? chooseNewerQuote(previous?.key === key ? previous.quote : null, quote) : null, error: null,
         }))
       } catch (error) {
         if (active) setResult((previous) => ({
@@ -130,12 +150,21 @@ export function useStockQuote(market: Market, code: string, enabled = true) {
           error: error instanceof Error ? error.message : '获取报价失败',
         }))
       } finally {
-        if (active) timer = setTimeout(load, market === 'US' ? 10000 : 5000)
+        if (active) timer = setTimeout(refresh, workspace ? 3000 : market === 'US' ? 10000 : 5000)
       }
     }
-    void load()
+    let lastLoad = 0
+    async function refresh() {
+      if (Date.now() - (lastPush.current ?? 0) < 15_000 && Date.now() - lastLoad < 45_000) {
+        timer = setTimeout(refresh, 3000)
+        return
+      }
+      lastLoad = Date.now()
+      await load()
+    }
+    void refresh()
     return () => { active = false; clearTimeout(timer) }
-  }, [market, code, key, enabled])
+  }, [market, code, key, enabled, workspace])
 
   return enabled && result?.key === key ? { ...result, loading: false } : { quote: null, error: null, loading: enabled }
 }
@@ -248,8 +277,9 @@ export function useWatchlist() {
     return () => window.removeEventListener(storage, load)
   }, [load])
 
-  const add = async (code: string, name: string, market = 'SH') => {
-    const item = { code, name, market, notes: '', added_at: new Date().toISOString() }
+  const add = async (code: string, name: string, market = 'SH', instrument_type?: string,
+    artwork?: Pick<WatchlistItem, 'icon_url' | 'underlying_code'>) => {
+    const item = { code, name, market, notes: '', added_at: new Date().toISOString(), instrument_type, ...artwork }
     const addUnique = (items: WatchlistItem[]) => items.some((old) => old.code === code && old.market === market) ? items : [item, ...items]
     if (cloud.userId) {
       if (!cloud.assets) throw new Error('Cloud watchlist is loading.')
@@ -270,34 +300,57 @@ export function useWatchlist() {
     error: cloud.userId ? cloud.sync.assetError ?? cloud.sync.error : error, add, remove, reload: cloud.userId ? cloud.reload : load }
 }
 
-export function useWatchlistQuotes(items: WatchlistItem[]) {
-  const cnCodes = items.filter((item) => item.market !== 'HK' && item.market !== 'US').map((item) => item.code)
+export function useWatchlistQuotes(items: WatchlistItem[], workspace = false, live?: (code: string, market: string) => boolean) {
+  const liveQuote = useRef(live)
+  liveQuote.current = live
+  const cnCodes = items.filter((item) => !['HK', 'US', 'FUTU', 'CRYPTO'].includes(item.market)).map((item) => item.code)
   const hk = items.filter((item) => item.market === 'HK').map((item) => item.code).join(',')
   const us = items.filter((item) => item.market === 'US').map((item) => item.code).join(',')
+  const futu = items.filter((item) => item.market === 'FUTU' && !item.code.startsWith('MACRO.')).map((item) => item.code).join(',')
   const cn = useRealtimeQuotes(cnCodes)
   const [quotes, setQuotes] = useState<Record<string, Partial<StockQuote>>>({})
 
   useEffect(() => {
     let active = true
-    let timer: ReturnType<typeof setTimeout>
+    const timers: ReturnType<typeof setTimeout>[] = []
     setQuotes({})
-    const load = async () => {
-      const responses = await Promise.allSettled([
-        hk ? fetchHKBatchQuotes(hk.split(',')) : null,
-        us ? fetchUSBatchQuotes(us.split(',')) : null,
-      ])
-      if (!active) return
-      const next = Object.assign({}, ...responses.map(
-        (response) => response.status === 'fulfilled' ? response.value?.data : undefined,
-      )) as Record<string, Partial<StockQuote>>
-      setQuotes((previous) => Object.fromEntries(Object.entries({ ...previous, ...next }).map(([code, quote]) => [
-        code, next[code] ? chooseNewerQuote(previous[code], quote) : { ...quote, stale: true },
-      ])))
-      timer = setTimeout(load, 10000)
+    const poll = (market: 'HK' | 'US' | 'FUTU', list: string, index: number) => {
+      if (!list) return
+      const symbols = list.split(',')
+      let lastFullFetch = 0
+      const load = async () => {
+        const now = Date.now()
+        const codes = now - lastFullFetch > 45_000 ? symbols : symbols.filter((code) => !liveQuote.current?.(code, market))
+        if (codes.length === symbols.length) lastFullFetch = now
+        const delay = workspace ? 3000 : 10000
+        if (!codes.length) {
+          timers[index] = setTimeout(load, delay)
+          return
+        }
+        const preferred = workspace ? await loadWorkspaceQuotes(market, codes) : {}
+        const remaining = codes.filter((code) => !preferred[code] || preferred[code].stale)
+        const fallback = remaining.length && market !== 'FUTU'
+          ? (await (market === 'HK' ? fetchHKBatchQuotes : fetchUSBatchQuotes)(remaining).catch(() => null))?.data
+          : undefined
+        if (!active) return
+        setQuotes((previous) => {
+          const next = { ...previous }
+          for (const code of codes) {
+            const snapshot = fallback?.[code] ? chooseNewerQuote(preferred[code], fallback[code]) : preferred[code]
+            if (snapshot) next[code] = chooseNewerQuote(previous[code], snapshot)
+            else if (previous[code]) next[code] = { ...previous[code], stale: true }
+          }
+          return next
+        })
+        timers[index] = setTimeout(load, delay)
+      }
+      void load()
     }
-    if (hk || us) void load()
-    return () => { active = false; clearTimeout(timer) }
-  }, [hk, us])
+    poll('HK', hk, 0)
+    poll('US', us, 1)
+    if (workspace) poll('FUTU', futu, 2)
+    return () => { active = false; timers.forEach(clearTimeout) }
+  }, [hk, us, futu, workspace])
 
   return { quotes: { ...quotes, ...cn.quotes }, connected: cn.connected }
 }

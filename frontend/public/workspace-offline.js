@@ -19,7 +19,12 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
   if (request.mode === 'navigate' && url.pathname === '/') {
-    event.respondWith(fetch(request).catch(async () => (await caches.match('/')) ?? Response.error()))
+    event.respondWith((async () => {
+      const response = await fetch(request).catch(() => null)
+      if (response && response.status < 500) return response
+      const cache = await caches.open(SHELL)
+      return (await cache.match('/')) ?? response ?? Response.error()
+    })())
   } else if (isAsset(url)) {
     event.respondWith(caches.open(SHELL).then(async (cache) => {
       const existing = await cache.match(request)

@@ -1,16 +1,12 @@
 import { Star, Trash2 } from 'lucide-react'
 import { useI18n } from '../../../i18n/I18nProvider'
-import type { StockQuote } from '../../../types'
+import type { StockQuote, WatchlistItem } from '../../../types'
+import { toWorkspaceMarket } from '../workspacePreferences'
+import InstrumentIcon from './InstrumentIcon'
 import QuoteStatus from './QuoteStatus'
 
-interface WatchItem {
-  code: string
-  name: string
-  market: string
-}
-
 interface WatchlistTabProps {
-  watchlist: WatchItem[]
+  watchlist: WatchlistItem[]
   loading: boolean
   quotes: Record<string, Partial<StockQuote>>
   connected: boolean
@@ -56,8 +52,9 @@ export function WatchlistTab({ watchlist, loading, quotes, connected, onSelect, 
               >
                 <td>
                   <button type="button" className="terminal-symbol" onClick={(event) => { event.stopPropagation(); onSelect(item.code, item.market) }}>
-                    <strong title={item.name}>{item.name}</strong>
-                    <span>{item.code}</span>
+                     <InstrumentIcon symbol={{ code: item.code, market: item.market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(item.market) }}
+                       venue={item.market} kind={item.instrument_type} iconUrl={item.icon_url} underlyingCode={item.underlying_code} />
+                     <span className="terminal-symbol-label"><strong title={item.name}>{item.name}</strong><small>{item.code}</small></span>
                   </button>
                   {q && <div className="whitespace-normal"><QuoteStatus quote={q} /></div>}
                 </td>

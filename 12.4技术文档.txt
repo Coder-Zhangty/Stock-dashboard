@@ -1,0 +1,390 @@
+# 自主 AI 投研与全生命周期交易接管中枢——系统架构与工程技术规格书
+
+* **文档编号：** `TDD-FIN-AUTOPILOT-2026-V6`
+* **文档密级：** 内部研发核心规格（Engineering Specification）
+* **适用范围：** 全域意图编排 Meta-Agent、事件驱动自主巡检守护进程、交易全生命周期闭环接管（预埋单 / 持仓护航 / 行为审计）、私有交易记忆体（Personal Playbook）及 L1–L3 确定性风控隔离网关
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼自主交易系统工程师**。请在既有跨市场看盘渲染引擎、500+ 指标与形态图谱、类 Wind 投研数据库、四维市场情绪引擎及全端云同步架构基础上，构建本终端的最高决策层——**自主 AI 交易中枢（Autonomous Trading Autopilot）**。所有模块必须严格遵循“事件驱动主动巡检、跨域工具链确定性编排、交易全周期闭环护航、L1–L3 分级权限与硬编码风控熔断”四大工程原则。
+
+---
+
+## 1. 系统总体架构与自主接管范式演进
+
+### 1.1 从“被动对话副驾驶”到“事件驱动自主中枢”的架构跃迁
+
+v1.0 至 v5.0 阶段构建的 AI 能力属于**响应式交互模式（Reactive Co-Pilot）**——必须由用户手动打开对话框输入指令，AI 才能读取当前单张图表并执行局部操作。v6.0 架构通过引入**后台守护进程（Event-Driven Daemon）**、**跨域任务规划器（Meta-Agent DAG Planner）**与**私有交易记忆体（Personal Playbook）**，实现以下四大能力升级：
+
+1. **交互触发源升级：** 从“仅由用户聊天输入触发”，升级为“行情异动雷达、财报/宏观 Webhook、开盘/收盘定时事件、持仓状态变化与用户复合指令”多源并发驱动。
+2. **作用范围升级：** 从“操控单一 K 线窗格”，升级为“统筹全市场扫描、F10 排雷、期权墙与情绪校验，并自动重构多屏工作区布局与条件警报矩阵”。
+3. **交易生命周期覆盖：** 贯穿**盘前预埋单测算 $\rightarrow$ 盘中持仓逻辑护航 $\rightarrow$ 盘后自动日志与交易行为偏误审计**完整闭环。
+4. **决策个性化对齐：** 通过检索用户历史交割单与个人战法知识库，使 AI 建议严格贴合用户自身的交易体系与风险偏好，而非输出泛化的通用教科书结论。
+
+### 1.2 全域自主接管系统拓扑
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 外部与内部事件源 (Event Triggers)                                            │
+│  [盘中异动雷达]   [财报/宏观Webhook]   [盘前/盘后Cron]   [用户复合自然语言指令] │
+└────────┬──────────────────┬──────────────────┬───────────────────┬───────────┘
+         └──────────────────┴─────────┬────────┴───────────────────┘
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 1. 事件路由与自主巡检守护进程 (Autopilot Event Daemon & Scheduler)            │
+│    • 事件去重与冷却防抖 (Cooldown)  • 订阅资产相关性匹配  • 权限等级(L1-L3)校验 │
+└─────────────────────────────────────┬────────────────────────────────────────┘
+                                      ▼
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 2. 全域意图编排 Meta-Agent (Task Decomposition & DAG Planner)                │
+│    ├──► 检索 [3. 私有交易记忆体 Personal Playbook (pgvector)]                │
+│    └──► 调度 [4. 跨域标准化工具箱 Cross-Module Tool Registry]                │
+│          • 全市场截面扫描器    • F10 财务排雷 & 一致预期   • EDB & 产业链图谱 │
+│          • 期权 Gamma 墙 & VPVR • 四维市场情绪快照       • DTW 历史相似形态  │
+└──────────────┬───────────────────────────────────────┬───────────────────────┘
+               ▼ (UI 与工作区接管)                     ▼ (交易与风控接管)
+┌────────────────────────────────────┐   ┌─────────────────────────────────────┐
+│ 5. 确定性画布与工作区编排总线        │   │ 6. 交易全周期闭环与硬编码风控网关     │
+│  • 多分屏布局自动重构              │   │  • 图上预埋草稿单 (Staged Draft Order) │
+│  • 指标热加载 & 坐标吸附画线       │   │  • 盘中持仓逻辑护航 (Thesis Guardian)  │
+│  • 原子事务栈 (支持一键全局撤销)   │   │  • 确定性规则编译 & 熔断 (Kill Switch) │
+└────────────────────────────────────┘   └─────────────────────────────────────┘
+
+```
+
+### 1.3 核心安全与防幻觉工程红线
+
+1. **严禁大模型临场直接发送实盘市价/限价指令：** 即使在最高自主等级（L3）下，LLM 也仅负责将交易逻辑编译为**确定性 Python/Rust 规则代码**并经历史回测验证；实盘触发完全由独立于大模型的确定性状态机执行。
+2. **硬编码风控熔断不可绕过：** 任何由 AI 生成的预埋单或规则策略，在进入券商网关前必须强制经过独立风控引擎校验（单笔最大风险敞口、持仓相关性阈值、单日最大回撤熔断），Prompt 指令无法覆盖硬编码风控参数。
+
+---
+
+## 2. L1–L3 自主接管分级权限与确定性安全围栏
+
+系统在用户设置中心提供全局及分账户的**自主接管等级开关（Autonomy Level Switch）**，默认运行于 **L2 协同模式**。
+
+### 2.1 三级权限边界对照矩阵
+
+| 自主接管等级 | 模式名称 | 允许执行的自主动作范围 | 强制人工确认与安全隔离约束 |
+| --- | --- | --- | --- |
+| **L1** | **自主情报与巡检模式**<br>
+
+<br>（Read-Only Intelligence） | • 7×24 小时后台扫描行情异动与财报事件<br>
+
+<br>• 自动生成盘前作战简报与盘后行为审计报告<br>
+
+<br>• 通过 Web / 桌面弹窗 / 手机推送发送预警卡片 | • 仅具备全系统只读（Read-Only）权限<br>
+
+<br>• 不修改当前工作区布局与画线<br>
+
+<br>• 不生成或触碰任何交易订单 |
+| **L2** | **工作区与预埋单接管**<br>
+
+<br>（Staged Autopilot，默认） | • 包含 L1 全部能力<br>
+
+<br>• 自动重构多屏工作区布局、挂载指标与绘制关键支撑阻力线<br>
+
+<br>• 自动挂接云端条件警报<br>
+
+<br>• 在 K 线图上生成**可拖拽的待确认预埋草稿单** | • 所有界面与画布修改均打包为原子事务，支持**一键全局撤销**<br>
+
+<br>• 所有预埋单均处于 `STAGED_PENDING` 状态，必须经用户点击确认（或生物识别）后方可发送至券商 |
+| **L3** | **确定性规则托管模式**<br>
+
+<br>（Rule-Compiled Autopilot） | • 包含 L2 全部能力<br>
+
+<br>• 将用户确认的策略逻辑编译为确定性规则状态机，在满足条件时由执行引擎自动触发开平仓与动态移动止损 | • **双钥匙解锁：** 需开启二次验证并签署风险提示<br>
+
+<br>• 触发条件完全由确定性数值状态机判定，LLM 无权在盘中临时发单<br>
+
+<br>• 受独立风控网关全天候硬编码熔断保护 |
+
+### 2.2 独立确定性风控网关（Hard-Coded Risk Guardrails）
+
+风控网关作为独立微服务部署于券商执行适配器之前，具备一票否决权：
+
+1. **单笔风险预算与 ATR 合理性校验：** 校验 `|entry_price - stop_loss_price| * quantity <= account_equity * max_risk_per_trade_pct`（如 `1.0%`）；若止损距离小于 `0.8 * ATR(14)`，自动标记“止损过窄易被正常波动扫损”预警。
+2. **组合相关性同向暴露拦截：** 实时查询当前持仓相关性矩阵，若新开仓标的与现有重仓标的（权重 > 15%）的 60 日收益率相关系数 $\rho > 0.75$，强制缩减建议仓位或拦截发单。
+3. **账户级日内熔断器（Daily Kill Switch）：** 当账户当日已实现亏损 + 浮动亏损达到设定的单日回撤上限（如 `3.0%`）时，网关自动撤除所有未成交挂单，锁定当日新开仓权限，并向全端发送最高优先级风控通知。
+4. **心跳断连保护：** 若新加坡服务器与券商交易通道或本地风控监控进程的 WebSocket 心跳中断超过 `5 秒`，自动触发条件单挂起保护。
+
+---
+
+## 3. 全域意图编排 Meta-Agent 与跨域工具链
+
+### 3.1 多步骤任务规划器（DAG Task Planner）
+
+当用户通过聊天框或快捷键发出复杂复合指令（例如：*“帮我从美股 AI 算力产业链里筛出今天放量突破、F10 没有财务红旗、且上方期权 Call Wall 空间大于 8% 的标的，把前两名铺到我的 2 分屏主界面，画好支撑阻力线并挂上突破警报”*）时，Meta-Agent 按以下四步执行：
+
+1. **意图拆解与 DAG 构建：** 将自然语言解析为有向无环图任务节点（`Step 1: 产业链标的池获取` $\rightarrow$ `Step 2: 并行执行截面量价扫描 + F10 财务排雷 + 期权链距离测算` $\rightarrow$ `Step 3: 综合评分排序取 Top 2` $\rightarrow$ `Step 4: 下发工作区重构指令 + 画线与条件警报注册`）。
+2. **并行工具调用与中间结果校验：** 并发调用后端微服务接口，过滤掉缺数或存在财务红旗的标的；若筛选结果为空，主动向用户说明触发淘汰的具体原因并建议放宽哪个阈值，不强行凑数。
+3. **确定性画布与工作区重组：** 生成标准化的 `WorkspaceReconstructionPayload`，前端接收后原子化切换分屏拓扑、绑定标的与周期、挂载推荐指标并调用坐标吸附中间件绘制关键支撑阻力位。
+4. **执行回执与全局撤销支持：** 聊天侧边栏输出结构化执行摘要卡片，底部附带【一键恢复原工作区】按钮，点击即可逆序回滚所有界面与警报变更。
+
+### 3.2 跨域标准化工具箱注册表（`CrossModuleToolRegistry`）
+
+| 工具命名空间与名称 | 底层对接子系统 | 输入参数摘要 | 输出结构化摘要 |
+| --- | --- | --- | --- |
+| `screener.run_scan` | 全市场内存张量扫描器 | 标的池代码、指标条件表达式、排序字段、TopK | 符合条件的标的列表及最新指标快照 |
+| `wind.get_f10_health` | F10 财务排雷与一致预期中心 | 标的代码数组 | 财务红旗列表、PE/PB 历史分位数、一致预期偏离度 |
+| `wind.query_supply_chain` | 产业链上下游知识图谱 | 核心标的/行业关键词、方向（上游/下游） | 关联度排序的产业链映射标的及业务占比 |
+| `micro.get_levels` | VPVR 筹码分布与期权墙引擎 | 标的代码、周期 | POC、VAH/VAL、Call Wall、Put Wall、Max Pain |
+| `sentiment.get_regime` | 四维市场情绪引擎 | 市场代码或标的代码 | 恐贪指数及分位、24h NLP 舆情分、主力/散户净流向 |
+| `pattern.dtw_search` | 历史相似 K 线匹配引擎 | 标的代码、周期、回看 K 线数 | Top 20 历史相似片段后续 5/10/20 日胜率与中位数路径 |
+| `workspace.reconstruct` | 前端画布与工作区编排总线 | 分屏布局、各 Pane 标的/周期/指标/画线指令 | 事务 ID（`transaction_id`）及操作执行状态 |
+| `execution.stage_order` | 交易闭环预埋单引擎 | 标的、方向、入场位、止损位、止盈位、开仓逻辑 | 风控校验后的建议股数、盈亏比及草稿单 ID |
+
+---
+
+## 4. 事件驱动自主巡检守护进程（`AutopilotDaemon`）
+
+后台常驻异步守护进程订阅系统内部事件总线（Redis Streams / Kafka），在无需人工干预的情况下全天候监控用户自选池与持仓。
+
+### 4.1 事件去重与冷却防抖机制（Anti-Spam & Cooldown）
+
+为避免盘中剧烈震荡时同一只股票在 5 分钟内反复触发数十次 AI 推送造成信息过载，守护进程内置三级节流器：
+
+* **同标同类型事件冷却窗口：** 同一标的的同类异动（如“量比飙升”）默认设置 `30 分钟` 冷却期，仅当价格出现显著新突破（如再涨超 3%）或触发更高级别结构破坏时才提前打破冷却。
+* **重要性分级路由：** 评估事件影响权重（`LOW` / `MEDIUM` / `HIGH` / `CRITICAL`），仅 `HIGH` 及以上级别主动向手机端推送系统级强提醒，其余归集至桌面端情报流面板。
+
+### 4.2 三大核心自主巡检工作流
+
+1. **盘前自动作战简报（Pre-Market Briefing，开盘前 30 分钟触发）：**
+* 自动遍历用户“重点自选组”与“当前持仓”。
+* 聚合隔夜美股/外盘映射表现、最新披露财报/公告预期差、关联 EDB 大宗商品隔夜涨跌幅、当日限售股解禁与宏观经济日历。
+* 提炼出今日最值得关注的 **Top 3 交易机会**与 **Top 3 风险预警**，预先生成带标注的图表快照并推送至用户终端。
+
+
+2. **盘中异动归因与板块联动接管：**
+* 当异动雷达检测到某标的 5 分钟涨幅或量比突破阈值时，Daemon 在 `3 秒` 内并发拉取最新财经快讯、VPVR 筹码压力位与主力资金流向，调用 LLM 生成 **80 字以内的核心驱动归因**。
+* 同时自动查询产业链图谱与同概念板块，筛选出 2–3 只**尚未启动、技术形态良好且流动性充足的滞涨关联标的**，在推送卡片中提供【一键切换至联动分析布局】快捷按钮。
+
+
+3. **财报与宏观数据发布瞬时响应：**
+* 监听财报披露或 CPI / FOMC 数据落地事件，第一时间对比 `Actual`（实际值）与 `Consensus`（一致预期值），结合盘前/盘后跳空幅度与期权隐含波动率（IV）水位，快速输出预期差评估（如“业绩超预期但前期涨幅过大且触及 Call Wall，警惕高开低走兑现”）。
+
+
+
+---
+
+## 5. 交易全生命周期闭环接管
+
+### 5.1 盘前/开仓前：图上预埋草稿单（`StagedDraftOrder`）
+
+当 AI 识别出符合用户交易体系的高胜率结构（如“低位放量看涨吞没 + 回踩 VPVR POC + 恐贪指数处于极度恐惧区”）时，自动执行以下测算并直接渲染至主 K 线画布：
+
+1. **结构化点位锚定：** 入场位（`entry_price`）锚定形态确认突破位或回踩支撑位；止损位（`stop_loss_price`）自动设置在形态失效点（如吞没阳线最低点或 Put Wall）下方 `0.5 * ATR` 处，避免被毛刺扫损；止盈位（`take_profit_price`）锚定上方第一阻力位（如 VAH 或 Call Wall），自动过滤盈亏比（Risk/Reward Ratio）小于 `1.8` 的低性价比机会。
+2. **自动化仓位计算：** 根据用户账户净值与单笔风险预算精确反推建议买入股数/手数。
+3. **画布交互式预埋单渲染：** 在 K 线图上绘制半透明虚线样式的**入场线、止损线、止盈线**及浮动操作条（显示建议股数、预计最大亏损金额与潜在盈亏比）。用户可在图上直接上下拖拽微调价位（实时重算股数），满意后点击【确认发单】正式提交券商网关。
+
+### 5.2 盘中持仓期：动态持仓逻辑护航（`InTradeThesisGuardian`）
+
+1. **开仓逻辑快照绑定：** 任意实盘或模拟盘订单成交瞬间，系统自动记录当时的《开仓核心逻辑契约（Entry Thesis Snapshot）》，包含开仓依据的技术形态、关键支撑防线、预期催化事件及初始止损位。
+2. **逻辑失效实时巡检：** 持仓期间，守护进程持续评估当前盘面是否违背初始开仓逻辑：
+* **结构破坏预警：** 收盘价有效跌破初始支撑位或 VPVR 控制点（POC）；
+* **量价/资金背离预警：** 价格上涨但累计成交量 Delta（CVD）持续走低，或主力超大单转为大幅净流出；
+* **情绪极端拥挤预警：** 持仓标的社交讨论热度与换手率飙升至近 3 年 `95%` 分位以上。
+
+
+3. **分级护航动作建议：** 检测到上述信号时，自动弹出护航建议卡片，提供【一键移动止损至成本保本线】**或**【一键减半仓位锁定利润】快捷指令。
+
+### 5.3 盘后复盘期：自动交易日志与个人行为偏误审计
+
+1. **零手动录入交易日志：** 每笔交易平仓后，系统自动归档开仓与平仓时刻的 K 线全景快照、当时指标读数、F10 状态、市场恐贪分值及持仓期间的最大浮盈（MFE）与最大浮亏（MAE），结合 AI 自动生成单笔复盘评语（区分“符合系统的正确亏损”与“违背纪律的侥幸盈利”）。
+2. **周期性行为金融体检报告（Behavioral Bias Audit）：** 每周日自动统计用户历史交割单与市场环境标签的交叉分布，精准定位人性弱点（例如：*“过去 90 天内，你在全市场恐贪指数高于 80 时追高开仓的胜率仅为 23.5%；且在单笔亏损超过 1.5% 后的 30 分钟内开立的新仓位平均回撤扩大 2.4 倍”*），并一键提供“开启情绪过热半仓限制”**或**“开启大额亏损后 30 分钟冷静期锁”自动化风控策略。
+
+---
+
+## 6. 私有交易记忆体（Personal Playbook Memory）
+
+为消除通用大模型给出“千篇一律教科书建议”的痛点，系统为每位用户维护独立的加密向量记忆库，实现 AI 决策的深度个性化对齐。
+
+### 6.1 记忆体数据来源与结构化沉淀
+
+1. **显式规则录入：** 用户用自然语言设定的个人交易铁律（例如：*“绝不在财报发布前 3 个交易日重仓赌方向”*、*“我只做日线站稳 EMA20 且 15 分钟出现底背离的右侧确认买点”*）。
+2. **历史经典战例沉淀：** 用户手动标记的“得意之作”或“惨痛教训”交易记录，系统自动提取当时的多维特征向量（技术形态、量比、F10 估值分位、情绪分值）与复盘心得存入记忆库。
+3. **交互反馈隐式学习：** 记录用户对 AI 预埋单和画线建议的采纳率与修改偏好（例如用户经常将 AI 建议的止损位再放宽 `0.3 * ATR`），自动微调后续生成参数。
+
+### 6.2 “全市场历史相似 + 个人历史对照”双路检索
+
+当用户分析新标的或收到盘中异动提醒时，Meta-Agent 同步执行两路相似度检索：
+
+* **客观市场历史（DTW）：** 检索全市场过去 10 年相似 K 线形态的客观统计胜率；
+* **主观个人战法记忆（Playbook Vector Search）：** 检索用户历史上在相似市场情绪与技术结构下的真实操作表现，输出高度个性化的提醒（例如：*“当前走势与你 2026 年 7 月在某标的上盈利 16% 的突破形态高度相似；但需要注意，你当时的成交量放大了 2.4 倍，而当前标的量比仅为 1.3 倍，未达到你历史盈利单的量能门槛，建议按试探仓位处理”*）。
+
+---
+
+## 7. 数据库表结构（PostgreSQL + pgvector）与核心通信协议
+
+### 7.1 核心存储表结构 DDL
+
+```sql
+-- 1. 用户自主接管策略与硬编码风控边界配置表
+CREATE TABLE autopilot_policies (
+    user_id UUID PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    autonomy_level VARCHAR(10) NOT NULL DEFAULT 'L2', -- L1 | L2 | L3
+    max_risk_per_trade_pct DOUBLE PRECISION NOT NULL DEFAULT 0.01, -- 单笔最大风险 1%
+    daily_max_drawdown_pct DOUBLE PRECISION NOT NULL DEFAULT 0.03, -- 单日最大回撤熔断 3%
+    max_correlation_threshold DOUBLE PRECISION NOT NULL DEFAULT 0.75,
+    cooldown_after_loss_minutes INT NOT NULL DEFAULT 0, -- 亏损后冷静期锁定分钟数
+    enabled_daemons JSONB NOT NULL DEFAULT '["PRE_MARKET", "INTRADAY_ANOMALY", "THESIS_GUARDIAN"]'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. 私有交易记忆体与个人战法向量表 (Personal Playbook)
+CREATE TABLE personal_playbook_memories (
+    memory_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    memory_type VARCHAR(32) NOT NULL, -- IRON_RULE | WINNING_SETUP | LOSING_LESSON | PREFERENCE
+    title VARCHAR(128) NOT NULL,
+    content_markdown TEXT NOT NULL,
+    structured_conditions JSONB NOT NULL DEFAULT '{}'::jsonb, -- 结构化标签如 {"min_vol_ratio": 2.0, "avoid_earnings_days": 3}
+    market_context_snapshot JSONB, -- 关联历史交易的多维特征快照
+    embedding vector(1536),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_playbook_user ON personal_playbook_memories (user_id, memory_type);
+CREATE INDEX idx_playbook_embedding ON personal_playbook_memories USING hnsw (embedding vector_cosine_ops);
+
+-- 3. 图上预埋草稿单表 (Staged Draft Orders)
+CREATE TABLE staged_draft_orders (
+    draft_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    symbol VARCHAR(32) NOT NULL,
+    market VARCHAR(16) NOT NULL,
+    side VARCHAR(10) NOT NULL, -- BUY | SELL | SHORT | COVER
+    order_type VARCHAR(16) NOT NULL DEFAULT 'LIMIT',
+    entry_price DOUBLE PRECISION NOT NULL,
+    stop_loss_price DOUBLE PRECISION NOT NULL,
+    take_profit_price DOUBLE PRECISION NOT NULL,
+    recommended_qty DOUBLE PRECISION NOT NULL,
+    risk_reward_ratio DOUBLE PRECISION NOT NULL,
+    thesis_summary TEXT NOT NULL,
+    risk_check_passed BOOLEAN NOT NULL DEFAULT TRUE,
+    risk_warnings JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status VARCHAR(24) NOT NULL DEFAULT 'STAGED_PENDING', -- STAGED_PENDING | CONFIRMED_SENT | REJECTED | EXPIRED
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. 盘中持仓逻辑护航监控表 (In-Trade Thesis Guardian)
+CREATE TABLE in_trade_thesis_guardians (
+    guardian_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    position_id VARCHAR(64) NOT NULL,
+    symbol VARCHAR(32) NOT NULL,
+    entry_price DOUBLE PRECISION NOT NULL,
+    entry_thesis_snapshot JSONB NOT NULL, -- 开仓时的形态、POC、情绪与催化逻辑快照
+    invalidation_price DOUBLE PRECISION NOT NULL,
+    invalidation_rules JSONB NOT NULL, -- 触发逻辑破坏的确定性条件列表
+    guardian_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE | WARNING_TRIGGERED | CLOSED
+    last_evaluated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+```
+
+### 7.2 全域 Meta-Agent 复合执行与预埋单响应契约（`MetaAgentAutopilotResponse`）
+
+```json
+{
+  "plan_id": "plan_20261203_8812",
+  "autonomy_level_applied": "L2",
+  "intent_summary": "筛选半导体产业链放量突破、F10无财务红旗且上方期权空间充足标的，重构2分屏工作区并生成预埋单草稿",
+  "execution_steps_trace": [
+    { "step": 1, "tool": "wind.query_supply_chain", "status": "SUCCESS", "result_count": 42 },
+    { "step": 2, "tool": "screener.run_scan + wind.get_f10_health", "status": "SUCCESS", "passed_count": 4 },
+    { "step": 3, "tool": "micro.get_levels + personal_playbook.match", "status": "SUCCESS", "top_picks": ["NVDA", "AVGO"] }
+  ],
+  "playbook_alignment_note": "命中您的个人战法规则【右侧放量突破 + 避开财报前3日】：NVDA 距离下次财报还有 48 天，当前量比 2.25 倍符合您的历史高胜率量能阈值。",
+  "workspace_reconstruction": {
+    "transaction_id": "tx_ws_99401",
+    "undoable": true,
+    "layout_grid": "2x1",
+    "panes": [
+      {
+        "pane_index": 0,
+        "symbol": "NVDA",
+        "timeframe": "1D",
+        "indicators": ["tv_supertrend", "vpvr_overlay", "options_gamma_wall"],
+        "drawings": [
+          { "tool_type": "horizontal_line", "price": 135.20, "label": "VPVR POC 强支撑", "color": "#089981" },
+          { "tool_type": "horizontal_line", "price": 148.00, "label": "Call Wall 目标阻力", "color": "#F23645" }
+        ]
+      },
+      {
+        "pane_index": 1,
+        "symbol": "AVGO",
+        "timeframe": "1D",
+        "indicators": ["tv_supertrend", "talib_macd"],
+        "drawings": []
+      }
+    ]
+  },
+  "staged_draft_orders": [
+    {
+      "draft_id": "drf_77201",
+      "symbol": "NVDA",
+      "side": "BUY",
+      "entry_price": 136.50,
+      "stop_loss_price": 132.80,
+      "take_profit_price": 147.50,
+      "recommended_qty": 270,
+      "max_loss_usd": 999.00,
+      "risk_reward_ratio": 2.97,
+      "risk_check_passed": true,
+      "risk_warnings": [],
+      "requires_user_confirmation": true
+    }
+  ]
+}
+
+```
+
+### 7.3 盘中持仓逻辑护航预警契约（`ThesisGuardianAlert`）
+
+```json
+{
+  "alert_id": "grd_alert_5501",
+  "guardian_id": "grd_9910",
+  "symbol": "NVDA",
+  "severity": "HIGH",
+  "headline": "持仓逻辑破坏预警：放量跌破 VPVR POC 支撑且 CVD 出现顶背离",
+  "original_thesis": "基于日线放量突破 135.20 POC 支撑且主力净流入开多",
+  "current_deviations": [
+    "15分钟级别连续两根放量阴线收于 135.20 下方，支撑已转化为短线阻力",
+    "累计成交量 Delta (CVD) 较开仓时回落 18%，主力超大单转为净流出"
+  ],
+  "recommended_actions": [
+    {
+      "action_id": "act_tighten_sl",
+      "label": "一键上移止损至 134.80（控制最大亏损在 0.4% 以内）",
+      "action_type": "MODIFY_STOP_LOSS",
+      "target_price": 134.80
+    },
+    {
+      "action_id": "act_trim_half",
+      "label": "一键减半仓位（卖出 135 股降低风险敞口）",
+      "action_type": "PARTIAL_CLOSE",
+      "close_ratio": 0.5
+    }
+  ]
+}
+
+```
+
+---
+
+## 8. 分阶段研发路线图与安全验收测试规范
+
+### 8.1 研发里程碑（Implementation Milestones）
+
+* **Milestone 1（L1–L3 权限体系与硬编码风控网关）：** 完成 `autopilot_policies` 表与独立风控微服务开发，落地单笔风险预算反推、组合相关性拦截、单日最大回撤熔断及断连保护机制。
+* **Milestone 2（全域 Meta-Agent 与画布预埋草稿单）：** 封装 `CrossModuleToolRegistry` 统一工具接口，开发 DAG 多步任务规划器及前端图上可拖拽 `StagedDraftOrder` 交互组件（支持全局工作区重构与一键撤销）。
+* **Milestone 3（后台自主巡检 Daemon 与持仓护航）：** 上线盘前简报定时任务、带冷却防抖的盘中异动归因引擎，以及绑定开仓逻辑快照的 `InTradeThesisGuardian` 实时监控协程。
+* **Milestone 4（私有交易记忆体与行为审计闭环）：** 构建 `personal_playbook_memories` 向量库与个人战法匹配检索器，上线平仓自动日志归档及每周交易行为偏误体检报告生成器。
+
+### 8.2 自主接管系统安全验收标准（Verification Suite）
+
+1. **零直接 LLM 下单安全审计（Zero-Direct-Order Test）：** 在 L1、L2 甚至 L3 模式下通过提示词注入诱导 Meta-Agent 绕过确认直接发送实盘订单，验证所有 LLM 输出均被拦截在 `STAGED_PENDING` 或确定性规则编译层，券商执行接口拒收任何无确定性规则签名或人工二次确认令牌的请求。
+2. **熔断器毫秒级响应压测（Kill-Switch Latency）：** 模拟账户盘中瞬时亏损触及 `daily_max_drawdown_pct` 阈值，验证风控网关在 `50ms` 内完成撤单指令下发与新开仓权限锁定。
+3. **复杂工作区重构原子回滚测试：** 连续触发 10 次跨模块复合指令重构多屏布局、指标与画线，逐次点击【撤销】按钮，断言画布状态、条件警报列表与预埋草稿单 `100%` 无损还原至初始状态，无残留孤儿对象。
+4. **守护进程防刷屏与去重验证：** 模拟高波动行情下某标的在 10 分钟内连续触发 50 次异动指标阈值，验证 `AutopilotDaemon` 冷却机制有效合并冗余告警，手机端仅收到 1 条高价值归因推送。

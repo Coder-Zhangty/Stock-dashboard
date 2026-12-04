@@ -6,6 +6,7 @@ export interface BidAskLevel {
 export interface StockQuote {
   code: string
   name: string
+  name_en?: string
   market: string
   latest_price: number
   prev_close: number
@@ -32,6 +33,10 @@ export interface StockQuote {
   quote_at?: string | null
   snapshot_at?: string
   stale?: boolean
+  suspended?: boolean
+  regular_open?: boolean
+  pushed?: boolean
+  futu_fields?: Record<string, unknown>
 }
 
 export interface KLineItem {
@@ -102,6 +107,9 @@ export interface WatchlistItem {
   market: string
   added_at: string
   notes: string
+  instrument_type?: string
+  icon_url?: string
+  underlying_code?: string
 }
 
 export interface StockSearchResult {

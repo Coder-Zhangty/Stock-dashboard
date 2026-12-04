@@ -144,6 +144,11 @@ def _local(facts, knowledge, locale):
         "UNVERIFIED": ("此价格存在，但交易日历无法验证其收盘状态。", "The price is available, but its close status could not be verified."),
     }
     diagnosis = [{"text": reading[latest][0 if zh else 1], "anchor_ids": [close]}]
+    fundamentals = [key for key in facts.anchors if key.startswith("fundamental.")]
+    if fundamentals:
+        diagnosis.append({"text": "以下财务数据来自已披露的报表；展开证据可核对财期和来源。" if zh else
+                          "These financial readings are from disclosed statements; the evidence shows their periods and sources.",
+                          "anchor_ids": fundamentals[:4]})
     if "price.volume_ratio_20" in facts.anchors:
         diagnosis.append({"text": "相对量能以当前柱与之前的同周期基准比较。" if zh else
                           "Relative volume compares the current bar with the prior, same-period baseline.",
@@ -188,6 +193,12 @@ def _model_payload(facts, cards, request):
         "plots": [plot.model_dump() for plot in item.plots[:4]]
     } for item in facts.active_indicators]
     evidence["detected_patterns"] = [item.model_dump() for item in facts.detected_patterns]
+    if any(item.period_end for item in relevant):
+        evidence["fundamental_sources"] = {
+            item.id: {"period_end": item.period_end.isoformat(), "source": item.source,
+                      "currency": item.currency, "unit": item.unit, "method": item.method}
+            for item in relevant if item.period_end
+        }
     return json.dumps({"locale": request.locale, "question": request.question, "facts": evidence,
                        "numeric_anchors": {item.id: [item.value, item.timestamp, item.status, item.invalidation_trigger,
                                                      item.comparison_group] for item in relevant},

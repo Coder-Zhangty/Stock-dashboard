@@ -11,7 +11,7 @@ from app.schemas.research_report import DeterministicFactSheet, IndicatorFacts, 
 from app.services import indicator_studio, knowledge_patterns as patterns, ta
 from app.services.indicator_catalog import frame_for
 from app.services.indicator_clock import MINUTES, bar_bounds, missing_open
-from app.services.indicator_engine import REGISTRY, calculate, validate_params
+from app.services.indicator_engine import calculate, REGISTRY, validate_params
 from app.services.indicator_structures import swing_levels
 from app.services.market_gateway import MarketUnavailable, load_series, series_markets
 
@@ -86,11 +86,12 @@ async def _study(user, request, study, series, cutoff):
                 params = validate_params(definition.manifest, study.params)
                 outputs = await indicator_studio.evaluate_definition(definition, series, params)
                 return params, indicator_studio._payload(definition, series.bars, outputs)
-            if study.indicator_id not in REGISTRY:
+            entry = REGISTRY.get(study.indicator_id)
+            if entry is None:
                 raise ValueError("Unknown indicator ID")
             config = IndicatorCalculation(indicator_id=study.indicator_id, symbol=request.symbol, market=request.market,
                                           timeframe=request.timeframe, adjustment=request.adjustment, count=500, params=study.params)
-            params = validate_params(REGISTRY[study.indicator_id], study.params)
+            params = validate_params(entry, study.params)
             return params, await calculate(config, base=series, as_of=cutoff)
 
 
@@ -331,6 +332,10 @@ def _events(events, study, data, offsets, scalar, refs, stamps, statuses, confir
 
 
 async def extract(user, request):
+    anchors = {}
+    if request.research_snapshot_id:
+        from app.services.research_center import fact_anchors
+        anchors = await fact_anchors(request)
     markets = series_markets(request.symbol, request.market)
     series = await load_series(request.symbol, request.market, request.timeframe, 500, adjustment=request.adjustment)
     cutoff = int(time() * 1000)
@@ -347,4 +352,6 @@ async def extract(user, request):
     async with asyncio.timeout(85):
         results = await asyncio.gather(*(_study(user, request, item, series, cutoff) for item in request.indicators),
                                        return_exceptions=True)
-    return await asyncio.to_thread(_build, request, series, markets, [span for _, span in valid], results, cutoff, excluded)
+    facts = await asyncio.to_thread(_build, request, series, markets, [span for _, span in valid], results, cutoff, excluded)
+    facts.anchors.update(anchors)
+    return facts

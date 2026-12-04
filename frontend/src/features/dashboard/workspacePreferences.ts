@@ -1,10 +1,11 @@
 import type { Market } from '../../components/MarketSwitcher'
 import type { Adjustment } from '../../types/research'
 import { chartPeriods } from './chartPeriods'
+import { FUTU_CODE, MACRO_CODE } from './futuSymbols'
 
 export interface WorkspaceSymbol {
   code: string
-  market: Market | 'CRYPTO'
+  market: Market | 'CRYPTO' | 'FUTU'
   expression?: true
 }
 export type ChartStyle = 'candles' | 'line'
@@ -34,10 +35,11 @@ export function copyLocalLayout(source: string, target: string, primary: boolean
   } catch { /* Storage may be disabled. */ }
 }
 
-export const toWorkspaceMarket = (market: string): Market => market === 'HK' || market === 'US' ? market : 'CN'
+export const toWorkspaceMarket = (market: string): Market | 'FUTU' => market === 'HK' || market === 'US' || market === 'FUTU' ? market : 'CN'
 export const workspaceSymbolKey = ({ code, market }: WorkspaceSymbol) => `${market}:${code}`
 
 export function parseWorkspaceCode(value: string, market: WorkspaceSymbol['market']): string | null {
+  if (market === 'FUTU') return FUTU_CODE.test(value.trim()) || MACRO_CODE.test(value.trim()) ? value.trim() : null
   const code = value.trim().toUpperCase()
   if (market === 'HK') return /^\d{1,5}$/.test(code) ? code.padStart(5, '0') : null
   if (market === 'US') return /^(?:\^)?[A-Z][A-Z0-9]{0,11}(?:[.-][A-Z0-9]{1,5})?$/.test(code) ? code.replace('-', '.') : null
@@ -48,6 +50,7 @@ export function parseWorkspaceCode(value: string, market: WorkspaceSymbol['marke
 export function parseWorkspaceSymbol(value: string, market: WorkspaceSymbol['market']): WorkspaceSymbol | null {
   const code = parseWorkspaceCode(value, market)
   if (code) return { market, code }
+  if (market === 'FUTU') return null
   const expression = value.trim().toUpperCase().replace(/\s+/g, ' ')
   if (expression.length > 160 || !/^[A-Z0-9^: .()+*/-]+$/.test(expression)) return null
   const prefixed = /^(CN|HK|US|CRYPTO):([A-Z0-9^.-]+)$/.exec(expression)
@@ -62,7 +65,8 @@ export function readWorkspacePreferences(tab?: string) {
     style: 'candles' as ChartStyle, chart: undefined as LocalChartSettings | undefined }
   try {
     const value = JSON.parse(localStorage.getItem(localLayoutKey(STORAGE_KEY, tab)) ?? '{}')
-    const market = value.symbol?.market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(value.symbol?.market)
+    const market = value.symbol?.market === 'CRYPTO' || value.symbol?.market === 'FUTU'
+      ? value.symbol.market : toWorkspaceMarket(value.symbol?.market)
     const symbol = parseWorkspaceSymbol(typeof value.symbol?.code === 'string' ? value.symbol.code : '', market) ?? fallback.symbol
     return {
       symbol,

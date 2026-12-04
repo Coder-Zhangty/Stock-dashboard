@@ -69,8 +69,12 @@ def _issue(response: Response, user: SessionUser, secret: str, remaining: int, *
     access_seconds = min(remaining, settings.access_token_expire_minutes * 60)
     if native:
         return TokenPair(access_token=token, refresh_token=secret, expires_in=access_seconds)
-    response.set_cookie(settings.session_cookie_name, token, path="/", max_age=access_seconds, **_cookie_options())
+    if settings.auth_web_memory_enabled:
+        response.delete_cookie(settings.session_cookie_name, path="/", **_cookie_options())
+    else:
+        response.set_cookie(settings.session_cookie_name, token, path="/", max_age=access_seconds, **_cookie_options())
     response.set_cookie(settings.refresh_cookie_name, secret, path=AUTH_PATH, max_age=remaining, **_cookie_options())
+    return token if settings.auth_web_memory_enabled else None
 
 
 def sign_in(request: Request, response: Response, row, native: NativeDevice | None = None):
@@ -120,13 +124,34 @@ def _refresh_session(conn, request: Request, stamp: datetime, refresh_token=None
     ).fetchone()
 
 
+def account_from_refresh_cookie(request: Request):
+    with get_db() as conn:
+        row = _refresh_session(conn, request, now())
+    return user_from_row(row, row["device_id"]) if row else None
+
+
 def rotate(request: Request, response: Response, refresh_token=None):
     stamp = now()
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = _refresh_session(conn, request, stamp, refresh_token)
+        previous = refresh_token if refresh_token is not None else request.cookies.get(settings.refresh_cookie_name, "")
+        if refresh_token is None and len(previous) != 64:
+            previous = request.cookies.get(settings.session_cookie_name)
+        digest = hash_opaque_token(previous) if previous and len(previous) in (43, 64) else None
+        conn.execute("DELETE FROM auth_spent_refresh WHERE expires_at<=?", (stamp.isoformat(),))
         if not row:
+            if digest:
+                conn.execute(
+                    """UPDATE user_sessions SET revoked_at=?
+                       WHERE id=(SELECT session_id FROM auth_spent_refresh WHERE digest=?)
+                       AND revoked_at IS NULL""", (stamp.isoformat(), digest),
+                )
             return None, None
+        # The session ID is the token family. Record the spent credential in the
+        # same transaction as rotation so it remains detectable after restart.
+        conn.execute("INSERT INTO auth_spent_refresh VALUES(?,?,?)",
+                     (digest, row["device_id"], row["device_expires"]))
         token = create_session_token()
         conn.execute("UPDATE user_sessions SET refresh_token_hash=?, rotation=rotation+1,last_seen_at=?,ip_address=? WHERE id=?",
                      (hash_opaque_token(token), stamp.isoformat(), request.client.host if request.client else None, row["device_id"]))

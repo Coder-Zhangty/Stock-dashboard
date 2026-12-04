@@ -1,9 +1,10 @@
 import { type ReactNode, useState, useEffect } from 'react'
 import { Activity, Bot, ChartCandlestick, CircleHelp, ListFilter, Settings, UserRound } from 'lucide-react'
 import { useI18n } from '../i18n/I18nProvider'
+import { MARKET_DISPLAY_TIME_ZONE } from '../lib/marketTime'
 
 const marketClock = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  timeZone: MARKET_DISPLAY_TIME_ZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 })
 
 function useClock() {

@@ -17,7 +17,8 @@ from app.core.scheduler import init_scheduler, shutdown_scheduler
 from app.api.deps import access_user
 from app.api.routes import market, news, watchlist, ws as ws_routes
 from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
-from app.api.routes import cloud_workspace, delta_sync, grounded_report, knowledge, realtime_market, research, microstructure, trading
+from app.api.routes import cloud_workspace, delta_sync, futu_market, grounded_report, knowledge, realtime_market, research, microstructure, trading
+from app.api.routes import institutional, research_center
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
 from app.services.auth_service import AuthService
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI):
     from app.services.realtime_market import Gateway
     from app.services.realtime_studies import StudyPool
     app.state.market_stream = Gateway()
+    app.state.market_stream.futu_data = futu_market.MarketData(app.state.market_stream.futu_quotes)
     app.state.live_studies = StudyPool()
     stock_lists = asyncio.create_task(_init_stock_list_bg())
     try:
@@ -104,6 +106,9 @@ app = FastAPI(title="Trade Dashboard", version="0.2.0", lifespan=lifespan)
 async def verify_workspace_owner(request: Request, call_next):
     owner = request.headers.get("x-workspace-user")
     path = request.url.path
+    if request.headers.get("early-data") == "1" and (request.method not in {"GET", "HEAD"} or path.startswith("/api/auth/")):
+        return JSONResponse({"detail": "Retry after the secure connection is established."},
+                            status_code=425, headers={"Cache-Control": "no-store"})
     if owner and path.startswith("/api/"):
         user = await asyncio.to_thread(access_user, request)
         if user is None:
@@ -112,6 +117,16 @@ async def verify_workspace_owner(request: Request, call_next):
             return JSONResponse({"detail": "The browser account changed."}, status_code=409,
                                 headers={"X-Workspace-Account-Changed": "1"})
     response = await call_next(request)
+    if settings.auth_web_memory_enabled and path in {"/", "/index.html"}:
+        ws_origin = settings.auth_public_url.replace("https://", "wss://", 1).rstrip("/")
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; "
+            "script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; "
+            f"connect-src 'self' {ws_origin} https://challenges.cloudflare.com; "
+            "frame-src 'self' https://challenges.cloudflare.com; form-action 'self'"
+        )
+        response.headers["Referrer-Policy"] = "same-origin"
     if settings.realtime_isolate_web and (path in {"/", "/index.html", "/realtime_core.wasm", "/workspace-offline.js"}
                                           or path.startswith(("/assets/", "/intro"))):
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
@@ -145,6 +160,8 @@ app.include_router(canvas_agent.router)
 app.include_router(replay.router)
 app.include_router(workspace_alerts.router)
 app.include_router(research.router)
+app.include_router(research_center.router)
+app.include_router(institutional.router)
 app.include_router(microstructure.router)
 app.include_router(trading.router)
 app.include_router(cloud_workspace.router)
@@ -152,6 +169,7 @@ app.include_router(delta_sync.router)
 app.include_router(knowledge.router)
 app.include_router(grounded_report.router)
 app.include_router(realtime_market.router)
+app.include_router(futu_market.router)
 
 # Chat / Auth routes
 app.include_router(auth.router, prefix="/api", tags=["auth"])

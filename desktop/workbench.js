@@ -26,8 +26,9 @@ function cleanPreferences(value) {
 function cleanPage(page) {
   if (!page || !['chart', 'screener', 'detail'].includes(page.view)) return null
   const { stock } = page
-  if (!stock || !['CN', 'HK', 'US', 'CRYPTO'].includes(stock.market) ||
-    typeof stock.code !== 'string' || !/^[ A-Z\d^:.,()+*/-]{1,160}$/i.test(stock.code)) return null
+  if (!stock || !['CN', 'HK', 'US', 'CRYPTO', 'FUTU'].includes(stock.market) ||
+    typeof stock.code !== 'string' || !/^[ A-Z\d^:.,()+*/_-]{1,160}$/i.test(stock.code) ||
+    (page.view === 'detail' && stock.market === 'FUTU')) return null
   return {
     view: page.view, stock: { code: stock.code, market: stock.market, expression: stock.expression === true || undefined },
     period: typeof page.period === 'string' && /^(?:\d{1,3}min|daily|weekly|monthly|quarterly|semiannual|yearly)$/.test(page.period) ? page.period : undefined,

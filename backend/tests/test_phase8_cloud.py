@@ -1,6 +1,13 @@
+import base64
+import hmac
+import json
+from hashlib import sha256
+from secrets import token_urlsafe
+from time import time
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -8,7 +15,8 @@ from app.api.routes import auth, cloud_workspace, drawings, watchlist, workspace
 from app.core import database
 from app.core.config import settings
 from app.core.security import decode_access_token, hash_opaque_token
-from app.services import auth_identity, workspace_quota
+from app.core.secrets import SecretsManager, _derive_fernet_key
+from app.services import auth_hardening, auth_identity, workspace_quota
 from app.api.deps import SessionUser
 
 HEADERS = {"X-Workspace-Request": "1"}
@@ -57,13 +65,145 @@ def test_refresh_rotates_hashed_secret_and_revoked_access_stops(cloud_app):
     assert a.post("/api/auth/refresh").status_code == 403
     assert a.post("/api/auth/refresh", headers=HEADERS).is_success
     assert a.cookies[settings.refresh_cookie_name] != old_refresh
-    b.cookies.set(settings.refresh_cookie_name, old_refresh, path="/api/auth")
-    assert b.post("/api/auth/refresh", headers=HEADERS).status_code == 401
     assert b.post("/api/auth/login", json={"email": "anna@example.org", "password": PASSWORD}).is_success
     assert len(a.get("/api/auth/devices").json()) == 2
     assert b.delete(f"/api/auth/devices/{user['session_id']}", headers=HEADERS).status_code == 204
     assert a.get("/api/auth/me").status_code == 401
     assert a.post("/api/auth/refresh", headers=HEADERS).status_code == 401
+
+
+def test_spent_refresh_revokes_only_its_own_device_and_socket(cloud_app):
+    a, b, replay = (TestClient(cloud_app) for _ in range(3))
+    user = sign_up(a, "rotation")
+    old_refresh = a.cookies[settings.refresh_cookie_name]
+    assert a.post("/api/auth/refresh", headers=HEADERS).is_success
+    assert b.post("/api/auth/login", json={"email": "rotation@example.org", "password": PASSWORD}).is_success
+    with a.websocket_connect(f"/api/cloud-workspace/socket?owner={user['id']}") as socket:
+        replay.cookies.set(settings.refresh_cookie_name, old_refresh, path="/api/auth")
+        assert replay.post("/api/auth/refresh", headers=HEADERS).status_code == 401
+        assert socket.receive()["code"] == 4401
+    assert a.get("/api/auth/me").status_code == 401
+    assert b.get("/api/auth/me").is_success
+
+
+def test_envelope_encryption_rejects_tampering_and_reads_legacy_values():
+    manager = SecretsManager(settings)
+    plaintext = "https://example.org/webhook/fixture"
+    encrypted = manager.encrypt(plaintext)
+    assert encrypted.startswith("v2:") and manager.encrypt(plaintext) != encrypted
+    assert manager.decrypt(encrypted) == plaintext
+    changed = bytearray(base64.urlsafe_b64decode(encrypted[3:]))
+    changed[-1] ^= 1
+    with pytest.raises(ValueError):
+        manager.decrypt("v2:" + base64.urlsafe_b64encode(changed).decode())
+    old_cipher = Fernet(_derive_fernet_key(settings.config_encryption_secret or settings.jwt_secret))
+    assert manager.decrypt(old_cipher.encrypt(plaintext.encode()).decode()) == plaintext
+
+
+def test_web_memory_and_desktop_pkce_have_separate_credentials(cloud_app, monkeypatch):
+    monkeypatch.setattr(settings, "auth_public_url", "https://testserver")
+    monkeypatch.setattr(settings, "auth_web_memory_enabled", True)
+    monkeypatch.setattr(settings, "auth_desktop_pkce_enabled", True)
+    monkeypatch.setattr(settings, "session_cookie_secure", True)
+    web, desktop = (TestClient(cloud_app, base_url="https://testserver") for _ in range(2))
+    origin = HEADERS | {"Origin": "https://testserver"}
+    register = web.post("/api/auth/register", json={"name": "PKCE", "email": "pkce@example.org", "password": PASSWORD})
+    web_access = origin | {"X-Trade-Access-Token": register.json()["access_token"]}
+    assert settings.session_cookie_name not in web.cookies
+    assert settings.refresh_cookie_name in web.cookies
+    assert web.get("/api/auth/me").status_code == 401
+    assert web.get("/api/auth/me", headers=web_access).is_success
+
+    verifier, state = token_urlsafe(32), token_urlsafe(32)
+    challenge = base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    start = desktop.post("/api/auth/desktop/start", json={
+        "challenge": challenge, "state": state, "port": 55555,
+        "device": {"platform": "DESKTOP", "installation_id": "fake-installation-abc", "device_name": "Test Windows"},
+    }, headers=origin)
+    request = {"request_id": start.json()["url"].split("=")[-1]}
+    assert desktop.post("/api/auth/desktop/approve", headers=origin, json=request).status_code == 401
+    approved = web.post("/api/auth/desktop/approve", headers=web_access, json=request).json()["callback"]
+    assert approved.startswith("http://127.0.0.1:55555/callback?code=")
+    assert approved.endswith(f"&state={state}")
+    code = approved.split("code=")[1].split("&")[0]
+    args = {"port": 55555, "code": code, "verifier": verifier}
+    assert desktop.post("/api/auth/desktop/token", headers=origin, json=args | {"verifier": token_urlsafe(32)}).status_code == 400
+    token = desktop.post("/api/auth/desktop/token", headers=origin, json=args)
+    assert token.is_success and desktop.post("/api/auth/desktop/token", headers=origin, json=args).status_code == 400
+    session = token.json()["user"]
+    assert session["session_id"] != register.json()["user"]["session_id"]
+    assert desktop.get("/api/auth/me", headers={"X-Trade-Access-Token": token.json()["tokens"]["access_token"]}).json()["id"] == session["id"]
+    with web.websocket_connect("/api/cloud-workspace/socket?delta=true", headers=origin) as socket:
+        socket.send_bytes(json.dumps({"type": "AUTH", "token": register.json()["access_token"]}).encode())
+        assert socket.receive_json()["type"] == "SYNC_DELTA_AVAILABLE"
+    assert web.delete(f"/api/auth/devices/{session['session_id']}", headers=web_access).status_code == 204
+    assert web.get("/api/auth/me", headers=web_access).is_success
+
+
+def test_hardened_register_checks_proof_and_mail_before_issuing_session(cloud_app, monkeypatch):
+    for key, value in {"auth_hardening_enabled": True, "turnstile_secret_key": "fixture-secret",
+                       "turnstile_site_key": "fixture-public-key", "auth_redis_url": "redis://fixture",
+                       "auth_public_url": "https://testserver", "smtp_host": "smtp.testserver",
+                       "auth_email_from": "test@example.org"}.items():
+        monkeypatch.setattr(settings, key, value)
+    checks, sent, keys = [], [], {}
+
+    class FixtureRedis:
+        async def set(self, key, value, *, ex, nx=False):
+            if nx and key in keys:
+                return False
+            keys[key] = value.encode()
+            return True
+
+        async def get(self, key):
+            return keys.get(key)
+
+        async def eval(self, script, numkeys, *args):
+            assert numkeys == 3 and all("alice@example.org" not in key for key in args[:numkeys])
+            return 1
+
+    async def verify_human(request, token, action):
+        assert token == f"valid-{action}"
+        checks.append(action)
+
+    async def deliver(channel, target, code):
+        sent.append(code)
+
+    async def reject_leaked(password):
+        assert password == PASSWORD
+
+    monkeypatch.setattr(auth_hardening, "redis_client", lambda _: FixtureRedis())
+    monkeypatch.setattr(auth_hardening, "verify_human", verify_human)
+    monkeypatch.setattr(auth_hardening, "reject_leaked_password", reject_leaked)
+    monkeypatch.setattr(auth_identity, "_deliver", deliver)
+    client = TestClient(cloud_app, base_url="https://testserver")
+    proof = client.post("/api/auth/request-proof", headers=HEADERS).json()
+
+    def signed(path, payload):
+        body = json.dumps(payload)
+        stamp, nonce = str(int(time())), uuid4().hex
+        message = "\n".join(("POST", path, stamp, nonce, sha256(body.encode()).hexdigest()))
+        signature = hmac.new(bytes.fromhex(proof["key"]), message.encode(), sha256).hexdigest()
+        return dict(content=body, headers=HEADERS | {"Content-Type": "application/json",
+                    "X-Auth-Proof": proof["id"], "X-Timestamp": stamp, "X-Nonce": nonce, "X-Signature": signature})
+
+    address = "alice@example.org"
+    send = "/api/auth/code/send"
+    register = "/api/auth/register"
+    args = {"name": "Alice", "email": address, "password": PASSWORD, "captcha_token": "valid-register"}
+    assert client.post(register, json=args).status_code == 403
+    assert client.post(register, **signed(register, args)).status_code == 422
+    assert not client.get("/api/auth/session").json()["authenticated"]
+    signed_send = signed(send, {"channel": "email", "target": address, "purpose": "register",
+                                "captcha_token": "valid-send-code"})
+    assert client.post(send, **signed_send).status_code == 204
+    assert client.post(send, **signed_send).status_code == 409
+    assert len(sent) == 1
+    assert client.post(register, **signed(register, args | {"code": sent[0]})).is_success
+    assert client.post(register, **signed(register, args | {"code": sent[0]})).status_code == 422
+    assert checks == ["register", "send-code", "register", "register"]
+    with database.get_db() as conn:
+        assert auth_identity.account_by_email(conn, address)["email_verified_at"]
 
 
 def test_migrates_legacy_cookie_at_refresh_only(cloud_app):

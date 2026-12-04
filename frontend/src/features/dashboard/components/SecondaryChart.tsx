@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IChartApi } from 'lightweight-charts'
-import { ArrowUpLeft, Search, SlidersHorizontal } from 'lucide-react'
+import { ArrowUpLeft, SlidersHorizontal } from 'lucide-react'
+import InstrumentIcon from './InstrumentIcon'
 import { PriceScaleMode } from 'lightweight-charts'
 import KLineChart, { type ChartViewport, type ReadLiveSnapshot } from '../../../components/KLineChart'
 import { useI18n } from '../../../i18n/I18nProvider'
@@ -10,6 +11,7 @@ import type { WatchlistItem } from '../../../types'
 import { toTimeframe } from '../chartPeriods'
 import { useWorkspaceSeries } from '../useWorkspaceSeries'
 import { useChartStream, useChartStreamRequest } from '../useChartStream'
+import { useSymbolIdentity } from '../useSymbolIdentity'
 import { useWorkspaceDrawings } from '../useWorkspaceDrawings'
 import { changeIndicator, useIndicators } from '../useIndicators'
 import type { GeneratedSummary } from '../useIndicatorStudio'
@@ -54,17 +56,18 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
   pane, generated, adjustPane, active, linked, activate, catalogOpen, openCatalog, closeCatalog, openKnowledge, onScriptSaved, owner,
   desktopTab }: Props) {
   const { t } = useI18n()
+  const identity = useSymbolIdentity(symbol, watchlist)
   const [picker, setPicker] = useState(false)
   const [collapsedIndicators, setCollapsedIndicators] = useState(false)
   const surface = useRef<HTMLDivElement>(null)
   const section = useRef<HTMLElement>(null)
   const chart = useRef<IChartApi | null>(null)
   const [height, setHeight] = useState(170)
-  const canAdjust = !period.endsWith('min') && symbol.market !== 'CRYPTO' && !symbol.expression
+  const canAdjust = !period.endsWith('min') && symbol.market !== 'CRYPTO' && symbol.market !== 'FUTU' && !symbol.expression
   const adjustment = canAdjust ? pane.adjustment : undefined
   const viewport = useMemo(() => desktopTab ? { current: null as ChartViewport | null } : undefined,
     [desktopTab, symbol.code, symbol.market, period, adjustment])
-  const { data, error, loading, series } = useWorkspaceSeries(symbol, period, adjustment, active)
+  const { data, error, loading, series } = useWorkspaceSeries(symbol, period, adjustment, active, true)
   const [scaleMode, setScaleMode] = useState(PriceScaleMode.Normal)
   const { drawings, retry } = useWorkspaceDrawings(symbol, false)
   const timeframe = toTimeframe(period)
@@ -102,7 +105,8 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
         {sharedChart !== undefined && <button type="button" className="workspace-tool" onClick={activate}
           aria-label={`${t('workspace.chart')} ${id + 1}`} aria-pressed={active}>{id + 1}</button>}
         <button type="button" className="workspace-tool workspace-secondary-symbol" onClick={() => setPicker(true)}
-          aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={symbol.code}><Search size={13} /><strong>{symbol.code}</strong></button>
+           aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={identity.name ? `${identity.name} · ${symbol.code}` : symbol.code}>
+           <InstrumentIcon symbol={symbol} venue={identity.exchange} {...identity} size={17} eager /><strong>{identity.name ?? symbol.code}</strong></button>
         <ChartIntervalMenu symbol={symbol} period={period} onPeriodChange={setPeriod} live={realtime.current?.status === 'live'} compact />
         <button type="button" className="workspace-tool workspace-indicator-trigger" aria-label={`${t('catalog.title')} · ${id + 1}`}
           onClick={() => { activate(); openCatalog() }}><span className="catalog-fx">ƒx</span></button>

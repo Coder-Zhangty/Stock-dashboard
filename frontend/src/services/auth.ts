@@ -1,5 +1,5 @@
 import type { AuthSession, WorkspaceTier } from '../types/auth'
-import { refreshSession, requestJson, WORKSPACE_HEADERS } from './api'
+import { acceptAccessToken, fetchWithSession, getApiBaseUrl, refreshSession, requestJson, WORKSPACE_HEADERS } from './api'
 
 interface SessionUserDto {
   id: string
@@ -11,11 +11,13 @@ interface SessionUserDto {
 
 interface AuthResponseDto {
   user: SessionUserDto
+  access_token?: string
 }
 
 interface AuthStatusDto {
   authenticated: boolean
   user: SessionUserDto | null
+  can_refresh?: boolean
 }
 
 const toSession = (user: SessionUserDto): AuthSession => {
@@ -39,12 +41,40 @@ export const readStoredToken = () => null
 
 export const readStoredSession = (): AuthSession | null => null
 
+type RequestProof = { id: string; key: string; expires_in: number; server_time: number }
+let proof: (RequestProof & { expiresAt: number; clockOffset: number }) | undefined
+let proofFlight: Promise<RequestProof | null> | undefined
+const encoder = new TextEncoder()
+const hex = (bytes: ArrayBuffer | Uint8Array) => [...new Uint8Array(bytes)].map((value) => value.toString(16).padStart(2, '0')).join('')
+
+async function protectedPost<T>(path: string, payload: object) {
+  if (!proof || proof.expiresAt <= Date.now()) {
+    proofFlight ??= requestJson<RequestProof | null>('/api/auth/request-proof', { method: 'POST', headers: WORKSPACE_HEADERS })
+      .finally(() => { proofFlight = undefined })
+    const next = await proofFlight
+    const now = Date.now()
+    proof = next ? { ...next, expiresAt: now + (next.expires_in - 30) * 1000, clockOffset: next.server_time * 1000 - now } : undefined
+  }
+  const body = JSON.stringify(payload)
+  const headers = new Headers(WORKSPACE_HEADERS)
+  if (proof) {
+    const timestamp = String(Math.floor((Date.now() + proof.clockOffset) / 1000))
+    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)))
+    const key = Uint8Array.from(proof.key.match(/../g) ?? [], (byte) => parseInt(byte, 16))
+    const signingKey = await crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    const digest = hex(await crypto.subtle.digest('SHA-256', encoder.encode(body)))
+    const message = ['POST', path, timestamp, nonce, digest].join('\n')
+    headers.set('X-Auth-Proof', proof.id)
+    headers.set('X-Timestamp', timestamp)
+    headers.set('X-Nonce', nonce)
+    headers.set('X-Signature', hex(await crypto.subtle.sign('HMAC', signingKey, encoder.encode(message))))
+  }
+  return requestJson<T>(path, { method: 'POST', headers, body })
+}
+
 export const login = async (input: { email: string; password: string }) => {
-  const response = await requestJson<AuthResponseDto>('/api/auth/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: input.email, password: input.password }),
-  })
+  const response = await protectedPost<AuthResponseDto>('/api/auth/login', input)
+  acceptAccessToken(response.access_token)
   return toSession(response.user)
 }
 
@@ -52,22 +82,31 @@ export const register = async (input: {
   name: string
   email: string
   password: string
+  captcha_token?: string
+  code?: string
 }) => {
-  const response = await requestJson<AuthResponseDto>('/api/auth/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: input.name,
-      email: input.email,
-      password: input.password,
-    }),
-  })
+  const response = await protectedPost<AuthResponseDto>('/api/auth/register', input)
+  acceptAccessToken(response.access_token)
   return toSession(response.user)
 }
 
+export async function passwordAppearedInBreach(password: string) {
+  const digest = hex(await crypto.subtle.digest('SHA-1', encoder.encode(password))).toUpperCase()
+  const result = await fetchWithSession(getApiBaseUrl(), `/api/auth/password-range/${digest.slice(0, 5)}`, {
+    method: 'POST', headers: WORKSPACE_HEADERS, cache: 'no-store',
+  })
+  // The final registration request independently enforces this check.
+  return result.ok && (await result.text()).split(/\r?\n/).some((line) => {
+    const [suffix, count] = line.split(':')
+    return suffix === digest.slice(5) && Number(count) > 0
+  })
+}
+
 export const fetchSession = async () => {
+  const desktop = await window.electronAPI?.account?.('restore')
+  if (desktop?.error) throw new Error(desktop.error)
   let response = await requestJson<AuthStatusDto>('/api/auth/session', { cache: 'no-store' })
-  if (!response.authenticated && await refreshSession()) {
+  if (!response.authenticated && response.can_refresh !== false && await refreshSession()) {
     response = await requestJson<AuthStatusDto>('/api/auth/session', { cache: 'no-store' })
   }
   return {
@@ -78,24 +117,29 @@ export const fetchSession = async () => {
 }
 
 export const logout = async () => {
+  const result = await window.electronAPI?.account?.('logout')
+  if (result?.error) throw new Error(result.error)
+  if (result?.ok) return
   await requestJson('/api/auth/logout', { method: 'POST', headers: WORKSPACE_HEADERS })
+  acceptAccessToken()
 }
 
 export type SignInProvider = 'github' | 'google' | 'wechat' | 'apple'
 export type CodeChannel = 'email' | 'sms'
-export type SignInMethods = { email_code: boolean; sms_code: boolean; oauth: SignInProvider[]; passkey?: boolean }
+export type SignInMethods = { email_code: boolean; sms_code: boolean; oauth: SignInProvider[]; passkey?: boolean;
+  turnstile_site_key?: string; desktop_pkce?: boolean }
 
 export const signInMethods = () => requestJson<SignInMethods>('/api/auth/methods')
 
-export const sendSignInCode = (channel: CodeChannel, target: string) => requestJson('/api/auth/code/send', {
-  method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ channel, target }),
-})
+export const sendSignInCode = (channel: CodeChannel, target: string, captcha_token = '', purpose = 'login') =>
+  protectedPost('/api/auth/code/send', { channel, target, purpose, captcha_token })
 
 export async function confirmSignInCode(channel: CodeChannel, target: string, code: string, link = false) {
   if (link) await refreshSession()
   const result = await requestJson<AuthResponseDto>('/api/auth/code/verify', {
     method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ channel, target, code, link }),
   })
+  if (!link) acceptAccessToken(result.access_token)
   return toSession(result.user)
 }
 
@@ -114,6 +158,9 @@ export const revokeDevice = (id: string) => requestJson(`/api/auth/devices/${id}
 export const authorizeDevice = (user_code: string) => requestJson('/api/auth/device-authorize',
   { method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ user_code }) })
 
+export const approveDesktop = (request_id: string) => requestJson<{ callback: string }>('/api/auth/desktop/approve',
+  { method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ request_id }) })
+
 export function supportsPasskeys() {
   return typeof PublicKeyCredential !== 'undefined' && typeof PublicKeyCredential.parseCreationOptionsFromJSON === 'function' &&
     typeof PublicKeyCredential.parseRequestOptionsFromJSON === 'function'
@@ -130,5 +177,6 @@ export async function usePasskey(mode: 'register' | 'login') {
   const result = await requestJson<AuthResponseDto | undefined>(path, {
     method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ credential: credential.toJSON() }),
   })
+  if (mode === 'login') acceptAccessToken(result?.access_token)
   return result ? toSession(result.user) : undefined
 }

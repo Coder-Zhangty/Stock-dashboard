@@ -32,7 +32,7 @@ class IndicatorInstance(Contract):
 class WorkspacePane(Contract):
     pane_index: int = Field(ge=0, lt=8)
     symbol: str | None = Field(default=None, min_length=1, max_length=160)
-    market: Market
+    market: Market | Literal["FUTU"]
     timeframe: Timeframe
     adjustment: Adjustment | None = None
     active_indicators: list[IndicatorInstance] = Field(default_factory=list, max_length=60)
@@ -85,11 +85,14 @@ class LayoutWrite(WorkspaceLayout):
 
 
 class WatchSymbol(Contract):
-    code: str = Field(min_length=1, max_length=40)
+    code: str = Field(min_length=1, max_length=140)
     name: str = Field(min_length=1, max_length=100)
-    market: Literal["SH", "SZ", "BJ", "CN", "HK", "US", "CRYPTO"]
+    market: Literal["SH", "SZ", "BJ", "CN", "HK", "US", "CRYPTO", "FUTU"]
     notes: str = Field(default="", max_length=500)
     added_at: str = Field(default="", max_length=48)
+    instrument_type: str | None = Field(default=None, max_length=32)
+    icon_url: str | None = Field(default=None, max_length=270)
+    underlying_code: str | None = Field(default=None, max_length=140)
 
 
 class WatchGroup(Contract):

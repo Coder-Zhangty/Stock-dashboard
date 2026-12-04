@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchSession, login, logout, register } from '../services/auth'
-import { bindApiSession, SESSION_CHANGE } from '../services/api'
+import { acceptAccessToken, ApiError, bindApiSession, SESSION_CHANGE } from '../services/api'
 import type { AuthSession } from '../types/auth'
 
 const OFFLINE_ACCOUNT = 'trade-dashboard:offline-account'
@@ -12,6 +12,7 @@ function readOfflineAccount(): AuthSession | null {
 export const useAuth = () => {
   const [session, setSession] = useState<AuthSession | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [offline, setOffline] = useState(() => !navigator.onLine)
   const [error, setError] = useState<string | null>(null)
   const channel = useRef<BroadcastChannel | null>(null)
   const generation = useRef(0)
@@ -30,26 +31,44 @@ export const useAuth = () => {
       const version = ++generation.current
       try {
         const next = await fetchSession()
-        if (generation.current === version) accept(next.user)
-      } catch {
+        if (generation.current === version) {
+          setOffline(false)
+          accept(next.user)
+        }
+      } catch (cause) {
+        if (generation.current !== version) return
+        const unavailable = !navigator.onLine ||
+          (window.electronAPI?.isElectron && (!(cause instanceof ApiError) || cause.status >= 500))
         // Offline display identity only; the server still checks live credentials on every request.
-        if (generation.current === version && !navigator.onLine) accept(readOfflineAccount())
+        if (unavailable) {
+          setOffline(true)
+          accept(readOfflineAccount())
+        } else {
+          setOffline(false)
+          if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) accept(null)
+        }
       } finally {
         if (generation.current === version) setIsLoading(false)
       }
     }
+    const disconnected = () => setOffline(true)
     const visible = () => { if (!document.hidden) void bootstrap() }
     if (typeof BroadcastChannel !== 'undefined') {
       channel.current = new BroadcastChannel(SESSION_CHANGE)
-      channel.current.onmessage = () => void bootstrap()
+      channel.current.onmessage = () => {
+        acceptAccessToken()
+        void bootstrap()
+      }
     }
     window.addEventListener(SESSION_CHANGE, bootstrap)
+    window.addEventListener('offline', disconnected)
     window.addEventListener('online', bootstrap)
     document.addEventListener('visibilitychange', visible)
     void bootstrap()
     return () => {
       ++generation.current
       window.removeEventListener(SESSION_CHANGE, bootstrap)
+      window.removeEventListener('offline', disconnected)
       window.removeEventListener('online', bootstrap)
       document.removeEventListener('visibilitychange', visible)
       channel.current?.close()
@@ -57,8 +76,17 @@ export const useAuth = () => {
     }
   }, [])
 
+  useEffect(() => {
+    if (!offline || !window.electronAPI?.isElectron) return
+    const timer = window.setInterval(() => {
+      if (navigator.onLine && !document.hidden) window.dispatchEvent(new Event(SESSION_CHANGE))
+    }, 15_000)
+    return () => window.clearInterval(timer)
+  }, [offline])
+
   function acceptLocal(next: AuthSession | null) {
     ++generation.current
+    setOffline(false)
     accept(next)
     setIsLoading(false)
     setError(null)
@@ -87,6 +115,7 @@ export const useAuth = () => {
   return {
     session,
     isLoading,
+    offline,
     error,
     setError,
     login: handleLogin,

@@ -3,7 +3,7 @@ import { customStudy, Kernel, loadKernel, nativeStudy } from './kernel'
 import { isBar, readFrame, type Bar, type Frame, type LiveRequest, type Snapshot, type Study, type StudyPacket, type WorkerReply } from './protocol'
 import { SharedWriter } from './ring'
 
-type Start = { request: LiveRequest; base: string; wasm: string; buffer?: SharedArrayBuffer }
+type Start = { request: LiveRequest; base: string; wasm: string; buffer?: SharedArrayBuffer; access?: string | null }
 const emit = (message: WorkerReply, transfer: Transferable[] = []) => self.postMessage(message, { transfer })
 const BACKLOG = 4096
 
@@ -18,7 +18,7 @@ self.onmessage = ({ data }: MessageEvent<Start>) => {
   void run(data).catch(() => emit({ type: 'status', status: 'snapshot' }))
 }
 
-async function run({ request, base, wasm, buffer }: Start) {
+async function run({ request, base, wasm, buffer, access }: Start) {
   const studies = request.studies.filter(nativeStudy)
   const engine = await loadKernel(wasm)
   const stride = 6 + studies.length * 3
@@ -39,8 +39,9 @@ async function run({ request, base, wasm, buffer }: Start) {
   let studyGeneration = 0
   let awaitingSession = false
   let lastRenewal = -Infinity
-  self.onmessage = ({ data }: MessageEvent<{ type: string }>) => {
+  self.onmessage = ({ data }: MessageEvent<{ type: string; access?: string | null }>) => {
     if (data.type === 'study-session-ready' && awaitingSession) {
+      access = data.access
       awaitingSession = false
       restartStudies()
     }
@@ -57,9 +58,12 @@ async function run({ request, base, wasm, buffer }: Start) {
     if (request.owner) args.set('owner', request.owner)
     const socket = websocket(base, '/api/v1/market/study-stream', args)
     customSockets.push(socket)
-    socket.onopen = () => socket.send(JSON.stringify({
-      indicator_id: study.manifest.indicator_id, instance_id: study.id, params: study.params,
-    }))
+    socket.onopen = () => {
+      if (access) socket.send(new TextEncoder().encode(JSON.stringify({ type: 'AUTH', token: access })))
+      socket.send(JSON.stringify({
+        indicator_id: study.manifest.indicator_id, instance_id: study.id, params: study.params,
+      }))
+    }
     socket.onmessage = ({ data }) => {
       if (generation !== studyGeneration || typeof data !== 'string') return
       try {

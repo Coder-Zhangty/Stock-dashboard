@@ -2,6 +2,8 @@ import { chartPeriods } from '../dashboard/chartPeriods'
 import { parseWorkspaceSymbol, type WorkspaceSymbol } from '../dashboard/workspacePreferences'
 import type { WorkspacePanel } from '../dashboard/components/WorkspaceSidebar'
 import type { IndicatorPreferences } from '../../types/indicator'
+import type { ArtworkHint } from '../dashboard/instrumentArtwork'
+import { MODULES, type EventRow, type Module } from '../researchCenter/contracts'
 
 export type Page = {
   view: 'chart' | 'screener' | 'detail'
@@ -11,7 +13,8 @@ export type Page = {
   screenerTab?: 'watchlist' | 'scan'
   initialPanel?: WorkspacePanel
   initialKnowledge?: boolean
-  chartRequest?: { period?: string; indicators?: IndicatorPreferences; alert?: { timestamp: number; event?: string } }
+  initialResearch?: Module
+  chartRequest?: { period?: string; indicators?: IndicatorPreferences; alert?: { timestamp: number; event?: string }; researchEvent?: EventRow }
 }
 
 export type DesktopTab = {
@@ -24,7 +27,7 @@ export type DesktopTab = {
   group?: number
 }
 
-export type TabQuote = { price?: number; change?: number; layout?: string }
+export type TabQuote = ArtworkHint & { price?: number; change?: number; layout?: string }
 
 export type DesktopTabs = { active: string; items: DesktopTab[] }
 export const MAX_TABS = 12
@@ -71,10 +74,10 @@ export function readTabs(entry?: { page: Page; chatOpen: boolean }, native?: Des
         continue
       }
       const { stock, view, period, screenerTab, initialPanel } = tab.page ?? {}
-      if (!['chart', 'screener', 'detail'].includes(view) || !['CN', 'US', 'HK', 'CRYPTO'].includes(stock?.market) ||
+      if (!['chart', 'screener', 'detail'].includes(view) || !['CN', 'US', 'HK', 'CRYPTO', 'FUTU'].includes(stock?.market) ||
         typeof stock?.code !== 'string') continue
       const symbol = parseWorkspaceSymbol(stock.code, stock.market)
-      if (!symbol || view === 'detail' && (symbol.market === 'CRYPTO' || symbol.expression)) continue
+      if (!symbol || view === 'detail' && (symbol.market === 'CRYPTO' || symbol.market === 'FUTU' || symbol.expression)) continue
       const restored: DesktopTab = {
         id: tab.id, pinned: tab.pinned === true ? true : undefined,
         group: view === 'chart' && Number.isInteger(tab.group) && GROUP_COLORS[tab.group] ? tab.group : undefined,
@@ -141,19 +144,21 @@ export function pageLink(page: Page | null) {
 }
 
 export function pageForLink(url: URL): Page | null | undefined {
-  if (url.origin !== location.origin || url.pathname !== '/' || url.searchParams.get('desktop') !== '1') return undefined
+  if (url.origin !== location.origin || url.pathname !== '/') return undefined
   const view = url.searchParams.get('view')
   const market = url.searchParams.get('market')
   const code = url.searchParams.get('symbol')
-  if (!view && !code) return null
+  if (!view && !code) return url.searchParams.get('desktop') === '1' ? null : undefined
   if ((view !== 'chart' && view !== 'screener' && view !== 'detail') ||
-    (market !== 'US' && market !== 'CN' && market !== 'HK' && market !== 'CRYPTO') || !code) return undefined
+    (market !== 'US' && market !== 'CN' && market !== 'HK' && market !== 'CRYPTO' && market !== 'FUTU') || !code) return undefined
   const stock = parseWorkspaceSymbol(code, market)
-  if (!stock || (view === 'detail' && (market === 'CRYPTO' || stock.expression))) return undefined
+  if (!stock || (view === 'detail' && (market === 'CRYPTO' || market === 'FUTU' || stock.expression))) return undefined
   const period = url.searchParams.get('period')
   const list = url.searchParams.get('list')
   const panel = url.searchParams.get('panel')
+  const research = url.searchParams.get('research')
   return { view, stock, period: period && chartPeriods(stock, true).includes(period) ? period : undefined,
     screenerTab: list === 'watchlist' || list === 'scan' ? list : undefined,
-    initialPanel: panel === 'news' || panel === 'alerts' ? panel : undefined }
+    initialPanel: panel === 'news' || panel === 'alerts' ? panel : undefined,
+    initialResearch: view === 'chart' ? MODULES.find((item) => item === research) : undefined }
 }

@@ -2,6 +2,7 @@ import { Activity, useEffect, useRef, useState, type CSSProperties, type Dispatc
 import { Bot, ChartCandlestick, ChevronDown, CircleHelp, ClipboardPaste, Ellipsis, ListFilter, Minus, PanelsTopLeft, Plus, Settings, UserRound, X } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { clearLocalLayout, copyLocalLayout, readWorkspacePreferences } from '../dashboard/workspacePreferences'
+import InstrumentIcon from '../dashboard/components/InstrumentIcon'
 import DesktopHome from './DesktopHome'
 import type { SettingsPage } from '../../components/settings/SettingsDrawer'
 import { useAppearance } from '../../contexts/AppearanceContext'
@@ -23,7 +24,7 @@ type TabActions = {
 }
 
 export default function DesktopShell({ tabs, setTabs, zoom, preferences, changePreferences, flush, canReopen,
-  onOpenSettings, accountName, renderPage, renderNotice }: {
+  onOpenSettings, accountName, offline, renderPage, renderNotice }: {
   tabs: DesktopTabs
   setTabs: Dispatch<SetStateAction<DesktopTabs>>
   zoom: number
@@ -33,6 +34,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
   canReopen: boolean
   onOpenSettings: (page: SettingsPage) => void
   accountName?: string
+  offline: boolean
   renderPage: (tab: DesktopTab & { page: Page }, actions: TabActions) => ReactNode
   renderNotice: (open: (page: Page) => void) => ReactNode
 }) {
@@ -365,11 +367,12 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
                     setContext({ id: tab.id, left: box.left, top: box.bottom })
                   }
                 }}>
-                {tab.pinned ? <span className="desktop-tab-icon" aria-hidden="true"><Icon size={13} /></span> :
+                 {tab.pinned ? tab.page?.view === 'chart' ? <InstrumentIcon symbol={tab.page.stock} {...tab.quote} size={18} eager /> :
+                   <span className="desktop-tab-icon" aria-hidden="true"><Icon size={13} /></span> :
                   tab.page?.view !== 'chart' ? <span className="desktop-tab-label">{title(tab)}</span> :
                     preferences.title.filter((part) => part.enabled).map(({ id }) => {
                       const { price, change, layout } = tab.quote ?? {}
-                      if (id === 'logo') return <span className="desktop-tab-icon" key={id}><Icon size={13} /></span>
+                       if (id === 'logo' && tab.page) return <InstrumentIcon key={id} symbol={tab.page.stock} {...tab.quote} size={18} eager />
                       if (id === 'symbol') return <span className="desktop-tab-label" key={id}>{title(tab)}</span>
                       if (id === 'layout') return layout && <span className="desktop-tab-layout" key={id}>{layout}</span>
                       if (id === 'price') return price !== undefined && <span className="desktop-tab-price" key={id}>
@@ -393,6 +396,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
         }} onDrop={(event) => {
           if (acceptsDrag(event.dataTransfer)) { event.preventDefault(); drop(event.dataTransfer, tabs.items.at(-1)?.id) }
         }} />
+        {offline && <span className="desktop-connection-status" role="status">{t('desktop.offline')}</span>}
         <button type="button" className="desktop-chrome-button desktop-chrome-screener" aria-label={t('workspace.screener')}
           title={t('workspace.screener')} onClick={() => {
             const existing = tabs.items.find((tab) => tab.page?.view === 'screener' && !tab.page.screenerTab)
@@ -452,7 +456,8 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
               ? { ...prior, page: { ...prior.page, period } } : prior),
             setChatOpen: (chatOpen) => update(tab.id, (prior) => ({ ...prior, chatOpen })),
             setQuote: (quote) => update(tab.id, (prior) => prior.quote?.price === quote?.price && prior.quote?.change === quote?.change &&
-              prior.quote?.layout === quote?.layout
+               prior.quote?.layout === quote?.layout && prior.quote?.kind === quote?.kind && prior.quote?.venue === quote?.venue &&
+               prior.quote?.iconUrl === quote?.iconUrl && prior.quote?.underlyingCode === quote?.underlyingCode
               ? prior : { ...prior, quote }),
             openHome,
             openPrimary: () => openPrimary(),

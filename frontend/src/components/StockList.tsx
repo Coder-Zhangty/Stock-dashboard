@@ -2,6 +2,8 @@ import type { StockQuote } from '../types'
 import { ArrowDown, ArrowUp, ArrowUpDown, SearchX, Star } from 'lucide-react'
 import { useI18n } from '../i18n/I18nProvider'
 import { SkeletonTable } from './common/Skeleton'
+import InstrumentIcon from '../features/dashboard/components/InstrumentIcon'
+import { toWorkspaceMarket } from '../features/dashboard/workspacePreferences'
 
 interface Props {
   data: StockQuote[]
@@ -84,8 +86,8 @@ export default function StockList({ data, loading, loadingMore, expandedColumns 
               >
                 <td>
                   <button type="button" className="terminal-symbol" onClick={(event) => { event.stopPropagation(); onSelect(stock.code) }}>
-                    <strong title={stock.name}>{stock.name}</strong>
-                    <span>{stock.code}</span>
+                     <InstrumentIcon symbol={{ code: stock.code, market: stock.market === 'CRYPTO' ? 'CRYPTO' : toWorkspaceMarket(stock.market) }} venue={stock.market} />
+                     <span className="terminal-symbol-label"><strong title={stock.name}>{stock.name}</strong><small>{stock.code}</small></span>
                   </button>
                 </td>
                 <td className="terminal-stock-price">{price > 0 ? price.toFixed(2) : '—'}</td>

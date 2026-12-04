@@ -13,6 +13,14 @@
 
 设置 `REALTIME_EQUITY_WS=wss://…`、`REALTIME_EQUITY_BEARER`、`REALTIME_EQUITY_MARKETS=CN,HK,US`。仅连接运维配置的受信任上游；后端用 Bearer 鉴权，浏览器不接触凭据。后端发送 `{type:"subscribe",symbol,market,timeframe,count,adjustment:"unadjusted"}`，转接器先返回 `{type:"snapshot",symbol,market,timeframe,adjustment,seq,forming,bars}`，之后发送 `{type:"bar",seq,closed,bar}` 或不占序列的 `heartbeat`。`bar` 是 `[开盘UTC毫秒,O,H,L,C,V]`，`forming` 是最后一根未收盘的时间戳或 `null`；成交量统一为股，价格不复权。分时以交易所的实际开盘、午休及提前收市时间分桶，日线用 UTC 午夜日期标签。转接器负责提供交易所级的同源历史与增量，不发送空档补造柱。复权图仍使用快照通路。
 
+### 富途 Web API（可选）
+
+在私有部署中，可设置 `FUTU_OAUTH_FILE` 指向后端可写的持久化目录内的文件（例如容器中的 `/app/data/.futu-quote`），并用 `FUTU_QUOTE_MARKETS=HK,US` 选择待验证的市场。`CN` 单独按部署地和账号权限验证后开通。已有授权行情转接器覆盖的市场优先使用原转接器。
+
+在运行后端的环境（Docker 中从容器内，或在 `backend/` 下）执行 `python -m scripts.authorize_futu`。从自己的浏览器打开终端给出的富途链接，只授予 `quote:read`。授权后将浏览器地址栏里的完整 `http://localhost:60355/callback?...` 粘贴回同一终端的隐藏输入框；不需要开设公开回调服务，本地回调页可以无法打开。刷新令牌在持久化文件中加密保存，访问令牌仅保留在后端进程。富途撤销授权或刷新令牌过期后重新执行此命令。保存成功后刷新网页即可重新读取能力。
+
+富途使用同源 REST 与 WebSocket K 线，提供不复权、常规时段的 `5m`、`15m`、`30m`、`1H`、`1D`。没有明确的收盘帧时，由同源 REST 确认收盘；无权限、复权或尚未配置时沿用快照模式。启用市场仅代表本机配置，真实订阅、时效和允许的展示范围以账号及市场授权为准。
+
 ### 线协议
 
 | 接口 | 数据 |
@@ -64,3 +72,9 @@ npm run build
 - 压测夹具：200 个并发订阅执行实际沙箱，22 秒内完成 3,723 次计算，4 个子进程，最小重算间隔 500.0 ms，进程 RSS 峰值 326.5 MiB，采样 CPU 约 1.60 核，结束无遗留等待者或子进程。
 - 回归：后端 135 项（含真实 PostgreSQL 集成项）、前端 52 项测试与 Vite 生产构建通过，Rust 格式和 Clippy 检查通过。真实 Python 编码生成的 128 个二进制帧逐个在 Windows 原生 ABI 中无损解码。原离线／虚拟 Passkey 与知识库／FactSheet／研报页面的浏览器回归通过。
 - 四分屏夹具最终通过：60 秒、每屏 15 指标，实测 100.02 帧/秒、rAF 中位数 60.01 FPS、10 个主线程长任务；600 秒模拟后台期间 0 次行情绘制，四窗格最慢 33.8 ms 完成行情及指标提交。恢复时网关序列 66048，四窗格提交序列 66049–66052。另用每秒收盘一次的高密度夹具验证 32 秒积压，最慢 68.6 ms。此验收使用无头 Chromium 的 visibility 事件模拟；物理设备切后台及桌面系统休眠未验收。
+### 富途多品种市场数据
+
+- 实时报价：图表右栏和自选共享同一个上游 `quote` WebSocket；未获推送的标的约每 3 秒请求同源快照。REST 共用进程级预算和富途 `Retry-After` 退避，详情按页请求。
+- 品种：保留富途目录的完整 `市场.代码`（含主连后缀大小写），支持其他市场、指数、基金、期权、期货、外汇、数字货币、窝轮和事件合约；具体可显示的数据由账号实际行情权限决定。扩展品种的主图 K 线当前约每 5 秒读富途快照，港美股原有 K 线流仍走独立推送。
+- 数据分组：完整行情快照、交易时段、盘口、逐笔、分时；期权到期日、链及波动率；关联期货与合约规格；事件类别到合约；公司、财务、估值、持仓、分红、拆合股、回购、研究评级、资金流、筹码及 ETF 数据。不是所有富途行情接口都已映射，尚未提供跨市场筛选、IPO 和宏观等全市场数据页。
+- 官方资料：[行情能力总览](https://open.futunn.com/zh-cn/api/quote/overview)、[查询限频](https://open.futunn.com/zh-cn/api/overview/rate-limit)、[行情推送](https://open.futunn.com/zh-cn/api/quote/push/subscribe)。正式桌面版与网页共用服务器端的富途只读授权。

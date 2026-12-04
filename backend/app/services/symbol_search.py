@@ -87,10 +87,11 @@ class SymbolSuggestion:
     market: Market
     exchange: str | None = None
     aliases: tuple[str, ...] = ()
+    kind: str = "STOCK"
 
 
 def _symbol(market: Market, code: str, name: str, exchange: str | None = None,
-            aliases: tuple[str, ...] = ()) -> SymbolSuggestion | None:
+            aliases: tuple[str, ...] = (), kind: str = "STOCK") -> SymbolSuggestion | None:
     if not isinstance(code, str) or not isinstance(name, str):
         return None
     code = code.strip().upper()
@@ -102,11 +103,17 @@ def _symbol(market: Market, code: str, name: str, exchange: str | None = None,
         return None
     if market == "CRYPTO":
         exchange = exchange or ("Binance" if code.endswith("-USDT") else "Coinbase")
+        kind = "CRYPTO"
     elif market == "HK":
         exchange = "HKEX"
+    elif market == "US" and code in US_INDICES:
+        kind = "IDX"
+    if kind == "STOCK" and ("ETF" in name.upper() or name.endswith("REIT")):
+        kind = "ETF"
     alias_code = code.partition("-")[0] if market == "CRYPTO" else code
     return SymbolSuggestion(code, name.strip() or code, market, exchange,
-                            ALIASES.get((market, alias_code), ()) + tuple(alias for alias in aliases if isinstance(alias, str) and alias))
+                            ALIASES.get((market, alias_code), ()) + tuple(alias for alias in aliases if isinstance(alias, str) and alias),
+                            kind)
 
 
 _featured = {
@@ -144,7 +151,7 @@ def _parse_hkex(content: bytes) -> list[SymbolSuggestion]:
         return [
             row for code, name, category in sheet.iter_rows(min_row=4, max_col=3, values_only=True)
             if code and name and category in {"Equity", "Exchange Traded Products", "Real Estate Investment Trusts"}
-            and (row := _symbol("HK", str(code), name))
+            and (row := _symbol("HK", str(code), name, kind="STOCK" if category == "Equity" else "ETF"))
         ]
     finally:
         workbook.close()
@@ -162,7 +169,8 @@ async def _nasdaq(client: httpx.AsyncClient) -> list[SymbolSuggestion]:
     return [
         row for item in csv.DictReader(reply.text.splitlines(), delimiter="|")
         if item["Test Issue"] == "N" and (row := _symbol(
-            "US", item["Symbol"], item["Security Name"], EXCHANGES.get(item["Listing Exchange"])
+            "US", item["Symbol"], item["Security Name"], EXCHANGES.get(item["Listing Exchange"]),
+            kind="ETF" if item.get("ETF") == "Y" else "STOCK",
         ))
     ]
 

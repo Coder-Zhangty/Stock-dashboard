@@ -165,12 +165,13 @@ def test_native_device_tokens_pairing_revoke_and_platform_bound_push(app, monkey
     assert client.put(path, headers=bearer, json={"channel": "FCM", "token": "fixture-token"}).status_code == 422
     assert client.put(path, headers=bearer, json={"channel": "APNS", "token": "fixture-token"}).status_code == 204
     assert alert_routing.heartbeat(session_account(session_id), "mobile-fixture", True, None) is False
+    devices = web.get("/api/auth/devices").json()
+    assert next(row for row in devices if row["id"] == session_id)["platform"] == "IOS"
     refresh = {"refresh_token": tokens["refresh_token"]}
     assert client.post("/api/auth/refresh", headers=HEADERS, json=refresh).json()["tokens"]["refresh_token"] != refresh["refresh_token"]
     assert client.post("/api/auth/refresh", headers=HEADERS, json=refresh).status_code == 401
-    devices = web.get("/api/auth/devices").json()
-    assert next(row for row in devices if row["id"] == session_id)["platform"] == "IOS"
-    assert web.delete(f"/api/auth/devices/{session_id}", headers=HEADERS).status_code == 204
+    assert all(row["id"] != session_id for row in web.get("/api/auth/devices").json())
+    assert web.get("/api/auth/me").is_success
     assert client.get("/api/v1/sync/pull", headers=bearer).status_code == 401
 
 

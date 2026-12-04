@@ -4,13 +4,12 @@ from __future__ import annotations
 import asyncio
 import math
 from datetime import datetime, timezone
-from functools import lru_cache
 
 import numpy as np
 
 from app.schemas.indicator import IndicatorCalculation, IndicatorCatalogItem, IndicatorInput, IndicatorManifest, IndicatorPayload, PlotPayload, PlotSpec
 from app.schemas.market_series import StandardOHLCV
-from app.services import indicator_financials, indicator_libraries, indicator_structures, indicator_tradingview, ta
+from app.services import indicator_financials, indicator_libraries, indicator_structures, indicator_tradingview, institutional_indicators, ta
 from app.services.indicator_catalog import frame_for
 from app.services.indicator_clock import DAY_MS, MINUTES, TIMEFRAME_ORDER, align_confirmed, bar_bounds, confirmed_bars, containing_bar, missing_open
 from app.services.market_gateway import load_series, series_markets
@@ -106,12 +105,17 @@ for key, entry in tuple(REGISTRY.items()):
                                             "description_en": entry.name_en, "has_signals": key == "ma_cross"})
 REGISTRY.update({key: item.manifest for key, item in STUDIES.items()})
 REGISTRY.update({item.indicator_id: item for item in indicator_financials.manifests()})
+EXTERNAL_STUDIES = {item.indicator_id: item for item in institutional_indicators.manifests()}
 
 
-@lru_cache(maxsize=1)
+def manifest_for(indicator_id):
+    entry = REGISTRY.get(indicator_id) or EXTERNAL_STUDIES.get(indicator_id)
+    return entry if entry and institutional_indicators.enabled(entry) else None
+
+
 def catalog():
     return [IndicatorCatalogItem(**entry.model_dump(), name_zh=entry.name, inputs_schema=entry.inputs)
-            for entry in REGISTRY.values()]
+            for entry in (*REGISTRY.values(), *EXTERNAL_STUDIES.values()) if institutional_indicators.enabled(entry)]
 
 
 def validate_params(entry: IndicatorManifest, supplied: dict) -> dict:
@@ -265,9 +269,15 @@ def serialize_payload(entry: IndicatorManifest, timestamps: list[int], computed:
 
 
 async def calculate(request: IndicatorCalculation, *, base=None, as_of=None) -> IndicatorPayload:
-    entry = REGISTRY[request.indicator_id]
+    entry = manifest_for(request.indicator_id)
+    if entry is None:
+        raise ValueError("Unknown indicator")
     p = validate_params(entry, request.params)
     options = {"adjustment": request.adjustment} if request.adjustment else {}
+    if entry.category in {"Macro & EDB", "Sentiment"}:
+        if base is None:
+            base = await load_series(request.symbol, request.market, request.timeframe, request.count, **options)
+        return await institutional_indicators.readings(entry, base, as_of, p)
     if entry.category == "Financials":
         if request.market not in entry.markets or request.timeframe not in entry.timeframes:
             raise ValueError("This financial indicator is unavailable for this market or timeframe")
@@ -318,7 +328,7 @@ async def calculate(request: IndicatorCalculation, *, base=None, as_of=None) -> 
 def evaluate_series(entry, history, params, *, as_of=None):
     if entry.needs_volume and history.volume_unit in {"none", "provider"}:
         raise ValueError("This indicator requires a known volume unit")
-    if entry.category == "Financials" or entry.indicator_id in {"confirmed_mtf", "intrabar_mtf"}:
+    if entry.category in {"Financials", "Macro & EDB", "Sentiment"} or entry.indicator_id in {"confirmed_mtf", "intrabar_mtf"}:
         raise ValueError("This indicator requires server-fetched data")
     if not history.bars:
         return serialize_payload(entry, [], {}, params)

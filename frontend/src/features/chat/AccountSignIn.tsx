@@ -1,12 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Eye, EyeOff, KeyRound } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { ArrowUpRight, CircleAlert, CircleCheck, Eye, EyeOff, Hash, KeyRound, LockKeyhole, Mail, Monitor, Phone, UserRound } from 'lucide-react'
+import { AccountCard, AccountHeading } from '../../components/auth/AccountCard'
+import { HumanVerificationField, type HumanVerificationFieldHandle } from '../../components/auth/HumanVerificationField'
 import { useI18n } from '../../i18n/I18nProvider'
-import { toErrorMessage } from '../../services/api'
-import { confirmSignInCode, login, register, sendSignInCode, signInMethods, startOAuth, supportsPasskeys, usePasskey, type CodeChannel, type SignInMethods } from '../../services/auth'
+import { ApiError, toErrorMessage } from '../../services/api'
+import { confirmSignInCode, fetchSession, login, passwordAppearedInBreach, register, sendSignInCode, signInMethods, startOAuth,
+  supportsPasskeys, usePasskey, type CodeChannel, type SignInMethods } from '../../services/auth'
 import type { AuthSession } from '../../types/auth'
 
-export default function AccountSignIn({ onSession }: { onSession?: (session: AuthSession) => void }) {
+export default function AccountSignIn({ onSession, desktopApproval = false }: {
+  onSession?: (session: AuthSession) => void
+  desktopApproval?: boolean
+}) {
   const { t } = useI18n()
+  const heading = useId()
   const [mode, setMode] = useState<'password' | 'register' | CodeChannel>('password')
   const [target, setTarget] = useState('')
   const [password, setPassword] = useState('')
@@ -18,9 +25,22 @@ export default function AccountSignIn({ onSession }: { onSession?: (session: Aut
   const [showPassword, setShowPassword] = useState(false)
   const [methodsError, setMethodsError] = useState(false)
   const [refreshMethods, setRefreshMethods] = useState(0)
-  const [notice, setNotice] = useState('')
+  const [captcha, setCaptcha] = useState('')
+  const challenge = useRef<HumanVerificationFieldHandle>(null)
+  const codeInput = useRef<HTMLInputElement>(null)
+  const entry = useRef<HTMLDivElement>(null)
   const [error, setError] = useState(() => new URLSearchParams(location.search).get('auth_error') ?? '')
+  const registering = mode === 'register'
   const codeMode = mode === 'email' || mode === 'sms'
+  const siteKey = methods?.turnstile_site_key
+  const secureRegister = registering && !!siteKey
+  const usesCode = secureRegister || codeMode
+  const codeSent = usesCode && !!sent && sent === target.trim()
+  const requiresChallenge = !!siteKey && (secureRegister || codeMode && !codeSent)
+  const challengeAction = secureRegister && codeSent ? 'register' : 'send-code'
+  const minPasswordLength = secureRegister ? 15 : registering ? 8 : 1
+  const desktop = window.electronAPI?.account
+  const canUsePasskey = methods?.passkey && supportsPasskeys()
 
   useEffect(() => {
     let active = true
@@ -29,86 +49,163 @@ export default function AccountSignIn({ onSession }: { onSession?: (session: Aut
     return () => { active = false }
   }, [refreshMethods])
 
+  useEffect(() => {
+    if (codeSent && !busy) codeInput.current?.focus()
+  }, [codeSent, busy])
+
+  useEffect(() => {
+    entry.current?.querySelector('.account-heading')?.scrollIntoView?.({ block: 'nearest' })
+  }, [mode])
+
+  function complete(session: AuthSession) {
+    if (onSession) onSession(session)
+    else window.location.reload()
+  }
+
   async function run(task: () => Promise<void>) {
     if (busy) return
     setBusy(true)
     setError('')
-    setNotice('')
-    try { await task() } catch (cause) { setError(toErrorMessage(cause)) } finally { setBusy(false) }
+    try {
+      await task()
+    } catch (cause) {
+      const message = toErrorMessage(cause)
+      if (message === 'Invalid email or password.') setError(t('account.invalidCredentials'))
+      else if (message === 'Invalid or expired verification code.') setError(t('account.invalidCode'))
+      else if (message === 'Email already registered.') setError(t('account.emailRegistered'))
+      else if (cause instanceof ApiError && cause.status === 429) setError(t('account.tooManyRequests'))
+      else setError(message)
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function submit(event: FormEvent) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const address = target.trim()
     void run(async () => {
-      if ((mode === 'email' || mode === 'sms') && sent !== target) {
-        await sendSignInCode(mode, target)
-        setCode('')
-        setSent(target)
-        setNotice(t('cloud.codeSent'))
-        return
+      try {
+        if (usesCode && !codeSent) {
+          await sendSignInCode(mode === 'sms' ? 'sms' : 'email', address, captcha, secureRegister ? 'register' : 'login')
+          setCode('')
+          setSent(address)
+          return
+        }
+        if (secureRegister && await passwordAppearedInBreach(password)) throw new Error(t('account.breachedPassword'))
+        const session = registering ? await register({ name, email: address, password, captcha_token: captcha, code })
+          : codeMode ? await confirmSignInCode(mode, address, code) : await login({ email: address, password })
+        complete(session)
+      } finally {
+        setCaptcha('')
+        challenge.current?.reset()
       }
-      const session = mode === 'register' ? await register({ name, email: target, password })
-        : mode === 'email' || mode === 'sms' ? await confirmSignInCode(mode, target, code)
-          : await login({ email: target, password })
-      if (onSession) onSession(session)
-      else window.location.reload()
     })
+  }
+
+  function resetCode() {
+    setSent('')
+    setCode('')
+    setCaptcha('')
+    challenge.current?.reset()
   }
 
   function choose(next: typeof mode) {
     if (mode === 'sms' || next === 'sms') setTarget('')
     setMode(next)
     setError('')
-    setNotice('')
-    setSent('')
-    setCode('')
     setPassword('')
     setShowPassword(false)
+    resetCode()
   }
 
-  return <div className="chat-panel account-sign-in">
-    <form onSubmit={submit} className="account-sign-in-form">
-      <h3>{t(mode === 'register' ? 'account.create' : 'cloud.signIn')}</h3>
-      <p>{t('cloud.signInHint')}</p>
-      {mode !== 'register' && (methods?.email_code || methods?.sms_code) && <div className="account-sign-in-actions" role="group" aria-label={t('account.security')}>
-        <button type="button" disabled={busy} aria-pressed={mode === 'password'} onClick={() => choose('password')}>{t('cloud.passwordMode')}</button>
-        {methods.email_code && <button type="button" disabled={busy} aria-pressed={mode === 'email'} onClick={() => choose('email')}>{t('cloud.emailCode')}</button>}
-        {methods.sms_code && <button type="button" disabled={busy} aria-pressed={mode === 'sms'} onClick={() => choose('sms')}>{t('cloud.smsCode')}</button>}
-      </div>}
-      {error && <p className="studio-error" role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-      {mode === 'register' && <label>{t('cloud.name')}<input required value={name} maxLength={80} autoComplete="name" onChange={(event) => setName(event.target.value)} /></label>}
-      <label>{t(mode === 'sms' ? 'cloud.phone' : 'cloud.email')}<input required type={mode === 'sms' ? 'tel' : 'email'}
-        autoComplete={mode === 'sms' ? 'tel' : 'email'} value={target} onChange={(event) => setTarget(event.target.value)} /></label>
-      {!codeMode && <div className="account-password"><label>{t('cloud.password')}<input required type={showPassword ? 'text' : 'password'} minLength={mode === 'register' ? 8 : 1}
-        autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password}
-        onChange={(event) => setPassword(event.target.value)} /></label>
-        <button type="button" aria-label={t(showPassword ? 'account.hidePassword' : 'account.showPassword')}
-          onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>
-      </div>}
-      {codeMode && sent === target && !!target && <label>{t('cloud.code')}<input required inputMode="numeric" maxLength={6}
-        pattern="[0-9]{6}" value={code} autoComplete="one-time-code" onChange={(event) => setCode(event.target.value)} /></label>}
-      <button className="account-sign-in-primary" type="submit" disabled={busy}>
-        {t(busy ? 'studio.running' : mode === 'register' ? 'cloud.register' : codeMode && sent !== target ? 'cloud.sendCode' : 'cloud.signIn')}
-      </button>
-      {codeMode && sent === target && !!target && <button type="button" disabled={busy} onClick={() => {
-        void run(async () => { await sendSignInCode(mode, target); setCode(''); setNotice(t('cloud.codeSent')) })
-      }}>{t('cloud.sendCode')}</button>}
-      {mode !== 'register' && (methods?.passkey && supportsPasskeys() || !!methods?.oauth.length) && <div className="account-sign-in-actions account-alternative">
-        {methods?.passkey && supportsPasskeys() && <button type="button" disabled={busy} onClick={() => void run(async () => {
-          const session = await usePasskey('login')
-          if (session && onSession) onSession(session)
-          else if (session) window.location.reload()
-        })}><KeyRound size={15} />{t('cloud.passkey')}</button>}
-        {methods.oauth.map((provider) => <button type="button" disabled={busy} key={provider}
-          onClick={() => void run(() => startOAuth(provider))}>{t(`cloud.oauth.${provider}`)}</button>)}
-      </div>}
-      {mode !== 'register' && methodsError && <button type="button" onClick={() => {
-        setMethodsError(false)
-        setRefreshMethods((value) => value + 1)
-      }}>{t('account.retryMethods')}</button>}
-      <button type="button" className="account-switch-mode" disabled={busy}
-        onClick={() => choose(mode === 'register' ? 'password' : 'register')}>{t(mode === 'register' ? 'account.backToSignIn' : 'account.create')}</button>
-    </form>
+  const retryMethods = <button type="button" className="account-secondary" onClick={() => {
+    setMethodsError(false)
+    setRefreshMethods((value) => value + 1)
+  }}>{t('account.retryMethods')}</button>
+  const errorMessage = error && <p className="account-message" role="alert"><CircleAlert size={15} aria-hidden="true" />{error}</p>
+  const browserSignIn = !!desktop && methods?.desktop_pkce
+  const TargetIcon = mode === 'sms' ? Phone : Mail
+
+  return <div className="account-entry" ref={entry}>
+    <AccountCard label={heading} footer={t('account.devicePrivacy')}>
+      <AccountHeading id={heading} page={desktopApproval} title={t(registering ? 'account.create' : 'cloud.signIn')}
+        description={t(browserSignIn ? 'account.browserSignInHint' : desktopApproval ? 'account.signInToApprove'
+          : registering ? 'account.registerHint' : 'cloud.signInHint')} />
+      {desktop && !methods ? <div className="account-form">
+        {methodsError ? retryMethods : <p className="account-note" role="status">{t('chat.loading')}</p>}
+      </div> : browserSignIn ? <div className="account-form" aria-busy={busy}>
+        <div className="account-device"><Monitor size={23} aria-hidden="true" /><div><strong>Windows</strong>
+          <span className="account-note">{t('account.returnToApp')}</span></div></div>
+        {errorMessage}
+        <button type="button" className="account-primary" disabled={busy} onClick={() => void run(async () => {
+          const result = await desktop('sign-in')
+          if (!result.ok) throw new Error(result.error || t('account.browserSignInFailed'))
+          const { user } = await fetchSession()
+          if (!user) throw new Error(t('account.browserSignInFailed'))
+          complete(user)
+        })}>{t(busy ? 'account.waitingForBrowser' : 'account.browserSignIn')}<ArrowUpRight size={17} aria-hidden="true" /></button>
+      </div> : <form onSubmit={submit} className="account-form" aria-busy={busy}>
+        {!registering && (methods?.email_code || methods?.sms_code) && <div className="account-methods" role="group" aria-label={t('account.security')}>
+          <button type="button" disabled={busy} aria-pressed={mode === 'password'} onClick={() => choose('password')}>{t('cloud.passwordMode')}</button>
+          {methods.email_code && <button type="button" disabled={busy} aria-pressed={mode === 'email'} onClick={() => choose('email')}>{t('cloud.emailCode')}</button>}
+          {methods.sms_code && <button type="button" disabled={busy} aria-pressed={mode === 'sms'} onClick={() => choose('sms')}>{t('cloud.smsCode')}</button>}
+        </div>}
+        {registering && <label className="account-label">{t('cloud.name')}
+          <span className="account-field"><UserRound size={16} aria-hidden="true" />
+            <input required readOnly={busy} value={name} maxLength={80} autoComplete="name" onChange={(event) => setName(event.target.value)} />
+          </span>
+        </label>}
+        <label className="account-label">{t(mode === 'sms' ? 'cloud.phone' : 'cloud.email')}
+          <span className="account-field"><TargetIcon size={16} aria-hidden="true" />
+            <input required readOnly={busy} type={mode === 'sms' ? 'tel' : 'email'} autoComplete={mode === 'sms' ? 'tel' : registering ? 'email' : 'username'}
+              autoCapitalize="none" spellCheck={false} value={target} onChange={(event) => {
+                setTarget(event.target.value)
+                if (sent && sent !== event.target.value.trim()) resetCode()
+              }} />
+          </span>
+        </label>
+        {!codeMode && <div className="account-label">
+          <label htmlFor={`${heading}-password`}>{t('cloud.password')}</label>
+          <span className="account-field"><LockKeyhole size={16} aria-hidden="true" />
+            <input id={`${heading}-password`} required readOnly={busy} type={showPassword ? 'text' : 'password'} minLength={minPasswordLength}
+              aria-describedby={registering ? `${heading}-password-hint` : undefined}
+              autoComplete={registering ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} />
+            <button type="button" aria-label={t(showPassword ? 'account.hidePassword' : 'account.showPassword')}
+              onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button>
+          </span>
+          {registering && <small id={`${heading}-password-hint`} className="account-note">{t('account.passwordMinimum').replace('{length}', String(minPasswordLength))}</small>}
+        </div>}
+        {codeSent && <>
+          <p className="account-message" role="status"><CircleCheck size={15} aria-hidden="true" />{t('cloud.codeSent')}</p>
+          <label className="account-label">{t('cloud.code')}
+            <span className="account-field"><Hash size={16} aria-hidden="true" />
+              <input ref={codeInput} required readOnly={busy} inputMode="numeric" maxLength={6} pattern="[0-9]{6}" value={code}
+                autoComplete="one-time-code" onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))} />
+            </span>
+          </label>
+        </>}
+        {requiresChallenge && <div className="account-challenge">
+          <HumanVerificationField key={challengeAction} ref={challenge} config={{ provider: 'turnstile', siteKey, mockTokenHint: null }}
+            value={captcha} onChange={setCaptcha} label={t('account.humanVerification')} action={challengeAction} />
+        </div>}
+        {errorMessage}
+        {methodsError && retryMethods}
+        <button className="account-primary" type="submit" disabled={busy || requiresChallenge && !captcha || registering && !methods}>
+          {t(busy ? 'studio.running' : usesCode && !codeSent ? 'cloud.sendCode' : registering ? 'cloud.register' : 'cloud.signIn')}
+        </button>
+        {codeSent && <button type="button" className="account-link" disabled={busy} onClick={resetCode}>{t('account.resendCode')}</button>}
+        {!registering && (canUsePasskey || !!methods?.oauth.length) && <div className="account-alternatives">
+          {canUsePasskey && <button type="button" className="account-secondary" disabled={busy} onClick={() => void run(async () => {
+            const session = await usePasskey('login')
+            if (session) complete(session)
+          })}><KeyRound size={16} aria-hidden="true" />{t('cloud.passkey')}</button>}
+          {methods?.oauth.map((provider) => <button type="button" className="account-secondary" disabled={busy} key={provider}
+            onClick={() => void run(() => startOAuth(provider))}>{t(`cloud.oauth.${provider}`)}</button>)}
+        </div>}
+        <button type="button" className="account-link" disabled={busy} onClick={() => choose(registering ? 'password' : 'register')}>
+          {t(registering ? 'account.backToSignIn' : 'account.create')}
+        </button>
+      </form>}
+    </AccountCard>
   </div>
 }

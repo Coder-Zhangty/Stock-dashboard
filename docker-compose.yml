@@ -17,3 +17,14 @@ services:
       timeout: 5s
       retries: 3
     restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    profiles: [auth]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - auth-redis:/data
+    restart: unless-stopped
+
+volumes:
+  auth-redis:

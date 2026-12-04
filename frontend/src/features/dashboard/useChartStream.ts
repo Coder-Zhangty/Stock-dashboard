@@ -11,7 +11,7 @@ let capabilities: Promise<Capabilities> | undefined
 export function useChartStream(view: WorkspaceSymbol, timeframe: string, enabled = true, adjustment?: Adjustment) {
   const [status, setStatus] = useState<{ key: string; value: LiveStatus }>()
   const [equities, setEquities] = useState<Capabilities>()
-  const stock = view.market !== 'CRYPTO' && !view.expression
+  const stock = view.market !== 'CRYPTO' && view.market !== 'FUTU' && !view.expression
   useEffect(() => {
     if (!enabled || !stock) return
     let live = true
@@ -37,7 +37,7 @@ export function useChartStream(view: WorkspaceSymbol, timeframe: string, enabled
 
 export function useChartStreamRequest(view: WorkspaceSymbol, timeframe: string, supported: boolean, studies: Study[], owner?: string | null) {
   const { code, market } = view
-  return useMemo((): LiveRequest | undefined => supported ?
+  return useMemo((): LiveRequest | undefined => supported && market !== 'FUTU' ?
     { symbol: code, market, timeframe, owner: owner ?? undefined, studies } : undefined,
   [code, market, timeframe, owner, studies, supported])
 }

@@ -331,9 +331,10 @@
 .terminal-sort[data-active="true"], .terminal-sort:hover { color: rgb(var(--db-accent-light)); }
 .terminal-sort[data-active="true"] svg { opacity: 1; }
 .terminal-symbol-sort { display: flex; flex-wrap: wrap; gap: 3px 9px; }
-.terminal-symbol { display: flex; max-width: 100%; flex-direction: column; align-items: start; text-align: left; }
+.terminal-symbol { display: flex; max-width: 100%; align-items: center; gap: 8px; text-align: left; }
+.terminal-symbol-label { display: grid; min-width: 0; }
 .terminal-symbol strong { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-weight: 650; }
-.terminal-symbol span { color: rgb(var(--db-text-secondary)); font-size: 10px; font-family: var(--font-mono); }
+.terminal-symbol small { color: rgb(var(--db-text-secondary)); font-size: 10px; font-family: var(--font-mono); }
 
 .terminal-panel-heading { justify-content: space-between; gap: 8px; }
 .terminal-panel-heading h2,
@@ -431,6 +432,7 @@
   line-height: 1.15;
   letter-spacing: -0.035em;
 }
+.terminal-detail-title { display: flex; align-items: center; gap: 9px; }
 
 .terminal-detail-quote {
   display: flex;

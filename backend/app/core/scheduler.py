@@ -8,6 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
 
+from app.core.config import settings
 from app.services import news_service, market_service
 from app.services import alert_routing, option_walls, research_radar, trading_gateway
 from app.services.workspace_alerts import dispatch_alerts, poll_alerts
@@ -41,6 +42,19 @@ def _run_async_report(coro_name):
 
 
 def init_scheduler():
+    from app.services.research_center_finance import features
+    from app.services.research_center_screen import refresh_financial_audits, refresh_symbols
+    from app.services.market_sentiment import refresh_markets
+
+    if features() - {""}:
+        scheduler.add_job(refresh_symbols, IntervalTrigger(minutes=15), id="research_center_refresh",
+                          next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30), replace_existing=True, max_instances=1)
+    if "sentiment" in features():
+        scheduler.add_job(refresh_markets, IntervalTrigger(hours=1), id="market_sentiment_refresh",
+                          replace_existing=True, max_instances=1, coalesce=True)
+    if "institutional" in features() and settings.research_center_auto_audit:
+        scheduler.add_job(refresh_financial_audits, IntervalTrigger(minutes=15), id="financial_audit_refresh",
+                          replace_existing=True, max_instances=1, coalesce=True)
     scheduler.add_job(trading_gateway.tick_paper, IntervalTrigger(seconds=30), id="paper_trade_fills",
                       replace_existing=True, max_instances=1)
     scheduler.add_job(option_walls.refresh_walls, IntervalTrigger(minutes=5), id="option_walls", replace_existing=True, max_instances=1)

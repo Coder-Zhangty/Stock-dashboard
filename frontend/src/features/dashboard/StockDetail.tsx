@@ -12,6 +12,7 @@ import { CHART_COLORS } from '../../lib/chartTheme'
 import { SkeletonQuote, SkeletonChart } from '../../components/common/Skeleton'
 import { chartPeriods } from './chartPeriods'
 import QuoteStatus from './components/QuoteStatus'
+import InstrumentIcon from './components/InstrumentIcon'
 
 interface Props {
   code: string
@@ -192,7 +193,7 @@ export default function StockDetail({ code, market, onBack, onChatWithAI, onOpen
         <div className="terminal-detail-identity">
           <div className="min-w-0">
             <div className="terminal-eyebrow"><span /> {market} / {code}</div>
-            <h1>{crossQuote?.name ?? code}</h1>
+             <h1 className="terminal-detail-title"><InstrumentIcon symbol={{ market, code }} size={37} eager />{crossQuote?.name ?? code}</h1>
             {crossQuoteLoading ? <SkeletonQuote /> : crossQuote ? (
               <div className="terminal-detail-quote">
                 <strong>{crossQuote.latest_price?.toFixed(2)}</strong>

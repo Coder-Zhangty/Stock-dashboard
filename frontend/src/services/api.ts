@@ -93,6 +93,16 @@ export const WORKSPACE_HEADERS = { 'X-Workspace-Request': '1', 'Content-Type': '
 export const SESSION_CHANGE = 'trade-dashboard:session-change'
 let expectedUser: string | null = null
 let refreshFlight: Promise<boolean> | undefined
+let accessToken: string | null = null
+
+export const currentAccessToken = () => accessToken
+export function acceptAccessToken(token?: string | null) {
+  accessToken = token ?? null
+}
+
+export function authenticateWebSocket(socket: WebSocket, token = accessToken) {
+  if (token) socket.send(new TextEncoder().encode(JSON.stringify({ type: 'AUTH', token })))
+}
 
 export function bindApiSession(userId: string | null) {
   expectedUser = userId
@@ -101,12 +111,27 @@ export function bindApiSession(userId: string | null) {
 export function refreshSession(baseUrl = configuredBaseUrl) {
   if (!refreshFlight) {
     async function recover() {
+      const desktop = await window.electronAPI?.account?.('refresh')
+      if (desktop?.error) throw new Error(desktop.error)
+      if (desktop?.ok) return true
       // Another tab may already have refreshed the shared cookies.
-      const active = await fetch(`${baseUrl}/api/auth/session`, { credentials: 'include', cache: 'no-store' })
-      if (active.ok && (await active.json()).authenticated) return true
+      const active = await fetch(`${baseUrl}/api/auth/session`, {
+        credentials: 'include', cache: 'no-store', headers: accessToken ? { 'X-Trade-Access-Token': accessToken } : undefined,
+      })
+      if (active.ok) {
+        const status = await active.json()
+        if (status.authenticated) return true
+        if (status.can_refresh === false) {
+          acceptAccessToken()
+          return false
+        }
+      }
       const response = await fetch(`${baseUrl}/api/auth/refresh`, {
         method: 'POST', credentials: 'include', headers: WORKSPACE_HEADERS, cache: 'no-store',
       })
+      if (response.ok) acceptAccessToken((await response.json()).access_token)
+      else if (response.status === 401) acceptAccessToken()
+      if (response.status >= 500) throw new ApiError('Cannot renew the account session.', response.status)
       return response.ok
     }
     const pending = typeof navigator !== 'undefined' && navigator.locks
@@ -122,7 +147,11 @@ export async function fetchWithSession(baseUrl: string, path: string, init: Requ
   const headers = new Headers(init.headers)
   const owner = expectedUser
   if (!anonymous && owner && !headers.has('X-Workspace-User')) headers.set('X-Workspace-User', owner)
-  const send = () => fetch(`${baseUrl}${path}`, { ...init, credentials: 'include', headers })
+  const send = () => {
+    if (accessToken) headers.set('X-Trade-Access-Token', accessToken)
+    else headers.delete('X-Trade-Access-Token')
+    return fetch(`${baseUrl}${path}`, { ...init, ...(accessToken ? { redirect: 'error' } : {}), credentials: 'include', headers })
+  }
   let response = await send()
   if (!anonymous && response.status === 401 && !init.signal?.aborted) {
     if (await refreshSession(baseUrl)) response = await send()

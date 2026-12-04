@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>Trade Dashboard</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.55 "Segoe UI", sans-serif; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; }
+  main { width: min(420px, calc(100vw - 64px)); -webkit-app-region: no-drag; }
+  body::before { content: ""; position: fixed; inset: 0 120px auto 0; height: 34px; -webkit-app-region: drag; }
+  h1 { font-size: 21px; margin: 0 0 12px; }
+  p { margin: 0 0 16px; }
+  label { display: block; margin: 10px 0; }
+  input, button { font: inherit; box-sizing: border-box; padding: 6px 12px; }
+  input { display: block; width: 100%; margin-top: 4px; }
+  button { cursor: pointer; }
+</style>
+<main>
+  <section id="offline" hidden>
+    <h1>无法连接到服务器</h1>
+    <p>无法打开 trading.hyeroomy.com。请检查网络后重试；这不会清除本地缓存或窗口设置。</p>
+    <button type="button">重新连接</button>
+  </section>
+  <section id="restricted" hidden>
+    <h1>需要访问预览站</h1>
+    <p>trading.hyeroomy.com 需要预览访问凭据。连接后可使用你的 Trade Dashboard 账号登录。</p>
+    <button type="button">重新连接</button>
+  </section>
+  <section id="preview" hidden>
+    <h1>访问 Trade Dashboard 预览站</h1>
+    <p>请输入 trading.hyeroomy.com 的预览访问凭据。</p>
+    <form>
+      <label>预览用户名 <input name="username" maxlength="256" required autofocus></label>
+      <label>预览密码 <input name="password" type="password" maxlength="1024" required></label>
+      <button type="submit">连接</button>
+    </form>
+  </section>
+</main>
+</html>

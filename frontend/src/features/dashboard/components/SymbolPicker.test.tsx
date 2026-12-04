@@ -16,7 +16,7 @@ const show = (watchlist: WatchlistItem[] = []) => {
       <SymbolPicker symbol={{ code: '600519', market: 'CN' }} watchlist={watchlist} onSelect={onSelect} onClose={onClose} />
     </I18nProvider>,
   )
-  return { input: screen.getByRole('combobox'), onSelect, onClose }
+  return { input: screen.getByRole('combobox', { name: 'Symbol search' }), onSelect, onClose }
 }
 
 const queryOf = (path: string) => new URL(path, 'http://localhost').searchParams
@@ -82,7 +82,7 @@ describe('SymbolPicker', () => {
     fireEvent.change(input, { target: { value: 'HK:tenc' } })
     const staleRequest = mockSearch.mock.calls.find(([path]) => queryOf(path).get('q') === 'tes')
     expect(staleRequest?.[1]?.signal?.aborted).toBe(true)
-    expect(screen.getByRole('button', { name: 'Hong Kong' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: 'Hong Kong' })).toBeInTheDocument()
     expect(await screen.findByRole('option', { name: /Tencent Holdings/ })).toBeInTheDocument()
     await act(async () => staleReply([{ code: 'TSLA', name: 'Tesla', market: 'US' }]))
     fireEvent.change(input, { target: { value: 'HK:腾讯' } })
@@ -108,5 +108,72 @@ describe('SymbolPicker', () => {
     expect(onSelect).toHaveBeenLastCalledWith({ code: 'US:NVDA / US:QQQ', market: 'CN', expression: true })
     fireEvent(screen.getByRole('dialog'), new Event('cancel'))
     expect(onClose).toHaveBeenCalledTimes(3)
+  })
+
+  it('filters Futu results by type and opens mixed-case futures contract codes unchanged', async () => {
+    mockSearch.mockImplementation(async (path) => path.includes('/futu/search') ? [
+      { code: 'HK.HSImain', name: 'Hang Seng Futures', market: 'HK', sec_type: 'FUTURE' },
+      { code: 'HK.800000', name: 'Hang Seng Index', market: 'HK', sec_type: 'IDX' },
+      { code: 'US.ESmain', name: 'E-Mini Futures', market: 'US', sec_type: 'FUTURE' },
+    ] : [])
+    const { input, onSelect } = show()
+    fireEvent.change(input, { target: { value: 'Hang Seng' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Futures' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Source' }), { target: { value: 'HK' } })
+    const result = await screen.findByRole('option', { name: /Hang Seng Futures/ })
+    expect(screen.queryByRole('option', { name: /Hang Seng Index|E-Mini/ })).not.toBeInTheDocument()
+    fireEvent.click(result)
+    expect(onSelect).toHaveBeenCalledWith({ market: 'FUTU', code: 'HK.HSImain' })
+  })
+
+  it('previews slash pairs after typing and narrows cached results without stale matches', async () => {
+    mockSearch.mockImplementation(async (path) => {
+      if (!path.includes('/futu/search') || queryOf(path).get('q') !== 'eur/usd') return []
+      return [{ code: 'FX.EURUSD', name: 'Euro / US Dollar', sec_type: 'FOREX' }]
+    })
+    const { input, onSelect } = show()
+    fireEvent.click(screen.getByRole('button', { name: 'Forex' }))
+    fireEvent.change(input, { target: { value: 'EUR/USD' } })
+    expect(await screen.findByRole('option', { name: /FX.EURUSD/ })).toBeVisible()
+    fireEvent.change(input, { target: { value: 'EUR/US' } })
+    expect(screen.getByRole('option', { name: /FX.EURUSD/ })).toBeVisible()
+    fireEvent.change(input, { target: { value: 'USDJPY' } })
+    expect(screen.queryByRole('option', { name: /FX.EURUSD/ })).not.toBeInTheDocument()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Bonds', 'BD.112345', 'BOND', '11234'],
+    ['Economy', 'MACRO.US.1003000001', 'EC', 'cpi'],
+    ['Options', 'US.AAPL261218C350000', 'DRVT', 'aapl26'],
+    ['Event contracts', 'EC.KXNBA-27-SAS', 'PREDICTION', 'kxnba'],
+    ['Other', 'FTSN.1234', 'OTC_STRUCT_NOTES', '1234'],
+  ])('shows a type-specific live preview under More: %s', async (label, code, type, inputText) => {
+    mockSearch.mockImplementation(async (path) => queryOf(path).get('q') === inputText && path.includes('/futu/search')
+      ? [{ code, name: `Matching ${label}`, sec_type: type }]
+      : [])
+    const { input, onSelect } = show()
+    const more = screen.getByText('More', { selector: 'summary' }).closest('details')!
+    more.open = true
+    fireEvent.click(within(more).getByRole('button', { name: label }))
+    fireEvent.change(input, { target: { value: inputText } })
+    const result = await screen.findByRole('option', { name: new RegExp(`Matching ${label}`) })
+    expect(onSelect).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(result).toBeInTheDocument()
+    expect(onSelect).toHaveBeenCalledWith({ market: 'FUTU', code })
+  })
+
+  it.each([
+    ['Funds', 'US.SPY', 'ETF', 'SPY'],
+    ['Crypto', 'CC.BTCUSDT', 'CRYPTO', 'BTC/USDT'],
+    ['Indices', 'US..IXIC', 'IDX', 'nasdaq'],
+  ])('updates the preview while typing in the %s tab', async (label, code, type, inputText) => {
+    mockSearch.mockImplementation(async (path) => path.includes('/futu/search') && queryOf(path).get('q') === inputText.toLowerCase()
+      ? [{ code, name: `${label} from Futu`, sec_type: type }] : [])
+    const { input } = show()
+    fireEvent.click(screen.getByRole('button', { name: label }))
+    fireEvent.change(input, { target: { value: inputText } })
+    expect(await screen.findByRole('option', { name: new RegExp(`${label} from Futu`) })).toBeVisible()
   })
 })

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ListFilter, Plus, X } from 'lucide-react'
 import { useChatContext } from '../../../contexts/ChatContext'
 import { useI18n } from '../../../i18n/I18nProvider'
-import { getApiBaseUrl, requestJson, toErrorMessage } from '../../../services/api'
+import { fetchWithSession, getApiBaseUrl, requestJson, toErrorMessage } from '../../../services/api'
 import type { IndicatorManifest } from '../../../types/indicator'
 import type { ScanFactor, ScanMatch, ScanOperator, ScanSelection, ScanUpdate } from '../../../types/research'
 import type { Timeframe } from '../chartPeriods'
@@ -18,7 +18,7 @@ type Draft = { key: number; indicator: string; plot: string; operator: ScanOpera
 type Choice = { manifest: IndicatorManifest; plots: { id: string; title: string; marker: boolean }[] }
 
 async function readScan(body: object, signal: AbortSignal, receive: (update: ScanUpdate) => void) {
-  const response = await fetch(`${getApiBaseUrl()}/api/research/scan`, {
+  const response = await fetchWithSession(getApiBaseUrl(), '/api/research/scan', {
     method: 'POST', headers: STUDIO_HEADERS, credentials: 'include', body: JSON.stringify(body), signal,
   })
   if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
@@ -84,7 +84,8 @@ export default function ResearchScanner({ onSelection, watchlist, initialIndicat
   }, [])
 
   const choices: Choice[] = [...builtins, ...library.entries.map((entry) => entry.manifest)]
-    .filter((item) => !['confirmed_mtf', 'intrabar_mtf'].includes(item.indicator_id) && item.category !== 'Financials')
+    .filter((item) => !['confirmed_mtf', 'intrabar_mtf'].includes(item.indicator_id) &&
+      (!item.category || ['Technicals', 'My Scripts'].includes(item.category)))
     .flatMap((manifest) => {
       const plots = manifest.plots.filter((plot) => !['band', 'segments', 'zones'].includes(plot.type)).map((plot) => ({
         id: plot.id, title: plot.title, marker: plot.type === 'marker',

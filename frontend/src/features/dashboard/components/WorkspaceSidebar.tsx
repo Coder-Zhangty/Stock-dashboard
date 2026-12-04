@@ -1,48 +1,61 @@
-import { useState, type ReactNode } from 'react'
-import { Activity, ArrowRight, BarChart3, Bell, BellPlus, Bot, CalendarDays, Layers, ListFilter, Newspaper, Plus, Search, ShieldCheck, Sparkles, Star, Trash2, Waves, X } from 'lucide-react'
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { Activity, AlarmClock, ArrowDown, BarChart3, BellPlus, Bookmark, CalendarDays, ChevronDown, Ellipsis, Layers, ListFilter, Newspaper, Plus, Search, ShieldCheck, Sparkles, Trash2, Waves, X } from 'lucide-react'
 import NewsFeed from '../../../components/NewsFeed'
 import NewsArticleDrawer from '../../../components/NewsArticleDrawer'
 import { useNews, useWatchlistQuotes } from '../../../hooks/useMarket'
+import { latestFutuQuote, type FutuPushQuotes } from '../../../hooks/useFutuQuoteStream'
 import { useI18n } from '../../../i18n/I18nProvider'
 import type { Drawing } from '../../../lib/chartDrawings'
-import type { MarketContext, NewsItem, StockQuote, WatchlistItem } from '../../../types'
+import type { KLineItem, MarketContext, NewsItem, StockQuote, WatchlistItem } from '../../../types'
+import type { TimelineEvent } from '../../../types/research'
+import { formatMarketTime } from '../../../lib/marketTime'
 import { toWorkspaceMarket, workspaceSymbolKey, type WorkspaceSymbol } from '../workspacePreferences'
 import { TIMEFRAMES, type Timeframe } from '../chartPeriods'
-import QuoteStatus from './QuoteStatus'
+import type { SymbolIdentity } from '../useSymbolIdentity'
+import { FUTU_TYPES, futuCode } from '../futuSymbols'
+import type { ArtworkHint } from '../instrumentArtwork'
+import InstrumentIcon from './InstrumentIcon'
+import SymbolPicker from './SymbolPicker'
+import WorkspaceSymbolOverview from './WorkspaceSymbolOverview'
+import { changeAmountText, changeText, direction, priceDigits, valueText } from './workspaceQuote'
+import { isStockTarget } from '../../researchCenter/contracts'
 
 export const WORKSPACE_PANELS = [
-  { key: 'watchlist', icon: Star },
+  { key: 'watchlist', icon: Bookmark },
+  { key: 'alerts', icon: AlarmClock },
+  { key: 'objects', icon: Layers },
   { key: 'research', icon: BarChart3 },
   { key: 'studio', icon: Sparkles },
-  { key: 'alerts', icon: Bell },
   { key: 'events', icon: CalendarDays },
   { key: 'radar', icon: Activity },
   { key: 'micro', icon: Waves },
   { key: 'trading', icon: ShieldCheck },
   { key: 'scan', icon: ListFilter },
   { key: 'news', icon: Newspaper },
-  { key: 'objects', icon: Layers },
 ] as const
 
 export type WorkspacePanel = (typeof WORKSPACE_PANELS)[number]['key']
-
-export const direction = (value: number | undefined) => value == null || value === 0 ? 'flat' : value > 0 ? 'up' : 'down'
-export const valueText = (value: number | undefined) => value == null ? '—' : value.toFixed(2)
-export const changeText = (value: number | undefined) => value == null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
 
 interface Props {
   panel: WorkspacePanel
   close: () => void
   symbol: WorkspaceSymbol
+  identity: SymbolIdentity
   quote: StockQuote | null
   quoteError: boolean
+  pushed: FutuPushQuotes
+  latest?: KLineItem
+  eventsForSymbol?: TimelineEvent[]
+  onOpenEvents: () => void
   watchlist: WatchlistItem[]
   watchlistLoading: boolean
-  addCurrent: () => void
+  onAddSymbol: (symbol: WorkspaceSymbol, name?: string, exchange?: string | null, artwork?: ArtworkHint) => void
   adding: boolean
   onSelectSymbol: (symbol: WorkspaceSymbol) => void
   onOpenScreener: () => void
   onOpenDetails: () => void
+  onOpenMarketData?: () => void
+  onOpenF10?: (symbol: WorkspaceSymbol) => void
   onChatWithAI: (context: MarketContext) => void
   drawings: Drawing[]
   onDeleteDrawing: (index: number) => void
@@ -64,12 +77,12 @@ export default function WorkspaceSidebar(props: Props) {
   const { t } = useI18n()
   return (
     <aside className="workspace-sidebar" aria-label={t(`workspace.${props.panel}`)}>
-      <header className="workspace-sidebar-heading">
-        <h2>{t(`workspace.${props.panel}`)}{props.panel === 'watchlist' && <small>{props.watchlist.length}</small>}</h2>
+      {props.panel !== 'watchlist' && <header className="workspace-sidebar-heading">
+        <h2>{t(`workspace.${props.panel}`)}</h2>
         <button type="button" className="workspace-tool" onClick={props.close} aria-label={t('workspace.closePanel')} title={t('workspace.closePanel')}>
           <X size={16} />
         </button>
-      </header>
+      </header>}
       {props.panel === 'watchlist' && <WatchlistPanel {...props} />}
       {props.panel === 'research' && props.research}
       {props.panel === 'studio' && props.studio}
@@ -112,99 +125,182 @@ export default function WorkspaceSidebar(props: Props) {
   )
 }
 
-function WatchlistPanel({ watchlist, watchlistLoading, symbol, quote, quoteError, onSelectSymbol, onOpenScreener,
-  onOpenDetails, onChatWithAI, addCurrent, adding, detailsAvailable }: Props) {
-  const { t } = useI18n()
-  const { quotes } = useWatchlistQuotes(watchlist)
+const WATCH_COLUMNS = ['symbol', 'latest_price', 'change_amount', 'change_pct'] as const
+type WatchColumn = typeof WATCH_COLUMNS[number]
+const WATCH_COLUMN_LABELS: Record<WatchColumn, string> = {
+  symbol: 'workspace.watchlistSymbol', latest_price: 'dashboard.stocklist.price',
+  change_amount: 'workspace.watchlistChange', change_pct: 'dashboard.stocklist.change',
+}
+
+function WatchlistPanel(props: Props) {
+  const { watchlist, watchlistLoading, symbol, quote, onSelectSymbol, onOpenScreener, onAddSymbol, adding } = props
+  const { t, locale } = useI18n()
+  const pushedAt = (code: string, market: string) => {
+    const key = futuCode({ code, market: toWorkspaceMarket(market) })
+    return key ? props.pushed[key] : undefined
+  }
+  const { quotes } = useWatchlistQuotes(watchlist, true, (code, market) => {
+    const push = pushedAt(code, market)
+    return !!push && !push.disconnected && Date.now() - push.data_time_ms < 15_000
+  })
+  const layout = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const [searching, setSearching] = useState(false)
+  const [picker, setPicker] = useState(false)
+  const [folded, setFolded] = useState<Set<string>>(new Set())
+  const [market, setMarket] = useState('ALL')
+  const [detailSize, setDetailSize] = useState(44)
+  const [sort, setSort] = useState<{ column: WatchColumn; descending: boolean }>()
   const selected = workspaceSymbolKey(symbol)
-  const saved = watchlist.some((item) => item.code === symbol.code && toWorkspaceMarket(item.market) === symbol.market)
+  const groupBy = (market: string, kind?: string) => market === 'FUTU' && kind && FUTU_TYPES[kind] ? kind : market
+  const watchMarket = (market: string) => market === 'CRYPTO' ? 'CRYPTO' as const : toWorkspaceMarket(market)
+  const saved = watchlist.some((item) => item.code === symbol.code && watchMarket(item.market) === symbol.market)
   const search = query.trim().toLowerCase()
   const rows = watchlist.map((item) => {
-    const itemSymbol = { code: item.code, market: toWorkspaceMarket(item.market) }
+    const itemSymbol = { code: item.code, market: watchMarket(item.market) }
     const key = workspaceSymbolKey(itemSymbol)
-    return { item, itemSymbol, key, snap: key === selected && quote ? quote : quotes[item.code] }
-  }).filter(({ item }) => `${item.code} ${item.name}`.toLowerCase().includes(search))
-  const positive = rows.filter(({ snap }) => direction(snap?.change_pct) === 'up').length
-  const negative = rows.filter(({ snap }) => direction(snap?.change_pct) === 'down').length
+    const push = pushedAt(item.code, item.market)
+    const batched = push ? latestFutuQuote(quotes[item.code] ?? {}, push) : quotes[item.code]
+    const snap = key === selected && quote && !(batched?.quote_at && (
+      !quote.quote_at || Date.parse(batched.quote_at) > Date.parse(quote.quote_at)
+    )) ? quote : batched
+    const name = (key === selected ? props.identity.name : undefined) ??
+      (snap?.name && snap.name !== item.code ? snap.name : item.name)
+    return { item, itemSymbol, key, snap, name, group: groupBy(itemSymbol.market, item.instrument_type) }
+  }).filter(({ item, itemSymbol, name }) => (market === 'ALL' || market === itemSymbol.market) &&
+    `${item.code} ${name}`.toLowerCase().includes(search))
+  if (sort) rows.sort((left, right) => {
+    const factor = sort.descending ? -1 : 1
+    if (sort.column === 'symbol') return factor * left.item.code.localeCompare(right.item.code, undefined, { numeric: true })
+    const a = left.snap?.[sort.column], b = right.snap?.[sort.column]
+    if (a == null) return b == null ? 0 : 1
+    if (b == null) return -1
+    return factor * (a - b)
+  })
+  const closeMenu = (element: HTMLElement) => element.closest('details')?.removeAttribute('open')
+  const resizeDetails = (value: number) => setDetailSize(Math.max(20, Math.min(75, Math.round(value))))
+
   return (
-    <div className="workspace-watch-panel">
-      <div className="workspace-watch-controls">
+    <div className="workspace-watch-panel" ref={layout} style={{ '--workspace-details-size': `${detailSize}%` } as CSSProperties}>
+      <header className="workspace-sidebar-heading workspace-watch-heading">
+        <details className="workspace-menu workspace-watch-market">
+          <summary className="workspace-tool"><h2>{t('workspace.watchlist')}</h2><ChevronDown size={14} /></summary>
+          <div className="workspace-menu-content">
+            {(['ALL', 'CN', 'HK', 'US', 'CRYPTO', 'FUTU'] as const).map((item) => <button key={item} type="button" className="workspace-tool"
+              aria-pressed={market === item} onClick={(event) => { setMarket(item); closeMenu(event.currentTarget) }}>
+              {t(item === 'ALL' ? 'workspace.watchlistAll' : `workspace.market.${item}`)}
+            </button>)}
+          </div>
+        </details>
+        <div className="workspace-watch-buttons">
+          <button type="button" className="workspace-tool" onClick={() => setPicker(true)} disabled={adding}
+            aria-label={t('workspace.watchlistAddSymbol')} title={t('workspace.watchlistAddSymbol')}><Plus size={20} /></button>
+          <button type="button" className="workspace-tool" aria-pressed={searching}
+            aria-label={t('workspace.watchlistSearch')} title={t('workspace.watchlistSearch')}
+            onClick={() => { if (searching) setQuery(''); setSearching(!searching) }}><Search size={17} /></button>
+          <details className="workspace-menu workspace-watch-more">
+            <summary className="workspace-tool" aria-label={t('workspace.watchlistActions')} title={t('workspace.watchlistActions')}>
+              <Ellipsis size={20} />
+            </summary>
+            <div className="workspace-menu-content">
+              <button type="button" className="workspace-tool" onClick={(event) => {
+                 closeMenu(event.currentTarget); onAddSymbol(symbol, props.identity.name, props.identity.exchange, props.identity)
+              }} disabled={symbol.expression || symbol.market === 'CRYPTO' || saved || adding}>{t('workspace.addCurrent')}</button>
+              <button type="button" className="workspace-tool" onClick={(event) => {
+                setSort(undefined); closeMenu(event.currentTarget)
+              }} disabled={!sort}>{t('workspace.watchlistResetSort')}</button>
+              <button type="button" className="workspace-tool" onClick={(event) => { closeMenu(event.currentTarget); onOpenScreener() }}>
+                {t('workspace.screener')}
+              </button>
+              <button type="button" className="workspace-tool" onClick={props.close}>{t('workspace.closePanel')}</button>
+            </div>
+          </details>
+        </div>
+      </header>
+      {searching && <div className="workspace-watch-controls">
         <label className="workspace-watch-search">
           <Search size={14} aria-hidden="true" />
-          <input type="search" aria-label={t('workspace.watchlistSearch')} placeholder={t('workspace.watchlistSearch')}
+          <input autoFocus type="search" aria-label={t('workspace.watchlistSearch')} placeholder={t('workspace.watchlistSearch')}
             value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>
-        <div className="workspace-watch-summary">
-          <strong>{t('workspace.watchlistAll')} <small>{rows.length}</small></strong>
-          <span data-direction="up">{t('workspace.watchlistUp').replace('{count}', String(positive))}</span>
-          <span data-direction="down">{t('workspace.watchlistDown').replace('{count}', String(negative))}</span>
-        </div>
-      </div>
+      </div>}
       <div className="workspace-watchlist">
         <table>
           <thead><tr>
-            <th scope="col">{t('dashboard.stocklist.name')}</th>
-            <th scope="col">{t('dashboard.stocklist.price')}</th>
-            <th scope="col">{t('dashboard.stocklist.change')}</th>
+            {WATCH_COLUMNS.map((column) => <th key={column} scope="col" aria-sort={sort?.column === column ?
+              sort.descending ? 'descending' : 'ascending' : undefined}>
+              <button type="button" onClick={() => setSort({ column, descending: sort?.column === column ? !sort.descending : column !== 'symbol' })}>
+                {t(WATCH_COLUMN_LABELS[column])}{sort?.column === column && <ArrowDown size={10} aria-hidden="true"
+                  style={{ rotate: sort.descending ? undefined : '180deg' }} />}
+              </button>
+            </th>)}
           </tr></thead>
-          {(['CN', 'HK', 'US'] as const).map((market) => {
-            const group = rows.filter(({ itemSymbol }) => itemSymbol.market === market)
+          {[...new Set(['CN', 'HK', 'US', 'CRYPTO', ...rows.map(({ group }) => group)])].map((market) => {
+            const group = rows.filter((item) => item.group === market)
             if (!group.length) return null
             return (
               <tbody key={market}>
-                <tr className="workspace-watch-group"><th colSpan={3} scope="rowgroup">{t(`workspace.market.${market}`)} <small>{group.length}</small></th></tr>
-                {group.map(({ item, itemSymbol, key, snap }) => (
-                  <tr key={key} data-active={key === selected} onClick={() => onSelectSymbol(itemSymbol)}>
-                    <td>
-                      <button type="button" title={`${item.name} ${item.code}`} onClick={(event) => { event.stopPropagation(); onSelectSymbol(itemSymbol) }}>
-                        <strong>{item.name}</strong><small>{item.code}{['SH', 'SZ', 'BJ'].includes(item.market) ? `.${item.market}` : ''}</small>
-                      </button>
-                    </td>
-                    <td>{valueText(snap?.latest_price)}</td>
-                    <td data-direction={direction(snap?.change_pct)}>{changeText(snap?.change_pct)}</td>
-                  </tr>
-                ))}
+                <tr className="workspace-watch-group"><th colSpan={4} scope="rowgroup">
+                  <button type="button" aria-expanded={!folded.has(market)} onClick={() => setFolded((previous) => {
+                    const next = new Set(previous)
+                    if (next.has(market)) next.delete(market)
+                    else next.add(market)
+                    return next
+                  })}><ChevronDown size={13} aria-hidden="true" />
+                    {FUTU_TYPES[market]?.[locale === 'zh-CN' ? 0 : 1] ?? t(`workspace.market.${market}`)} <small>{group.length}</small></button>
+                </th></tr>
+                {!folded.has(market) && group.map(({ item, itemSymbol, key, snap, name }) => {
+                  const digits = priceDigits(snap?.latest_price, snap?.prev_close)
+                  const stale = snap?.stale || (snap === quote && props.quoteError)
+                  const stamp = Date.parse(snap?.quote_at ?? '')
+                  const time = Number.isFinite(stamp) ? `${formatMarketTime(stamp, locale, {
+                    dateStyle: 'short', timeStyle: 'medium', hourCycle: 'h23',
+                  })} UTC+8` : null
+                  const status = [snap?.source && t(`quote.source.${snap.source}`), stale && t('quote.cached'), time].filter(Boolean).join(' · ')
+                  return (
+                    <tr key={key} data-active={key === selected} onClick={() => onSelectSymbol(itemSymbol)}>
+                      <td>
+                        <button type="button" title={`${name} · ${item.code}`} aria-current={key === selected || undefined}
+                          onClick={(event) => { event.stopPropagation(); onSelectSymbol(itemSymbol) }}>
+                           <InstrumentIcon symbol={itemSymbol} venue={item.market} kind={item.instrument_type}
+                             iconUrl={item.icon_url ?? (key === selected ? props.identity.iconUrl : undefined)}
+                             underlyingCode={item.underlying_code ?? (key === selected ? props.identity.underlyingCode : undefined)} size={23} />
+                           <span className="workspace-watch-identity"><strong>{itemSymbol.market === 'FUTU' ? item.code.slice(item.code.indexOf('.') + 1) : item.code}</strong>
+                             {name !== item.code && <small>{name}</small>}</span>
+                         </button>
+                         {props.onOpenF10 && isStockTarget(itemSymbol, item.instrument_type) &&
+                           <button type="button" className="workspace-tool research-f10-row" aria-label={`F10 ${item.code}`}
+                             onClick={(event) => { event.stopPropagation(); props.onOpenF10?.(itemSymbol) }}>F10</button>}
+                      </td>
+                      <td data-quote-stale={!!stale} title={status || undefined}>{valueText(snap?.latest_price, digits)}</td>
+                      <td data-direction={direction(snap?.change_amount)}>{changeAmountText(snap?.change_amount, digits)}</td>
+                      <td data-direction={direction(snap?.change_pct)}>{changeText(snap?.change_pct)}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             )
           })}
         </table>
         {!watchlist.length && <p className="workspace-panel-message">{t(watchlistLoading ? 'dashboard.watchlist.loading' : 'dashboard.watchlist.empty')}</p>}
         {watchlist.length > 0 && !rows.length && <p className="workspace-panel-message">{t('workspace.watchlistNoMatches')}</p>}
-        <div className="workspace-watch-actions">
-          <button type="button" className="workspace-tool" onClick={addCurrent} disabled={!quote || saved || adding}>
-            <Plus size={15} /> {t('workspace.addCurrent')}
-          </button>
-          <button type="button" className="workspace-tool" onClick={() => onOpenScreener()}>{t('workspace.screener')} <ArrowRight size={14} /></button>
-        </div>
       </div>
-      <section className="workspace-quote-panel" aria-label={t('workspace.details')}>
-        <div className="workspace-quote-symbol"><strong>{quote?.name ?? symbol.code}</strong><small>{symbol.code} · {symbol.market}</small></div>
-        {quote && <>
-          <div className="workspace-quote-value">
-            <strong>{valueText(quote.latest_price)}</strong>
-            <small>{quote.currency ?? (symbol.market === 'CN' ? 'CNY' : symbol.market === 'HK' ? 'HKD' : 'USD')}</small>
-            <span data-direction={direction(quote.change_pct)}>{changeText(quote.change_pct)}</span>
-          </div>
-          <QuoteStatus quote={quote} interrupted={quoteError} />
-          <dl className="workspace-quote-grid">
-            <div><dt>{t('stockdetail.quote.open')}</dt><dd>{valueText(quote.open)}</dd></div>
-            <div><dt>{t('stockdetail.quote.prevClose')}</dt><dd>{valueText(quote.prev_close)}</dd></div>
-            <div><dt>{t('stockdetail.quote.high')}</dt><dd>{valueText(quote.high)}</dd></div>
-            <div><dt>{t('stockdetail.quote.low')}</dt><dd>{valueText(quote.low)}</dd></div>
-          </dl>
-        </>}
-        <div className="workspace-watch-actions">
-          {detailsAvailable && <button type="button" className="workspace-tool" onClick={onOpenDetails}>
-            {t('workspace.details')} <ArrowRight size={14} />
-          </button>}
-          {quote && <button type="button" className="workspace-tool" onClick={() => onChatWithAI({
-            code: quote.code, name: quote.name, price: quote.latest_price, prevClose: quote.prev_close,
-            changePct: quote.change_pct, changeAmount: quote.change_amount, open: quote.open, high: quote.high,
-            low: quote.low, volume: quote.volume, amount: quote.amount, turnover: quote.turnover ?? 0,
-          })}><Bot size={15} /> {t('stockdetail.aiChat')}</button>}
-        </div>
-      </section>
+      <div className="workspace-watch-divider" role="separator" tabIndex={0} aria-orientation="horizontal"
+        aria-label={t('workspace.watchlistResize')} aria-valuemin={20} aria-valuemax={75} aria-valuenow={detailSize}
+        onPointerDown={(event) => { if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId) }}
+        onPointerMove={(event) => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId) || !layout.current) return
+          const bounds = layout.current.getBoundingClientRect()
+          resizeDetails((bounds.bottom - event.clientY) / bounds.height * 100)
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          resizeDetails(detailSize + (event.key === 'ArrowUp' ? 5 : -5))
+        }} />
+      <WorkspaceSymbolOverview key={selected} {...props} />
+      {picker && <SymbolPicker symbol={symbol} watchlist={watchlist} onClose={() => setPicker(false)}
+         onAdd={(row) => onAddSymbol(row, row.name, row.exchange, row)} />}
     </div>
   )
 }

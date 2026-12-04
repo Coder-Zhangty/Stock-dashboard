@@ -1,6 +1,7 @@
-import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react'
 
 import type { AuthSecurityConfig } from '../../types/auth'
+import { useI18n } from '../../i18n/I18nProvider'
 
 declare global {
   interface Window {
@@ -9,10 +10,12 @@ declare global {
         container: HTMLElement,
         options: {
           sitekey: string
+          action?: string
           callback?: (token: string) => void
           'error-callback'?: () => void
           'expired-callback'?: () => void
           theme?: 'light' | 'dark' | 'auto'
+          size?: 'normal' | 'compact' | 'flexible'
         },
       ) => string
       remove?: (widgetId: string) => void
@@ -26,6 +29,7 @@ interface HumanVerificationFieldProps {
   value: string
   onChange: (token: string) => void
   label: string
+  action?: string
 }
 
 export interface HumanVerificationFieldHandle {
@@ -46,7 +50,11 @@ const loadTurnstile = () => {
     script.async = true
     script.defer = true
     script.onload = () => resolve()
-    script.onerror = () => reject(new Error('Failed to load Turnstile.'))
+    script.onerror = () => {
+      script.remove()
+      turnstileLoader = null
+      reject(new Error('Failed to load Turnstile.'))
+    }
     document.head.appendChild(script)
   })
   return turnstileLoader
@@ -55,16 +63,20 @@ const loadTurnstile = () => {
 export const HumanVerificationField = forwardRef<
   HumanVerificationFieldHandle,
   HumanVerificationFieldProps
->(({ config, value, onChange, label }, ref) => {
+>(({ config, value, onChange, label, action }, ref) => {
+  const { t } = useI18n()
   const siteKey = config.siteKey ?? null
   const containerRef = useRef<HTMLDivElement | null>(null)
   const widgetIdRef = useRef<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
 
   useImperativeHandle(
     ref,
     () => ({
       reset: () => {
         onChange('')
+        setFailed(false)
         if (config.provider === 'turnstile' && widgetIdRef.current && window.turnstile?.reset) {
           window.turnstile.reset(widgetIdRef.current)
         }
@@ -82,18 +94,32 @@ export const HumanVerificationField = forwardRef<
 
     void loadTurnstile()
       .then(() => {
-        if (disposed || !window.turnstile || !containerRef.current) return
+        if (disposed || !containerRef.current) return
+        if (!window.turnstile) throw new Error('Turnstile is unavailable.')
         containerRef.current.innerHTML = ''
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: siteKey,
-          theme: 'light',
-          callback: (token) => onChange(token),
-          'error-callback': () => onChange(''),
-          'expired-callback': () => onChange(''),
+          action,
+          theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+          size: containerRef.current.clientWidth < 300 ? 'compact' : 'flexible',
+          callback: (token) => {
+            if (disposed) return
+            setFailed(false)
+            onChange(token)
+          },
+          'error-callback': () => {
+            if (disposed) return
+            setFailed(true)
+            onChange('')
+          },
+          'expired-callback': () => { if (!disposed) onChange('') },
         })
       })
       .catch(() => {
-        onChange('')
+        if (!disposed) {
+          onChange('')
+          setFailed(true)
+        }
       })
 
     return () => {
@@ -101,17 +127,22 @@ export const HumanVerificationField = forwardRef<
       if (widgetIdRef.current && window.turnstile?.remove) {
         window.turnstile.remove(widgetIdRef.current)
       }
+      widgetIdRef.current = null
     }
-  }, [config.provider, onChange, siteKey])
+  }, [action, attempt, config.provider, onChange, siteKey])
 
   if (config.provider === 'turnstile' && siteKey) {
     return (
-      <div className="space-y-2">
-        <p className="text-xs font-medium text-subtle">{label}</p>
-        <div
-          ref={containerRef}
-          className="min-h-[74px] max-w-full overflow-x-auto rounded-[24px] border border-black/6 bg-white/84 px-3 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.72)]"
-        />
+      <div>
+        <p className="account-note">{label}</p>
+        <div ref={containerRef} data-turnstile="" />
+        {failed && <>
+          <p className="account-message" role="alert">{t('account.challengeUnavailable')}</p>
+          <button type="button" className="account-link" onClick={() => {
+            setFailed(false)
+            setAttempt((value) => value + 1)
+          }}>{t('account.retryChallenge')}</button>
+        </>}
       </div>
     )
   }

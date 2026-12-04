@@ -8,6 +8,7 @@ from app.api.routes.drawings import require_workspace_header
 from app.schemas.research_report import DeterministicFactSheet, FactRequest, ReportRequest, ResearchReport
 from app.services import grounded_report, research_facts
 from app.services.market_gateway import MarketUnavailable
+from app.services.research_center_store import ExpiredSnapshot
 
 router = APIRouter(prefix="/api/v1/research", tags=["data-grounded research"], dependencies=[Depends(require_workspace_header)])
 User = Annotated[SessionUser, Depends(get_current_user)]
@@ -25,6 +26,8 @@ async def result(task, response):
         raise HTTPException(504, "Research facts did not complete before the deadline.") from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+    except ExpiredSnapshot as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

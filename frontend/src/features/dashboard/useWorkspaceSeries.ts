@@ -30,25 +30,37 @@ export function chartRows(bars: IndicatorBar[], timeframe: Timeframe): KLineItem
   })
 }
 
-export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: string, adjustment?: Adjustment, live = false) {
+export function useWorkspaceSeries(
+  symbol: WorkspaceSymbol | null, period: string, adjustment?: Adjustment, live = false, workspace = live, count?: number,
+) {
   const market = symbol?.market
   const code = symbol?.code
   const timeframe = toTimeframe(period)
-  const query = market && code ? new URLSearchParams({ market, symbol: code, timeframe, ...(adjustment ? { adjustment } : {}) }).toString() : ''
+  const path = market === 'FUTU' ? '/api/v1/market/futu/series' : '/api/market/series'
+  const preferred = workspace && (market === 'HK' || market === 'US') && !symbol?.expression &&
+    ['5m', '15m', '30m', '1H', '1D'].includes(timeframe)
+  const query = market && code ? new URLSearchParams({
+    market, symbol: code, timeframe, ...(adjustment ? { adjustment } : {}), ...(preferred ? { workspace: 'true' } : {}),
+    ...(count ? { count: String(count) } : {}),
+  }).toString() : ''
   const [result, setResult] = useState<{ query: string; series?: MarketSeries; error: string | null }>()
   useEffect(() => {
     if (!query) return
     const abort = new AbortController()
     let timer: number | undefined
+    let pending = false
     function poll() {
       if (live && !abort.signal.aborted) {
         window.clearTimeout(timer)
-        timer = window.setTimeout(() => { if (document.hidden) poll(); else void load() }, 30_000)
+        const delay = code?.startsWith('MACRO.') ? 300_000 : market === 'FUTU' ? 5000 : preferred && adjustment !== 'forward' ? 10_000 : 30_000
+        timer = window.setTimeout(() => { if (document.hidden) poll(); else void load() }, delay)
       }
     }
     async function load() {
+      if (pending) return
+      pending = true
       try {
-        const series = await requestJson<MarketSeries>(`/api/market/series?${query}`, { signal: abort.signal })
+        const series = await requestJson<MarketSeries>(`${path}?${query}`, { signal: abort.signal, cache: 'no-store' })
         if (abort.signal.aborted) return
         if (series.bars.length && series.bars.length <= 500) {
           void updateCache<Record<string, MarketSeries>>(MARKET_CACHE_KEY, () => ({}), (stored) => {
@@ -58,6 +70,8 @@ export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: strin
         }
         setResult((current) => {
           const previous = current?.query === query ? current.series : undefined
+          if (previous?.source === 'futu' && series.source !== 'futu' &&
+              (series.bars.at(-1)?.timestamp ?? 0) <= (previous.bars.at(-1)?.timestamp ?? 0)) return current
           if (previous?.source === series.source && previous.adjustment === series.adjustment && previous.volume_unit === series.volume_unit) {
             if (previous.bars.length === series.bars.length && previous.bars.every((bar, index) => sameBar(bar, series.bars[index]))) return current
             if (live) return { query, series: mergeLatest(previous, series), error: null }
@@ -70,6 +84,7 @@ export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: strin
           ? current : saved ? { query, series: saved, error: null }
             : { query, error: error instanceof Error ? error.message : String(error) })
       } finally {
+        pending = false
         poll()
       }
     }
@@ -79,9 +94,16 @@ export function useWorkspaceSeries(symbol: WorkspaceSymbol | null, period: strin
       else void load()
     }
     window.addEventListener('online', online)
+    const visible = () => { if (live && !document.hidden) online() }
+    document.addEventListener('visibilitychange', visible)
     void load()
-    return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', online) }
-  }, [query, live])
+    return () => {
+      abort.abort()
+      window.clearTimeout(timer)
+      window.removeEventListener('online', online)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [path, query, live, preferred, market, adjustment])
   const current = result?.query === query ? result : undefined
   const series = current?.series
   const data = useMemo(() => series ? chartRows(series.bars, series.timeframe) : EMPTY, [series])

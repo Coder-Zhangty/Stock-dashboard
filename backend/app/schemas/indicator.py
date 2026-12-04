@@ -33,6 +33,7 @@ class PlotSpec(BaseModel):
     position: Literal["aboveBar", "belowBar"] | None = None
     shape: Literal["arrowUp", "arrowDown", "circle", "square"] | None = None
     text: str | None = None
+    separate_scale: bool | None = None
 
 
 class IndicatorManifest(BaseModel):
@@ -47,7 +48,7 @@ class IndicatorManifest(BaseModel):
     short_name: str = ""
     aliases: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
-    category: Literal["Technicals", "Financials", "My Scripts"] = "Technicals"
+    category: Literal["Technicals", "Financials", "My Scripts", "Macro & EDB", "Sentiment"] = "Technicals"
     subcategory: str = "Trend"
     provider: str = "Workspace"
     description: str = ""

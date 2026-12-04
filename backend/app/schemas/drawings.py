@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field, FiniteFloat, model_validator
 
 from app.schemas.market_series import Market, Timeframe
 
+DrawingMarket = Market | Literal["FUTU"]
+
 DrawingTool = Literal["horizontal_line", "trend_line", "rectangle", "ray", "parallel_channel",
                       "fib_retracement", "long_position", "short_position", "signal_marker", "vertical_line",
                       "horizontal_ray", "cross_line", "text_label", "chart_note", "price_label", "arrow_up",
@@ -35,7 +37,7 @@ class DrawingStyle(BaseModel):
 class DrawingObject(BaseModel):
     drawing_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
     symbol: str = Field(min_length=1, max_length=160)
-    market: Market
+    market: DrawingMarket
     tool_type: DrawingTool
     points: list[DrawingPoint] = Field(min_length=1, max_length=96)
     style: DrawingStyle = Field(default_factory=DrawingStyle)

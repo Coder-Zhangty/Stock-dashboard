@@ -24,6 +24,7 @@ export interface PlotSpec {
   color: string
   negative_color?: string
   graduated?: boolean
+  separate_scale?: boolean
   lineWidth: number
   lineStyle: 'solid' | 'dotted' | 'dashed'
   position?: 'aboveBar' | 'belowBar'
@@ -43,7 +44,7 @@ export interface IndicatorManifest {
   short_name?: string
   aliases?: string[]
   tags?: string[]
-  category?: 'Technicals' | 'Financials' | 'My Scripts'
+  category?: 'Technicals' | 'Financials' | 'My Scripts' | 'Macro & EDB' | 'Sentiment'
   subcategory?: string
   provider?: string
   description?: string

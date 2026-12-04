@@ -1,13 +1,16 @@
 """Password, verification-code, and OAuth sign-in with per-device sessions."""
 import hmac
+from base64 import urlsafe_b64encode
+from hashlib import sha256
 from secrets import choice, token_urlsafe
 from time import time
 from typing import Literal
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
-from fastapi.responses import RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import SessionUser, get_current_user, get_optional_user
 from app.api.routes.drawings import require_workspace_header
@@ -18,6 +21,7 @@ from app.services import auth_identity as identity
 from app.services import device_sessions as devices
 from app.services import alert_routing
 from app.services import auth_passkeys
+from app.services import auth_hardening
 
 router = APIRouter(prefix="/auth")
 Provider = Literal["github", "google", "wechat", "apple"]
@@ -33,11 +37,18 @@ class LoginRequest(BaseModel):
 class RegisterRequest(LoginRequest):
     name: str = Field(min_length=1, max_length=80, pattern=r"\S")
     password: str = Field(min_length=8, max_length=256)
+    captcha_token: str = Field(default="", max_length=2048)
+    code: str = Field(default="", pattern=r"^(?:[0-9]{6})?$")
 
 
 class CodeTarget(BaseModel):
     channel: Literal["email", "sms"]
     target: str = Field(min_length=3, max_length=254)
+
+
+class CodeSend(CodeTarget):
+    purpose: Literal["login", "register"] = "login"
+    captcha_token: str = Field(default="", max_length=2048)
 
 
 class CodeVerify(CodeTarget):
@@ -49,6 +60,7 @@ class CodeVerify(CodeTarget):
 class AuthResponse(BaseModel):
     user: SessionUser
     tokens: devices.TokenPair | None = None
+    access_token: str | None = None
 
 
 class RefreshRequest(BaseModel):
@@ -63,6 +75,23 @@ class DevicePoll(BaseModel):
     device_code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
+class DesktopAuthorize(BaseModel):
+    challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    state: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    port: int = Field(ge=1024, le=65535)
+    device: devices.NativeDevice
+
+
+class DesktopApproval(BaseModel):
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class DesktopToken(BaseModel):
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    verifier: str = Field(pattern=r"^[A-Za-z0-9_-]{43,128}$")
+    port: int = Field(ge=1024, le=65535)
+
+
 class DevicePush(BaseModel):
     channel: Literal["APNS", "FCM", "ANDROID_VENDOR"]
     token: str = Field(min_length=8, max_length=2048, pattern=r"^\S+$")
@@ -75,6 +104,7 @@ class PasskeyResponse(BaseModel):
 class AuthStatusResponse(BaseModel):
     authenticated: bool
     user: SessionUser | None = None
+    can_refresh: bool = False
 
 
 class DeviceSession(BaseModel):
@@ -103,8 +133,9 @@ def require_origin(request: Request):
 browser_write = [Depends(require_origin), Depends(require_workspace_header)]
 
 
-@router.post("/login", response_model=AuthResponse, dependencies=[Depends(require_origin)])
+@router.post("/login", response_model=AuthResponse, dependencies=[Depends(require_origin), Depends(auth_hardening.verify_signature)])
 def login(payload: LoginRequest, request: Request, response: Response):
+    require_browser_login(request, payload.device)
     email = identity.email_address(payload.email)
     identity.throttle(request, "phase8_password", 25)
     identity.throttle(request, "phase8_password", 10, target=email)
@@ -115,30 +146,61 @@ def login(payload: LoginRequest, request: Request, response: Response):
     return signed_in(request, response, row, payload.device)
 
 
-@router.post("/register", response_model=AuthResponse, dependencies=[Depends(require_origin)])
-def register(payload: RegisterRequest, request: Request, response: Response):
+@router.post("/register", response_model=AuthResponse, dependencies=[Depends(require_origin), Depends(auth_hardening.verify_signature)])
+async def register(payload: RegisterRequest, request: Request, response: Response):
+    require_browser_login(request, payload.device)
     email = identity.email_address(payload.email)
     identity.throttle(request, "phase8_register", 10)
+    if settings.auth_hardening_enabled:
+        auth_hardening.reject_disposable(email)
+        device = auth_hardening.installation(request)
+        await auth_hardening.verify_human(request, payload.captcha_token, "register")
+        await auth_hardening.rate_limit(request, "register", email, device)
+        await auth_hardening.reject_leaked_password(payload.password)
+    return await run_in_threadpool(create_account, payload, email, request, response)
+
+
+def create_account(payload, email, request, response):
     password = hash_password(payload.password)
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if settings.auth_hardening_enabled and not identity.consume_code(
+            conn, identity.challenge_identity("email", email, "register"), payload.code
+        ):
+            conn.commit()
+            raise HTTPException(422, "Invalid or expired verification code.")
         if identity.account_by_email(conn, email):
             raise HTTPException(409, "Email already registered.")
-        row = identity.register_account(conn, payload.name.strip(), email, password)
+        row = identity.register_account(conn, payload.name.strip(), email, password,
+                                        verified=settings.auth_hardening_enabled)
     return signed_in(request, response, row, payload.device)
 
 
 def signed_in(request, response, row, device=None):
     user, tokens = devices.sign_in(request, response, row, device)
+    return auth_result(user, tokens)
+
+
+def require_browser_login(request, device=None):
+    if settings.auth_desktop_pkce_enabled and (request.headers.get("x-trade-client") == "desktop" or
+                                               device and device.platform == "DESKTOP"):
+        raise HTTPException(403, "Sign in using the system browser.")
+
+
+def auth_result(user, tokens):
+    if isinstance(tokens, str):
+        return AuthResponse(user=user, access_token=tokens)
     return AuthResponse(user=user, tokens=tokens)
 
 
 @router.post("/refresh", response_model=AuthResponse, dependencies=browser_write)
 def refresh(request: Request, response: Response, payload: RefreshRequest | None = None):
+    if settings.auth_desktop_pkce_enabled and request.headers.get("x-trade-client") == "desktop" and not payload:
+        raise HTTPException(401, "Sign in using the system browser.")
     user, tokens = devices.rotate(request, response, payload.refresh_token if payload else None)
     if not user:
         raise HTTPException(401, "Session expired. Sign in again.")
-    return AuthResponse(user=user, tokens=tokens)
+    return auth_result(user, tokens)
 
 
 @router.post("/logout", dependencies=browser_write)
@@ -149,9 +211,11 @@ def logout(request: Request, response: Response, payload: RefreshRequest | None 
 
 
 @router.get("/session", response_model=AuthStatusResponse)
-def get_session(response: Response, user: SessionUser | None = Depends(get_optional_user)):
+def get_session(request: Request, response: Response, user: SessionUser | None = Depends(get_optional_user)):
     response.headers["Cache-Control"] = "no-store"
-    return AuthStatusResponse(authenticated=user is not None, user=user)
+    can_refresh = bool(request.cookies.get(settings.refresh_cookie_name) or
+                       len(request.cookies.get(settings.session_cookie_name, "")) == 43)
+    return AuthStatusResponse(authenticated=user is not None, user=user, can_refresh=can_refresh)
 
 
 @router.get("/me", response_model=SessionUser)
@@ -193,8 +257,90 @@ def clear_push(user: SessionUser = Depends(get_current_user)):
 
 
 @router.get("/methods")
-def sign_in_methods():
-    return identity.methods() | {"passkey": auth_passkeys.origin() is not None}
+def sign_in_methods(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if settings.auth_hardening_enabled:
+        auth_hardening.require_configuration()
+        auth_hardening.installation(request, response)
+    return identity.methods() | {
+        "passkey": auth_passkeys.origin() is not None,
+        "desktop_pkce": settings.auth_desktop_pkce_enabled,
+        "turnstile_site_key": settings.turnstile_site_key if settings.auth_hardening_enabled else None,
+    }
+
+
+@router.post("/request-proof", dependencies=browser_write)
+async def request_proof(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if not settings.auth_hardening_enabled:
+        return None
+    auth_hardening.require_configuration()
+    identity.throttle(request, "signing_key", 90)
+    return await auth_hardening.signing_key(auth_hardening.installation(request, response))
+
+
+@router.post("/password-range/{prefix}", dependencies=browser_write)
+async def password_range(prefix: str, request: Request):
+    if not settings.auth_hardening_enabled or len(prefix) != 5 or any(char not in "0123456789ABCDEF" for char in prefix):
+        raise HTTPException(404, "Password range unavailable.")
+    auth_hardening.installation(request)
+    identity.throttle(request, "password_range", 20)
+    return PlainTextResponse(await auth_hardening.password_range(prefix), headers={"Cache-Control": "no-store"})
+
+
+def desktop_pkce_enabled():
+    url = urlsplit(settings.auth_public_url)
+    if not settings.auth_desktop_pkce_enabled or not url.hostname or url.scheme != "https":
+        raise HTTPException(404, "Desktop browser sign-in is unavailable.")
+
+
+@router.post("/desktop/start", dependencies=[Depends(desktop_pkce_enabled), *browser_write])
+def desktop_start(payload: DesktopAuthorize, request: Request, response: Response):
+    if payload.device.platform != "DESKTOP":
+        raise HTTPException(422, "Expected a desktop device.")
+    identity.throttle(request, "desktop_start", 20)
+    request_id, stamp = token_urlsafe(32), int(time())
+    with get_db() as conn:
+        conn.execute("DELETE FROM auth_desktop_grants WHERE expires<=?", (stamp,))
+        conn.execute("""INSERT INTO auth_desktop_grants(request_id,challenge,port,state,device_json,expires)
+                        VALUES(?,?,?,?,?,?)""",
+                     (request_id, payload.challenge, payload.port, payload.state, payload.device.model_dump_json(), stamp + 300))
+    response.headers["Cache-Control"] = "no-store"
+    return {"url": f"{settings.auth_public_url.rstrip('/')}/?desktop_auth={request_id}"}
+
+
+@router.post("/desktop/approve", dependencies=[Depends(desktop_pkce_enabled), *browser_write])
+def desktop_approve(payload: DesktopApproval, response: Response, user: SessionUser = Depends(get_current_user)):
+    code, stamp = token_urlsafe(32), int(time())
+    with get_db() as conn:
+        row = conn.execute("""UPDATE auth_desktop_grants SET code_hash=?,session_id=?,expires=?
+                              WHERE request_id=? AND code_hash IS NULL AND expires>?
+                              RETURNING port,state""",
+                           (hash_opaque_token(code), user.session_id, stamp + 60, payload.request_id, stamp)).fetchone()
+        if not row:
+            raise HTTPException(410, "This desktop sign-in request expired. Start again in the app.")
+    response.headers["Cache-Control"] = "no-store"
+    return {"callback": f"http://127.0.0.1:{row['port']}/callback?" + urlencode({"code": code, "state": row["state"]})}
+
+
+@router.post("/desktop/token", response_model=AuthResponse, dependencies=[Depends(desktop_pkce_enabled), *browser_write])
+def desktop_token(payload: DesktopToken, request: Request, response: Response):
+    identity.throttle(request, "desktop_token", 30)
+    challenge = urlsafe_b64encode(sha256(payload.verifier.encode()).digest()).rstrip(b"=").decode()
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        grant = conn.execute(
+            """SELECT g.*, s.user_id, s.expires_at, s.revoked_at FROM auth_desktop_grants g
+               JOIN user_sessions s ON s.id=g.session_id WHERE g.code_hash=? AND g.expires>? AND g.port=?""",
+            (hash_opaque_token(payload.code), int(time()), payload.port),
+        ).fetchone()
+        if not grant or not hmac.compare_digest(grant["challenge"], challenge):
+            raise HTTPException(400, "Invalid or expired desktop authorization.")
+        conn.execute("DELETE FROM auth_desktop_grants WHERE request_id=?", (grant["request_id"],))
+        account = conn.execute("SELECT * FROM users WHERE id=?", (grant["user_id"],)).fetchone()
+    if not identity.eligible(account) or grant["revoked_at"] or grant["expires_at"] <= devices.now().isoformat():
+        raise HTTPException(401, "Sign in again in the browser.")
+    return signed_in(request, response, account, devices.NativeDevice.model_validate_json(grant["device_json"]))
 
 
 PASSKEY_COOKIE = "trade_passkey_challenge"
@@ -211,6 +357,7 @@ def passkey_options(request, response, user=None):
 
 @router.post("/passkeys/register/options", dependencies=browser_write)
 def register_passkey_options(request: Request, response: Response, user: SessionUser = Depends(get_current_user)):
+    require_browser_login(request)
     if request.headers.get("authorization"):
         raise HTTPException(403, "Register a passkey from the signed-in browser.")
     return passkey_options(request, response, user)
@@ -218,6 +365,7 @@ def register_passkey_options(request: Request, response: Response, user: Session
 
 @router.post("/passkeys/register", status_code=204, dependencies=browser_write)
 def register_passkey(payload: PasskeyResponse, request: Request, user: SessionUser = Depends(get_current_user)):
+    require_browser_login(request)
     if request.headers.get("authorization"):
         raise HTTPException(403, "Register a passkey from the signed-in browser.")
     identity.throttle(request, "passkey_verify", 25)
@@ -226,23 +374,37 @@ def register_passkey(payload: PasskeyResponse, request: Request, user: SessionUs
 
 @router.post("/passkeys/login/options", dependencies=browser_write)
 def login_passkey_options(request: Request, response: Response):
+    require_browser_login(request)
     return passkey_options(request, response)
 
 
 @router.post("/passkeys/login", response_model=AuthResponse, dependencies=browser_write)
 def login_passkey(payload: PasskeyResponse, request: Request, response: Response):
+    require_browser_login(request)
     identity.throttle(request, "passkey_verify", 25)
     row = auth_passkeys.finish(request, request.cookies.get(PASSKEY_COOKIE, ""), payload.credential)
     return signed_in(request, response, row)
 
 
-@router.post("/code/send", status_code=204, dependencies=browser_write)
-async def send_code(payload: CodeTarget, request: Request):
-    await identity.send_code(payload.channel, payload.target, request)
+@router.post("/code/send", status_code=204, dependencies=[*browser_write, Depends(auth_hardening.verify_signature)])
+async def send_code(payload: CodeSend, request: Request):
+    require_browser_login(request)
+    target = identity.email_address(payload.target) if payload.channel == "email" else identity.phone_number(payload.target)
+    if payload.purpose == "register":
+        if not settings.auth_hardening_enabled or payload.channel != "email":
+            raise HTTPException(422, "Registration verification requires an email address.")
+        auth_hardening.reject_disposable(target)
+    if settings.auth_hardening_enabled:
+        device = auth_hardening.installation(request)
+        identity.throttle(request, "turnstile_send_code", 30)
+        await auth_hardening.verify_human(request, payload.captcha_token, "send-code")
+        await auth_hardening.rate_limit(request, "send-code", target, device)
+    await identity.send_code(payload.channel, target, request, purpose=payload.purpose)
 
 
 @router.post("/code/verify", response_model=AuthResponse, dependencies=browser_write)
 def verify_code(payload: CodeVerify, request: Request, response: Response, user: SessionUser | None = Depends(get_optional_user)):
+    require_browser_login(request, payload.device)
     if payload.link and not user:
         raise HTTPException(401, "Sign in before linking an account.")
     row = identity.verify_code(payload.channel, payload.target, payload.code, request, user.id if user and payload.link else None)
@@ -251,6 +413,7 @@ def verify_code(payload: CodeVerify, request: Request, response: Response, user:
 
 @router.post("/device-code", dependencies=browser_write)
 def create_device_code(device: devices.NativeDevice, request: Request, response: Response):
+    require_browser_login(request, device)
     identity.throttle(request, "device_code", 15)
     stamp = int(time())
     secret = token_urlsafe(32)
@@ -296,12 +459,15 @@ def exchange_device(payload: DevicePoll, request: Request, response: Response):
         raise HTTPException(409, "authorization_pending")
     if not identity.eligible(account):
         raise HTTPException(401, "This account is unavailable.")
-    return signed_in(request, response, account, devices.NativeDevice.model_validate_json(row["device_json"]))
+    device = devices.NativeDevice.model_validate_json(row["device_json"])
+    require_browser_login(request, device)
+    return signed_in(request, response, account, device)
 
 
 @router.post("/oauth/{provider}", dependencies=browser_write)
 def begin_oauth(provider: Provider, request: Request, response: Response, link: bool = False,
                 user: SessionUser | None = Depends(get_optional_user)):
+    require_browser_login(request)
     if link and not user:
         raise HTTPException(401, "Sign in before linking an account.")
     if urlsplit(settings.auth_public_url).netloc != request.url.netloc:
@@ -335,6 +501,8 @@ async def finish_oauth(provider, request, code, state, user):
     try:
         if not code or not state or not hmac.compare_digest(state, request.cookies.get(OAUTH_COOKIE, "")):
             raise HTTPException(400, "This sign-in request expired. Start again.")
+        if settings.auth_web_memory_enabled and user is None and provider != "apple":
+            user = await run_in_threadpool(devices.account_from_refresh_cookie, request)
         row, linking = await identity.oauth_finish(provider, state, code, user)
         if not linking:
             devices.sign_in(request, response, row)

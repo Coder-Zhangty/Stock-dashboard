@@ -12,7 +12,7 @@ npm --prefix desktop install
 npm --prefix desktop start
 ```
 
-生产桌面版默认使用 `127.0.0.1:8032`。开发模式使用 `5174` 上的 Vite 和 `8021` 上的后端代理。用户名下的 Electron 登录状态和标签列表由 Electron 独立保存。
+正式安装包从 `https://trading.hyeroomy.com` 加载工作台，使用和网页相同的账号、行情和云端数据。Electron 的会话与系统浏览器各自保存，因此可用同一账号分别登录。预览站若要求访问凭据，客户端会先提示输入预览凭据，再显示应用的账号入口。源码版 `npm start` 仍使用 `127.0.0.1:8032`；开发模式使用 `5174` 上的 Vite 和 `8021` 上的后端代理。
 
 Windows x64 本机打包：
 
@@ -20,7 +20,7 @@ Windows x64 本机打包：
 npm --prefix desktop run build:win -- '-c.win.signAndEditExecutable=false'
 ```
 
-生成 `desktop/dist/Trade Dashboard Setup 1.0.0.exe` 和免安装目录 `desktop/dist/win-unpacked/`。该命令生成未签名的本机验证包。安装包包含前端、FastAPI 源码、策略和知识库迁移文件；运行仍依赖本机 Python 及 `backend/requirements.txt`。可用 `TRADE_DESKTOP_PYTHON` 指定解释器。已打包应用默认将 SQLite、上传和资讯缓存保存到 `%APPDATA%\Trade Dashboard\backend`；同目录的 `.env` 可连接现有 PostgreSQL 和 AI 服务，或通过 `TRADE_DESKTOP_ENV_FILE` 指定配置。打包不包含开发环境的数据库或密钥。
+生成 `desktop/dist/Trade Dashboard Setup 1.0.1.exe` 和免安装目录 `desktop/dist/win-unpacked/`。该命令生成未签名的本机验证包，运行无需 Python。可在系统托盘菜单核对正在运行的版本。窗口、标签和外观配置继续保存在 `%APPDATA%\Trade Dashboard`；首次成功联网后，已访问的工作台资源、行情快照及已同步的工作区数据可用于离线显示。首次连接前没有线上缓存。旧版的本地账号与数据库不会自动并入线上账号。
 
 ## 实现边界
 
@@ -44,6 +44,8 @@ npm --prefix desktop run build:win -- '-c.win.signAndEditExecutable=false'
 | 桌面壳与图表分层 | REA 本机运行时枚举 `ev_fbf721448e8aa6d532edc1ac874d443cfb70301a3ff2f6a4c1886ca0c95c58d3` 及独立 CDP 页面截图 | 运行中的本地窗口与远端图表是两个渲染面。对照标题栏、顶部工具区、左右功能栏和底部周期栏；实现使用项目 React 组件和图表引擎。 |
 | 右键菜单、快捷键、连接组语义 | 同一 REA 静态证据；`app/menu/bundle.js.map` 的 `menu-items.tsx:189–412`，`index.js.map` 的 `hotkey-service.ts:15–55`、`tab-drag-handler.ts:202–241`、`group.ts:3–20,77–85`；本机窗口观测 `ev_4794c1b2d2f0c389ed365735589d8623ba5774d210c42a7165938a0570805bfe` | 实机右键菜单和标题字段设置与源码相互印证。连接组采用既有组值、周期默认不联动，标签关闭和分离具有不同的空窗口行为。 |
 | 左侧绘图栏和周期菜单 | 原版图表 REA 运行时证据 `ev_27428de81efbd18fb0cbe425539b9c9ccba26c141489696e91e542b54e33ab72`、`ev_7ab5f23940807642ccca0d0d0e689568a47f609ce174574fd4639e2f84f48501`，并在原版窗口实测分组和尺寸 | 复现 52×38 CSS 像素的绘图栏分组及飞出菜单。周期菜单按逐笔、秒、分钟、小时、日及以上、价格范围分组；各品种只启用行情源实际支持的周期，逐笔、秒线和价格范围显示为不可用。 |
+| 图表品种名称和右栏 | TradingView 简体网页版 AAPL 的 REA 浏览器证据 `ev_2efad7dc8cd15e8afd82c2505960f5ef44b76f23546650eaeaa34b1637744e6b` 与右栏参考截图 | 主图名称与自选行代码分别显示；右栏按四列自选表、可拖动分隔线和独立滚动详情重建。详情用本项目的真实报价、日线和事件；第三方品牌图标、季节性和含息总回报不在本轮范围。 |
+| 多市场与衍生品 | TradingView 简体网页版实际品种搜索，REA 被动观测证据 `ev_09043ed5935a51d2946fe03a74db115bd3dbd16724b251685b66db6920f55a9e`；页面显示品种分类、代码/名称两行和右侧来源，选中期货类别后显示国家/地区与类别筛选 | 搜索和自选共享这一布局。期权链采用看涨／行权价／看跌三段，期货可在关联月份合约间切换，事件合约按类别、系列、事件、合约展开。富途完整快照和品种数据表入口位于右栏报价标题。 |
 
 原始 REA 记录及 `tv-original-tab-menu.png`、`tv-original-title-dialog.png` 等截图留在 `%LOCALAPPDATA%\Temp\opencode`。静态图对混淆后的 Electron 边界识别不完整；菜单结论基于明确源码位置和本机可见界面。前端主题覆盖工作台和图表；全部业务弹窗的逐像素一致性未验收。
 

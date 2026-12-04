@@ -49,7 +49,8 @@ export default function GroundedResearchPanel({ current, model }: { current: () 
     return <li key={key}>
       <p>{item.text}</p>
       <dl>{item.anchor_ids.map((id) => <div key={id}><dt>{anchors[id].label} <small>{time(anchors[id].timestamp)}</small></dt>
-        <dd>{format.format(anchors[id].value)} <small>{t(`knowledge.${anchors[id].status}`)}</small></dd></div>)}</dl>
+        <dd>{format.format(anchors[id].value)} <small>{anchors[id].period_end ? `${anchors[id].source} · ${anchors[id].period_end}` :
+          t(`knowledge.${anchors[id].status}`)}</small></dd></div>)}</dl>
       {!!item.comparisons.length && <small>{item.comparisons.map(({ left, operator, right }) =>
         `${format.format(anchors[left].value)} ${operator === 'ABOVE' ? '>' : operator === 'BELOW' ? '<' : '='} ${format.format(anchors[right].value)}`).join(' · ')}</small>}
       {item.level_id && item.trigger && <p><strong>{t(`knowledge.${item.trigger}`)} {format.format(anchors[item.level_id].value)}</strong></p>}
@@ -85,8 +86,9 @@ export default function GroundedResearchPanel({ current, model }: { current: () 
       </section>
       <details><summary>{t('knowledge.factSheet')}</summary>
         <p>{t('knowledge.alignment')}: {t(`knowledge.${report.fact_sheet.moving_average_alignment}`)}</p>
-        <dl>{Object.values(report.fact_sheet.anchors).filter(({ id }) => id.startsWith('level.')).map((level) =>
-          <div key={level.id}><dt>{level.label}</dt><dd>{format.format(level.value)}</dd></div>)}</dl>
+        <dl>{Object.values(report.fact_sheet.anchors).filter(({ id }) => id.startsWith('level.') || id.startsWith('fundamental.')).map((level) =>
+          <div key={level.id}><dt>{level.label}</dt><dd>{format.format(level.value)}
+            {level.period_end && <small> · {level.source} · {level.period_end}</small>}</dd></div>)}</dl>
         {report.fact_sheet.structural_levels.profile_window && <small>{t('knowledge.profileWindow')}: {
           report.fact_sheet.structural_levels.profile_window.map(time).join(' – ')}</small>}
         {report.fact_sheet.active_indicators.map((study) => <section key={study.instance_id}>

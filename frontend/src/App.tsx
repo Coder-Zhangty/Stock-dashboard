@@ -19,12 +19,15 @@ import { pageForLink, type Page, type TabQuote } from './features/desktop/tabs'
 import { useDesktopTabs } from './features/desktop/useDesktopTabs'
 import { AppearanceProvider } from './contexts/AppearanceContext'
 import type { SettingsPage } from './components/settings/SettingsDrawer'
+import { desktopApprovalId } from './features/desktop/desktopApprovalId'
+import type { EventRow } from './features/researchCenter/contracts'
 
 const StockDetail = lazy(() => import('./features/dashboard/StockDetail'))
 const ChartWorkspace = lazy(() => import('./features/dashboard/ChartWorkspace'))
 const FloatingChatOverlay = lazy(() => import('./features/chat/FloatingChatOverlay'))
 const SettingsDrawer = lazy(() => import('./components/settings/SettingsDrawer'))
 const DesktopShell = lazy(() => import('./features/desktop/DesktopShell'))
+const DesktopApproval = lazy(() => import('./features/desktop/DesktopApproval'))
 
 function StockDetailFallback() {
   return (
@@ -95,8 +98,9 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
     setChatOpen(true)
   }
 
-  const openSymbol = (symbol: WorkspaceSymbol, selectedPeriod?: string) => {
-    setPage({ view: 'chart', stock: symbol, period: selectedPeriod ?? (desktop ? period : undefined) })
+  const openSymbol = (symbol: WorkspaceSymbol, selectedPeriod?: string, researchEvent?: EventRow) => {
+    setPage({ view: 'chart', stock: symbol, period: selectedPeriod ?? (desktop ? period : undefined),
+      chartRequest: researchEvent ? { researchEvent } : undefined })
   }
 
   const openScanned = (selection: ScanSelection, row: ScanMatch = selection.row) => {
@@ -115,7 +119,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
         <Suspense fallback={<StockDetailFallback />}>
           {view === 'chart' && <ChartWorkspace symbol={stock} onSelectSymbol={openSymbol} initialPeriod={period}
             chartRequest={page.chartRequest}
-            initialPanel={page.initialPanel} initialKnowledge={page.initialKnowledge}
+            initialPanel={page.initialPanel} initialKnowledge={page.initialKnowledge} initialResearch={page.initialResearch}
             localTab={desktop?.localTab} onPeriodChange={desktop?.setPeriod} openPrimary={desktop?.openPrimary}
             onOpenHome={desktop?.openHome} onQuoteChange={desktop?.setQuote} desktopTab={desktop?.id} syncAcrossWindows={desktop?.crosshair}
             session={session} logout={logout} onOpenAccount={onOpenAccount}
@@ -123,7 +127,7 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
             chatPanel={chat} onCloseChat={closeChat} onToggleChat={toggleChat}
             onOpenDetails={() => setPage({ view: 'detail', stock })} onOpenScreener={(scanIndicator) => setPage({ view: 'screener', stock, scanIndicator })}
             onChatWithAI={handleOpenChatForStock} />}
-          {view === 'detail' && stock.market !== 'CRYPTO' && !stock.expression && <StockDetail key={workspaceSymbolKey(stock)} code={stock.code} market={stock.market} onBack={() => openSymbol(stock)}
+          {view === 'detail' && stock.market !== 'CRYPTO' && stock.market !== 'FUTU' && !stock.expression && <StockDetail key={workspaceSymbolKey(stock)} code={stock.code} market={stock.market} onBack={() => openSymbol(stock)}
              onOpenChart={(period) => setPage({ view: 'chart', stock, period, chartRequest: { period } })} onChatWithAI={handleOpenChatForStock} />}
           {view === 'screener' && <Dashboard initialTab={page.screenerTab} initialIndicator={page.scanIndicator} onScanSelection={openScanned} onSelectStock={(code, market) => {
             setScanSelection(undefined)
@@ -143,8 +147,11 @@ function AppInner({ page, setPage, chatOpen, setChatOpen, session, acceptSession
 }
 
 function App() {
-  const { session, acceptSession, logout, isLoading } = useAuth()
-  const [settings, setSettings] = useState<SettingsPage>()
+  const { session, acceptSession, logout, isLoading, offline } = useAuth()
+  const [desktopApproval] = useState(desktopApprovalId)
+  const [settings, setSettings] = useState<SettingsPage | undefined>(
+    () => new URLSearchParams(location.search).has('account') ? 'account' : undefined,
+  )
   const [launch] = useState(() => {
     const url = new URL(location.href)
     const alert = pageForAlert(url)
@@ -165,10 +172,12 @@ function App() {
     <ErrorBoundary>
       <AppearanceProvider desktopTheme={launch.desktop ? desktop.preferences.theme : undefined}
         changeDesktopTheme={(theme) => desktop.changePreferences({ ...desktop.preferences, theme })}>
-      <ChatProvider key={session?.userId ?? 'guest'} session={session}>
+      {desktopApproval ? <Suspense fallback={null}>
+        <DesktopApproval id={desktopApproval} session={session} loading={isLoading} acceptSession={acceptSession} />
+      </Suspense> : <ChatProvider key={session?.userId ?? 'guest'} session={session}>
         <CloudWorkspaceProvider userId={session?.userId ?? null}>
           {launch.desktop ? <Suspense fallback={<StockDetailFallback />}>
-            <DesktopShell {...desktop} onOpenSettings={setSettings} accountName={session?.name}
+            <DesktopShell {...desktop} onOpenSettings={setSettings} accountName={session?.name} offline={offline}
               renderNotice={(open) => <WorkspaceNotice open={open} />}
               renderPage={(tab, actions) => <AppInner {...props} page={tab.page} setPage={actions.setPage}
                 chatOpen={!!tab.chatOpen} setChatOpen={actions.setChatOpen}
@@ -185,7 +194,7 @@ function App() {
               desktop={launch.desktop ? desktop : undefined} />
           </Suspense>}
         </CloudWorkspaceProvider>
-      </ChatProvider>
+      </ChatProvider>}
       </AppearanceProvider>
     </ErrorBoundary>
   )

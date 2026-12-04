@@ -23,7 +23,7 @@ const FINANCIAL = ['All', 'Valuation', 'Profitability', 'Growth', 'Cash Flow', '
 const ROW_HEIGHT = 49
 const INSTANCE_COLORS = ['#efa86d', '#60cdb2', '#df89a4', '#c2a2fd', '#b5cb81']
 
-type Tab = 'Favorites' | 'Technicals' | 'Financials' | 'My Scripts' | 'Popular'
+type Tab = 'Favorites' | 'Technicals' | 'Financials' | 'My Scripts' | 'Popular' | 'Macro & EDB' | 'Sentiment'
 type Props = {
   engine: ReturnType<typeof useIndicators>
   preferences: IndicatorPreferences
@@ -306,7 +306,9 @@ export default function IndicatorCatalog({ engine, preferences, onChange, close,
       </div>
       <div className="catalog-main" data-preview={mobilePreview || Boolean(manual)}>
         <nav className="catalog-nav" aria-label={t('catalog.categories')}>
-          {(['Favorites', 'Technicals', 'Financials', 'My Scripts', 'Popular'] as const).map((key) => <button key={key} type="button"
+          {(['Favorites', 'Technicals', 'Financials', 'Macro & EDB', 'Sentiment', 'My Scripts', 'Popular'] as const)
+            .filter((key) => !['Macro & EDB', 'Sentiment'].includes(key) || engine.catalog.some((entry) => entry.category === key))
+            .map((key) => <button key={key} type="button"
             aria-pressed={tab === key} onClick={() => chooseTab(key)}>{t(`catalog.tab.${key}`)}</button>)}
           {(tab === 'Technicals' || tab === 'Financials') && <div className="catalog-categories">
             {(tab === 'Technicals' ? TECHNICAL : FINANCIAL).map((key) => <button type="button" key={key}

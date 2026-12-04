@@ -4,8 +4,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 
 from app.api.deps import SessionUser, get_current_user
 from app.core.database import get_db
-from app.schemas.drawings import DrawingObject
-from app.schemas.market_series import Market
+from app.schemas.drawings import DrawingMarket, DrawingObject
 from app.services.cloud_workspace import record_object
 
 router = APIRouter(prefix="/api/drawings", tags=["drawings"])
@@ -19,7 +18,7 @@ def require_workspace_header(x_workspace_request: Annotated[str | None, Header()
 
 
 @router.get("", response_model=list[DrawingObject])
-def list_drawings(user: User, market: Market, symbol: str = Query(min_length=1, max_length=160)):
+def list_drawings(user: User, market: DrawingMarket, symbol: str = Query(min_length=1, max_length=160)):
     with get_db() as conn:
         rows = conn.execute(
             """SELECT d.drawing_json, EXISTS (
@@ -60,7 +59,7 @@ def put_drawing(drawing: DrawingObject, user: User, create_only: bool = False):
 
 
 @router.delete("/{drawing_id}", status_code=204, dependencies=[Depends(require_workspace_header)])
-def delete_drawing(drawing_id: str, user: User, market: Market, symbol: str = Query(min_length=1, max_length=160)):
+def delete_drawing(drawing_id: str, user: User, market: DrawingMarket, symbol: str = Query(min_length=1, max_length=160)):
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(

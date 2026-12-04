@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Laptop, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { toErrorMessage } from '../../services/api'
@@ -7,6 +7,7 @@ import {
   type AuthDevice, type CodeChannel, type SignInMethods,
 } from '../../services/auth'
 import type { AuthSession } from '../../types/auth'
+import { HumanVerificationField, type HumanVerificationFieldHandle } from '../auth/HumanVerificationField'
 
 export default function AccountSettings({ session, logout }: { session: AuthSession; logout: () => Promise<void> }) {
   const { t, locale } = useI18n()
@@ -19,8 +20,11 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
   const [linkCode, setLinkCode] = useState<{ mode: CodeChannel; dest: string }>()
   const [codeSent, setCodeSent] = useState(false)
   const [verification, setVerification] = useState('')
+  const [captcha, setCaptcha] = useState('')
+  const challenge = useRef<HumanVerificationFieldHandle>(null)
   const [deviceCode, setDeviceCode] = useState('')
   const [revoke, setRevoke] = useState<string>()
+  const desktopSignIn = !!(window.electronAPI?.account && methods?.desktop_pkce)
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
 
   useEffect(() => {
@@ -44,6 +48,7 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
     setLinkCode({ mode, dest: mode === 'email' ? session.email : '' })
     setCodeSent(false)
     setVerification('')
+    setCaptcha('')
   }
 
   function deviceTitle(device: AuthDevice) {
@@ -70,20 +75,26 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
       <h3><ShieldCheck size={17} />{t('account.security')}</h3>
       <p>{t('account.securityHint')}</p>
       <div className="studio-actions account-action-row">
-        {methods?.passkey && supportsPasskeys() && <button className="workspace-tool" type="button" disabled={busy}
+        {desktopSignIn && <button className="workspace-tool" type="button"
+          onClick={() => window.electronAPI?.openExternal(`${location.origin}/?account=1`)}>{t('account.manageInBrowser')}</button>}
+        {!desktopSignIn && methods?.passkey && supportsPasskeys() && <button className="workspace-tool" type="button" disabled={busy}
           onClick={() => void run(async () => { await usePasskey('register'); setNotice(t('cloud.identityLinked')) })}>{t('cloud.addPasskey')}</button>}
-        {methods?.oauth.map((provider) => <button key={provider} className="workspace-tool" type="button" disabled={busy}
+        {!desktopSignIn && methods?.oauth.map((provider) => <button key={provider} className="workspace-tool" type="button" disabled={busy}
           onClick={() => void run(() => startOAuth(provider, true))}>{t('cloud.link')} {t(`cloud.oauth.${provider}`)}</button>)}
-        {methods?.email_code && !session.email.endsWith('.invalid') && <button className="workspace-tool" type="button" disabled={busy}
+        {!desktopSignIn && methods?.email_code && !session.email.endsWith('.invalid') && <button className="workspace-tool" type="button" disabled={busy}
           onClick={() => beginLink('email')}>{t('cloud.link')} {t('cloud.email')}</button>}
-        {methods?.sms_code && <button className="workspace-tool" type="button" disabled={busy}
+        {!desktopSignIn && methods?.sms_code && <button className="workspace-tool" type="button" disabled={busy}
           onClick={() => beginLink('sms')}>{t('cloud.link')} {t('cloud.phone')}</button>}
       </div>
       {linkCode && <form className="account-inline-form" onSubmit={(event) => {
         event.preventDefault()
         void run(async () => {
           if (!codeSent) {
-            await sendSignInCode(linkCode.mode, linkCode.dest)
+            try {
+              await sendSignInCode(linkCode.mode, linkCode.dest, captcha)
+            } finally {
+              challenge.current?.reset()
+            }
             setCodeSent(true)
             setNotice(t('cloud.codeSent'))
           } else {
@@ -98,7 +109,11 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
             onChange={(event) => { setLinkCode({ ...linkCode, dest: event.target.value }); setCodeSent(false); setVerification('') }} /></label>
         {codeSent && <label>{t('cloud.code')}<input required value={verification} pattern="[0-9]{6}" maxLength={6}
           inputMode="numeric" autoComplete="one-time-code" onChange={(event) => setVerification(event.target.value)} /></label>}
-        <button className="workspace-tool" disabled={busy} type="submit">{t(codeSent ? 'cloud.link' : 'cloud.sendCode')}</button>
+        {!codeSent && methods?.turnstile_site_key && <HumanVerificationField ref={challenge} config={{
+          provider: 'turnstile', siteKey: methods.turnstile_site_key, mockTokenHint: null,
+        }} action="send-code" value={captcha} onChange={setCaptcha} label={t('account.humanVerification')} />}
+        <button className="workspace-tool" disabled={busy || !codeSent && !!methods?.turnstile_site_key && !captcha}
+          type="submit">{t(codeSent ? 'cloud.link' : 'cloud.sendCode')}</button>
         <button className="workspace-tool" disabled={busy} type="button" onClick={() => setLinkCode(undefined)}>{t('workspace.close')}</button>
       </form>}
       <form className="account-inline-form" onSubmit={(event) => {

@@ -37,6 +37,14 @@
   padding-left: 76px;
 }
 .desktop-titlebar button, .desktop-titlebar details { -webkit-app-region: no-drag; }
+.desktop-connection-status {
+  align-self: center;
+  white-space: nowrap;
+  padding-inline: 6px;
+  font-size: 11px;
+  color: var(--desktop-muted);
+  -webkit-app-region: no-drag;
+}
 .desktop-chrome-button {
   display: inline-flex;
   min-width: 33px;
@@ -288,20 +296,8 @@
 .desktop-workbench :is(.workspace-drawing-rail, .workspace-panel-rail) .workspace-tool { width: 34px; height: 35px; }
 .desktop-workbench .workspace-sidebar { background: var(--desktop-panel); }
 .desktop-workbench .workspace-sidebar-heading { min-height: 45px; }
-.desktop-sidebar-resize {
-  z-index: 12;
-  flex: 0 0 3px;
-  background: var(--desktop-gutter);
-  cursor: col-resize;
-  touch-action: none;
-}
-.desktop-sidebar-resize:is(:hover, :focus-visible) { background: #797979; }
-@media (min-width: 761px) {
-  .desktop-workbench .workspace-sidebar { width: min(var(--desktop-side-width, clamp(260px, 26vw, 340px)), 50vw); }
-}
-@media (max-width: 760px) {
-  .desktop-sidebar-resize { display: none; }
-}
+.desktop-workbench .workspace-sidebar-resize:not(:hover, :focus-visible) { background: var(--desktop-gutter); }
+.desktop-workbench .workspace-quote-panel { background: var(--desktop-panel); }
 .desktop-workbench .workspace-footer { background: var(--desktop-panel); }
 .desktop-workbench .workspace-watermark { display: none; }
 .desktop-workbench .workspace-chart-legend { top: 6px; left: 9px; }

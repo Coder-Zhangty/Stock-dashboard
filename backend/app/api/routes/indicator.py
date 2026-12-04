@@ -12,7 +12,7 @@ from app.core.database import get_db
 from app.schemas.indicator import (IndicatorCalculation, IndicatorCatalogItem, IndicatorPayload, InlineIndicatorRequest,
                                    InlineIndicatorResult, PopularityRequest)
 from app.schemas.market_series import StandardOHLCV
-from app.services.indicator_engine import REGISTRY, STUDIES, calculate, catalog as registered_catalog, evaluate_series, validate_params
+from app.services.indicator_engine import REGISTRY, STUDIES, calculate, catalog as registered_catalog, evaluate_series, manifest_for, validate_params
 from app.services.market_gateway import MarketUnavailable, series_markets
 
 router = APIRouter(prefix="/api/indicators", tags=["indicators"])
@@ -33,12 +33,12 @@ def popular():
             """SELECT indicator_id,COUNT(*) AS hits FROM indicator_popularity WHERE day>=?
                GROUP BY indicator_id ORDER BY hits DESC, indicator_id LIMIT 50""", (cutoff,),
         ).fetchall()
-    return [row["indicator_id"] for row in rows if row["indicator_id"] in REGISTRY]
+    return [row["indicator_id"] for row in rows if manifest_for(row["indicator_id"])]
 
 
 @router.post("/usage", status_code=204, dependencies=[Depends(require_workspace_header)])
 def usage(body: PopularityRequest, request: Request, user=Depends(get_optional_user)):
-    if body.indicator_id not in REGISTRY:
+    if not manifest_for(body.indicator_id):
         raise HTTPException(404, "Unknown public indicator")
     visitor = f"account:{user.id}" if user else f"ip:{request.client.host if request.client else 'unknown'}"
     now = datetime.now(timezone.utc).date()
@@ -76,7 +76,7 @@ async def evaluate(request: InlineIndicatorRequest):
 
 @router.post("/calculate", response_model=IndicatorPayload, response_model_exclude_none=True)
 async def compute(request: IndicatorCalculation):
-    if request.indicator_id not in REGISTRY:
+    if not manifest_for(request.indicator_id):
         raise HTTPException(404, "Unknown indicator")
     try:
         async with WORKERS:

@@ -264,8 +264,9 @@ class GeometryLayer implements ISeriesPrimitive {
   private shapes: StructOverlayPayload = { boxes: [], segments: [] }
   private latest?: UTCTimestamp
   private repaint?: () => void
+  private ribbon = false
 
-  constructor(private chart: IChartApi, private price: PriceSeries) {}
+  constructor(private chart: IChartApi, private price: Pick<PriceSeries, 'priceToCoordinate'>) {}
   attached({ requestUpdate }: SeriesAttachedParameter) { this.repaint = requestUpdate }
   detached() { this.repaint = undefined }
 
@@ -274,13 +275,15 @@ class GeometryLayer implements ISeriesPrimitive {
     const segments: StructOverlayPayload['segments'] = []
     this.latest = points.at(-1)?.time
     const live = points.at(-1)?.value
+    this.ribbon = plot.type === 'zones' && (plot.id === 'fear' || plot.id === 'greed')
     for (const { value } of points) {
       if (!isStructure(value)) continue
       const id = `${plot.id}:${value.start}:${value.first}:${value.second}`
       if (plot.type === 'zones') boxes.set(id, {
-        id, start_ts: value.start, end_ts: value === live ? null : value.end,
+        id, start_ts: value.start, end_ts: value === live && !this.ribbon ? null : value.end,
         top_price: Math.max(value.first, value.second), bottom_price: Math.min(value.first, value.second),
-        fill_color: transparency(plot.color, '2d'), border_color: plot.color, label: value === live ? plot.title : undefined,
+        fill_color: transparency(plot.color, this.ribbon ? '15' : '2d'), border_color: plot.color,
+        label: value === live && !this.ribbon ? plot.title : undefined,
       })
       else segments.push({
         id: `${id}:${value.end}`, p1: { timestamp: value.start, price: value.first }, p2: { timestamp: value.end, price: value.second },
@@ -292,7 +295,7 @@ class GeometryLayer implements ISeriesPrimitive {
   }
 
   private view: ReturnType<NonNullable<ISeriesPrimitive['paneViews']>>[number] = {
-    zOrder: () => 'normal',
+    zOrder: () => this.ribbon ? 'bottom' : 'normal',
     renderer: () => ({
       draw: (target) => target.useMediaCoordinateSpace(({ context, mediaSize }) => {
         const scale = this.chart.timeScale()
@@ -304,12 +307,15 @@ class GeometryLayer implements ISeriesPrimitive {
         for (const box of this.shapes.boxes) {
           const left = x(box.start_ts)
           const right = box.end_ts == null ? this.latest == null ? null : scale.timeToCoordinate(this.latest) : x(box.end_ts)
-          const top = y(box.top_price), bottom = y(box.bottom_price)
+          const top = this.ribbon ? 0 : y(box.top_price)
+          const bottom = this.ribbon ? mediaSize.height : y(box.bottom_price)
           if (left == null || right == null || top == null || bottom == null || right < 0 || left > mediaSize.width) continue
-          const width = Math.max(1, right - left)
+          const halfBar = this.ribbon ? scale.options().barSpacing / 2 : 0
+          const width = Math.max(1, right - left + 2 * halfBar)
           context.fillStyle = box.fill_color
           context.strokeStyle = box.border_color
-          context.fillRect(left, top, width, bottom - top)
+          context.fillRect(left - halfBar, top, width, bottom - top)
+          if (this.ribbon) continue
           context.strokeRect(left, top, width, bottom - top)
           if (box.label) {
             context.fillStyle = box.border_color
@@ -351,9 +357,9 @@ export class IndicatorLayers {
 
   constructor(private chart: IChartApi) {}
 
-  private create(pane: string, plot: PlotPayload, price: PriceSeries) {
+  private create(pane: string, plot: PlotPayload, price: PriceSeries, scaleId: string) {
     const place = pane === 'main' ? price.getPane().paneIndex() : this.panes.get(pane)!.paneIndex()
-    if (pane === 'main' && plot.type === 'line' && plot.data.length > DISPLAY_LIMIT) {
+    if (pane === 'main' && plot.type === 'line' && !plot.separate_scale && plot.data.length > DISPLAY_LIMIT) {
       const viewport = new LineViewport(this.chart, price)
       price.attachPrimitive(viewport)
       return {
@@ -388,12 +394,25 @@ export class IndicatorLayers {
       }
     }
     if (plot.type === 'segments' || plot.type === 'zones') {
-      const geometry = new GeometryLayer(this.chart, price)
-      price.attachPrimitive(geometry)
+      const subSeries = pane === 'main' ? undefined : this.chart.addSeries(LineSeries, { ...seriesOptions, lineVisible: false }, place)
+      const host = subSeries ?? price
+      const geometry = new GeometryLayer(this.chart, host)
+      host.attachPrimitive(geometry)
       return {
-        series: [],
-        detach: () => price.detachPrimitive(geometry),
-        update: (next: PlotPayload, points: Point[]) => geometry.update(next, points),
+        series: subSeries ? [subSeries] : [],
+        detach: () => host.detachPrimitive(geometry),
+        update: (next: PlotPayload, points: Point[]) => {
+          if (subSeries) {
+            const endpoints = new Map<UTCTimestamp, number>()
+            for (const { value } of points) {
+              if (!isStructure(value)) continue
+              endpoints.set(pointTime(value.start), value.first)
+              endpoints.set(pointTime(value.end), value.second)
+            }
+            subSeries.setData([...endpoints].sort(([left], [right]) => left - right).map(([time, value]) => ({ time, value })))
+          }
+          geometry.update(next, points)
+        },
       }
     }
     if (plot.type === 'histogram') {
@@ -433,7 +452,8 @@ export class IndicatorLayers {
         },
       }
     }
-    const series = this.chart.addSeries(LineSeries, { ...seriesOptions, title: plot.title }, place)
+    const series = this.chart.addSeries(LineSeries, { ...seriesOptions, title: plot.title,
+      ...(plot.separate_scale ? { priceScaleId: scaleId } : {}) }, place)
     const pointData = ({ time, value, color }: Point) => typeof value === 'number'
       ? { time, value, color: color ?? undefined } : { time }
     return {
@@ -472,7 +492,7 @@ export class IndicatorLayers {
           this.panes.set(pane, instance)
         }
         let layer = this.layers.get(id)
-        if (layer && (layer.plot.type !== plot.type || layer.pane !== pane || layer.detach && this.markerSeries !== price
+        if (layer && (layer.plot.type !== plot.type || layer.pane !== pane || layer.plot.separate_scale !== plot.separate_scale || layer.detach && this.markerSeries !== price
           || pane === 'main' && plot.type === 'line' && (layer.plot.data.length > DISPLAY_LIMIT) !== (plot.data.length > DISPLAY_LIMIT))) {
           layer.detach?.()
           layer.series.forEach((series) => this.chart.removeSeries(series))
@@ -484,7 +504,7 @@ export class IndicatorLayers {
           && layer.plot.colors === plot.colors && layer.plot.color === plot.color && layer.plot.negative_color === plot.negative_color
           && layer.plot.lineWidth === plot.lineWidth && layer.plot.lineStyle === plot.lineStyle
           && layer.plot.graduated === plot.graduated) continue
-        const next = layer ?? this.create(pane, plot, price)
+        const next = layer ?? this.create(pane, plot, price, `external:${id}`)
         next.update(plot, payload.timestamps.flatMap((stamp, index) => available.has(stamp)
           ? [{ time: pointTime(stamp), value: plot.data[index], color: plot.colors?.[index] }] : []))
         this.layers.set(id, { ...next, pane, plot, timestamps: payload.timestamps, last: payload.timestamps.at(-1) })

@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     realtime_equity_ws: str = ""
     realtime_equity_bearer: str = ""
     realtime_equity_markets: str = ""
+    futu_quote_markets: str = ""
+    futu_oauth_file: str = ""
 
     # ── AI Provider (canonical names) ──
     ai_provider: str = "deepseek"
@@ -144,6 +146,11 @@ class Settings(BaseSettings):
     auth_sms_token: str = ""
     auth_sms_from: str = ""
     auth_public_url: str = ""
+    auth_hardening_enabled: bool = False
+    auth_desktop_pkce_enabled: bool = False
+    auth_web_memory_enabled: bool = False
+    auth_redis_url: str = ""
+    auth_disposable_email_domains: str = ""
     oauth_github_id: str = ""
     oauth_github_secret: str = ""
     oauth_google_id: str = ""
@@ -189,6 +196,12 @@ class Settings(BaseSettings):
     # ── External APIs ──
     tushare_token: str = ""
     fmp_api_key: str = ""
+    research_center_features: str = ""
+    research_center_sources: str = ""
+    research_center_model_sources: str = ""
+    research_center_fred_api_key: str = ""
+    research_center_auto_audit: bool = False
+    research_center_refresh_symbols: str = ""
     alpaca_data_key: str = ""
     alpaca_data_secret: str = ""
     tradier_token: str = ""
@@ -265,6 +278,15 @@ class Settings(BaseSettings):
                 errors.append(msg)
             else:
                 warnings.append(msg)
+
+        if self.auth_hardening_enabled and not (self.auth_redis_url and self.turnstile_secret_key and
+                self.turnstile_site_key and self.smtp_host and (self.auth_email_from or self.smtp_username)):
+            errors.append("Hardened registration requires Redis, Turnstile keys, and SMTP.")
+        if self.auth_hardening_enabled or self.auth_web_memory_enabled or self.auth_desktop_pkce_enabled:
+            if not self.auth_public_url.startswith("https://") or not self.session_cookie_secure or self.session_cookie_samesite != "lax":
+                errors.append("Hardened authentication requires an HTTPS AUTH_PUBLIC_URL and Secure, SameSite=Lax cookies.")
+            if not 10 <= self.access_token_expire_minutes <= 15 or not 14 <= self.session_ttl_days <= 30:
+                errors.append("Hardened authentication requires a 10–15 minute access token and a 14–30 day session.")
 
         if self.is_production:
             if self.captcha_provider != "turnstile" or not self.turnstile_secret_key or not self.turnstile_site_key:

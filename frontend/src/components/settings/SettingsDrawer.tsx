@@ -37,10 +37,14 @@ export default function SettingsDrawer({ page, setPage, close, session, acceptSe
     node?.showModal()
     return () => node?.close()
   }, [])
+  useEffect(() => {
+    dialog.current?.querySelector('nav button[aria-current="page"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [page])
 
   const selected = PAGES.find(({ id }) => id === page)!
   const title = page === 'account' && !session && !authLoading ? t('account.entry') : t(selected.label)
-  return <dialog className="app-settings-dialog" aria-labelledby="app-settings-title" ref={dialog}
+  return <dialog className="app-settings-dialog" data-account-entry={page === 'account' && !session || undefined}
+    aria-labelledby="app-settings-title" ref={dialog}
     onCancel={(event) => { event.preventDefault(); close() }} onClick={(event) => {
       if (event.target !== event.currentTarget) return
       const bounds = event.currentTarget.getBoundingClientRect()

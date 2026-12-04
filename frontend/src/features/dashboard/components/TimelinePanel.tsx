@@ -9,6 +9,7 @@ import type { Attribution, Timeline, TimelineEvent } from '../../../types/resear
 import { isIntradayTimeframe, type Timeframe } from '../chartPeriods'
 import { STUDIO_HEADERS } from '../useIndicatorStudio'
 import type { WorkspaceSymbol } from '../workspacePreferences'
+import { INSTITUTIONAL_API, isTarget, TARGET_KEY, useResource } from '../../researchCenter/contracts'
 
 export const IMPORTANCE = ['high', 'medium', 'low'] as const
 const MARKERS = {
@@ -21,7 +22,7 @@ const MARKERS = {
 
 export function useEventTimeline(symbol: WorkspaceSymbol, timeframe: Timeframe, first?: number, last?: number) {
   const [result, setResult] = useState<{ query: string; data?: Timeline; error?: string }>()
-  const query = first != null && last != null && !symbol.expression
+  const query = first != null && last != null && !symbol.expression && symbol.market !== 'FUTU'
     ? new URLSearchParams({ symbol: symbol.code, market: symbol.market, timeframe, start: String(first - Math.min(first, 2 * 86_400_000)),
       end: String(isIntradayTimeframe(timeframe) ? last + 86_400_000 : chartPeriodEnd(last / 1000, timeframe) * 1000) }).toString()
     : ''
@@ -64,9 +65,10 @@ interface Props {
   symbol: WorkspaceSymbol
   timeframe: Timeframe
   onJump: (timestamp: number) => void
+  institutional?: boolean
 }
 
-export default function TimelinePanel({ data, loading, error, events, active, toggle, selected, symbol, timeframe, onJump }: Props) {
+export default function TimelinePanel({ data, loading, error, events, active, toggle, selected, symbol, timeframe, onJump, institutional }: Props) {
   const { t, locale } = useI18n()
   const { isLoggedIn } = useChatContext()
   const [result, setResult] = useState<{ query: string; data?: Attribution; error?: string }>()
@@ -78,6 +80,8 @@ export default function TimelinePanel({ data, loading, error, events, active, to
   const visible = nearby.length ? nearby : events.slice(-20).reverse()
   const number = new Intl.NumberFormat(locale, { maximumFractionDigits: 2, notation: 'compact' })
   const percent = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 2 })
+  const unlocks = useResource<{ items: { record_id: string; name: string; event_date: string; url: string; numbers: Record<string, string> }[] }>(
+    institutional && isTarget(symbol) ? `${INSTITUTIONAL_API}/datasets/lockups?${new URLSearchParams({ scope: TARGET_KEY(symbol) })}` : null)
   const date = (stamp: number, precision: TimelineEvent['precision']) => new Intl.DateTimeFormat(locale, {
     dateStyle: 'medium', ...(precision === 'minute' ? { timeStyle: 'short' as const } : {}), timeZone: 'UTC',
   }).format(stamp)
@@ -100,6 +104,13 @@ export default function TimelinePanel({ data, loading, error, events, active, to
   }
 
   return <div className="workspace-studio">
+    {institutional && !!unlocks?.data?.items.length && <section className="studio-section">
+      <h3>{locale.startsWith('zh') ? '未来 12 个月限售解禁' : 'Anticipated share unlocks: next 12 months'}</h3>
+      {unlocks.data.items.slice(0, 20).map((event) => <article key={`${event.record_id}:${event.url}`} className="alert-card">
+        <a href={event.url} target="_blank" rel="noopener noreferrer">{event.event_date} · {event.name}</a>
+        {event.numbers.float_fraction != null && <small> · {percent.format(Number(event.numbers.float_fraction))}</small>}
+      </article>)}
+    </section>}
     <section className="studio-section">
       <p>{t('research.eventsHint')}</p>
       <div className="studio-actions">

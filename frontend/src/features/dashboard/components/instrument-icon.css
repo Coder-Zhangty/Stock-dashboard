@@ -1,0 +1,35 @@
+.instrument-icon {
+  display: inline-grid;
+  position: relative;
+  place-items: center;
+  flex: none;
+  align-self: center;
+  border-radius: 50%;
+  background: var(--ui-accent-bg);
+  color: var(--workspace-accent);
+  vertical-align: middle;
+}
+.instrument-icon:is([data-artwork="logo"], [data-artwork="underlying"]):has(img[data-loaded]) { background: #fff; }
+.instrument-icon:has(img):not(:has(img:not([data-loaded]))) > svg { visibility: hidden; }
+.instrument-icon > img {
+  display: block;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: contain;
+}
+.instrument-icon:has(img:not([data-loaded])) > img { visibility: hidden; }
+.instrument-icon:is([data-artwork="market"], [data-artwork="currency"]) > img { object-fit: cover; }
+.instrument-icon[data-pair="true"]:not(:has(img:not([data-loaded]))) { background: transparent; }
+.instrument-icon[data-pair="true"] > img {
+  position: absolute;
+  width: 72%;
+  height: 72%;
+  border: 1px solid rgb(var(--db-bg-secondary));
+  background: #fff;
+  object-fit: cover;
+}
+.instrument-icon[data-pair="true"] > img:first-of-type { inset: 0 auto auto 0; }
+.instrument-icon[data-pair="true"] > img:last-of-type { inset: auto 0 0 auto; }
+.futu-contract-icon { display: inline-flex; align-items: center; gap: 5px; }

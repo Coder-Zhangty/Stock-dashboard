@@ -81,7 +81,7 @@ def resolve_factors(request: ScanRequest, user_id: str | None):
                 raise PermissionError("Sign in to scan with a saved indicator")
             custom = indicator_studio.get_saved(user_id, factor.indicator_id)
         manifest = custom.manifest if custom else REGISTRY.get(factor.indicator_id)
-        if not manifest or manifest.indicator_id in {"confirmed_mtf", "intrabar_mtf"} or manifest.category == "Financials":
+        if not manifest or manifest.indicator_id in {"confirmed_mtf", "intrabar_mtf"} or manifest.category not in {"Technicals", "My Scripts"}:
             raise ValueError("Choose an indicator using the scan timeframe")
         plot = next((plot for plot in manifest.plots if plot.id == factor.plot_id), None)
         strategy_signal = custom and custom.has_strategy and factor.plot_id in {"entry", "exit"}
@@ -115,7 +115,7 @@ def builtin_matrix(factors, histories):
     return factors_on_tensor(factors, histories)
 
 
-def match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar):
+def match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar, expected=None):
     sizes = np.count_nonzero(snapshot.closes <= cutoff, axis=1).astype(np.int32)
     if not np.any(sizes):
         return [], len(members)
@@ -123,7 +123,9 @@ def match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness
     confirmed_at = snapshot.closes[rows, np.maximum(0, sizes - 1)]
     age_sensitive = np.asarray([timeframe == "1D" or market == "CRYPTO" for market, _, _ in members])
     eligible = ((sizes > 0) & (snapshot.fetched_at >= as_of - freshness) & (snapshot.fetched_at <= as_of)
-                & (~age_sensitive | (confirmed_at >= as_of - oldest_bar)))
+                 & (~age_sensitive | (confirmed_at >= as_of - oldest_bar)))
+    if expected is not None:
+        eligible &= confirmed_at >= np.asarray([expected[market] or 0 for market, _, _ in members])
     unavailable = len(members) - int(eligible.sum())
     sizes[~eligible] = 0
     matrix = factors_on_tensor(factors, tensor=snapshot.tensor, lengths=sizes)
@@ -145,11 +147,11 @@ def match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness
     ], unavailable
 
 
-def scan_resident_tensor(members, timeframe, factors, cutoff, as_of, freshness, oldest_bar):
+def scan_resident_tensor(members, timeframe, factors, cutoff, as_of, freshness, oldest_bar, expected=None):
     # A provider snapshot may update a row in place; keep it stable for the compiled scan.
     with research_store.LOCK:
         snapshot = research_store.get_tensor([(market, symbol) for market, symbol, _ in members], timeframe)
-        return match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar)
+        return match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar, expected)
 
 
 async def factor_match(history, factors, matrix, index):
@@ -184,14 +186,15 @@ async def factor_match(history, factors, matrix, index):
     return values
 
 
-async def scan(request: ScanRequest, user_id: str | None):
+async def scan(request: ScanRequest, user_id: str | None, *, members=None, as_of=None):
     factors = resolve_factors(request, user_id)
     async with ACTIVE_SCANS:
-        members = await universe(request)
+        fixed_snapshot = as_of is not None
+        members = await universe(request) if members is None else members
         total = len(members)
         if not total:
             raise ValueError("No instruments available in the selected universe")
-        as_of = int(time() * 1000)
+        as_of = int(time() * 1000) if as_of is None else as_of
         cutoff = as_of - 60_000
         expected = {market: latest_expected_close(market, request.timeframe, cutoff) for market in {row[0] for row in members}}
         freshness = 90 * 60_000 if request.timeframe == "1D" else 10 * 60_000
@@ -200,7 +203,7 @@ async def scan(request: ScanRequest, user_id: str | None):
         yield ScanUpdate(status="running", total=total, processed=0, unavailable=0, matches=[])
         if not request.refresh_missing and not request.min_float_cap_cny and all(map(tensor_factor, factors)):
             matches, unavailable = await asyncio.to_thread(scan_resident_tensor, members, request.timeframe, factors,
-                                                           cutoff, as_of, freshness, oldest_bar)
+                                                            cutoff, as_of, freshness, oldest_bar, expected if fixed_snapshot else None)
             for offset in range(0, len(matches), 512):
                 yield ScanUpdate(status="running", total=total, processed=total, unavailable=unavailable,
                                  matches=matches[offset:offset + 512])
@@ -246,7 +249,7 @@ async def scan(request: ScanRequest, user_id: str | None):
             for market, symbol, name in batch:
                 series = stored.get((market, symbol))
                 closed = confirmed_bars(series, (market,), cutoff) if series else []
-                if not closed or (as_of - closed[-1][1][1] > oldest_bar
+                if not closed or (fixed_snapshot and expected[market] and closed[-1][1][1] < expected[market]) or (as_of - closed[-1][1][1] > oldest_bar
                                   and (request.timeframe == "1D" or market == "CRYPTO")):
                     unavailable += 1
                     continue

@@ -4,8 +4,9 @@ export function chooseNewerQuote<T extends Partial<StockQuote>>(previous: T | un
   if (!previous) return incoming
   const previousTime = Date.parse(previous.quote_at ?? '')
   const incomingTime = Date.parse(incoming.quote_at ?? '')
-  if ((incoming.stale && !previous.stale) || (incomingTime < previousTime)) {
+  if (Number.isFinite(previousTime) && (!Number.isFinite(incomingTime) || incomingTime < previousTime)) {
     return { ...previous, stale: true }
   }
+  if (!Number.isFinite(incomingTime) && incoming.stale && !previous.stale) return { ...previous, stale: true }
   return incoming
 }

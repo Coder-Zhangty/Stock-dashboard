@@ -25,14 +25,14 @@ function loadCatalog() {
 }
 
 export function inlineStudy(entry: IndicatorManifest) {
-  return entry.execution === 'server' && entry.category !== 'Financials'
+  return entry.execution === 'server' && !['Financials', 'Macro & EDB', 'Sentiment'].includes(entry.category ?? '')
     && !['confirmed_mtf', 'intrabar_mtf'].includes(entry.indicator_id) && !entry.indicator_id.startsWith('ai_')
 }
 
 export function indicatorAvailability(entry: IndicatorManifest, market: WorkspaceSymbol['market'], timeframe: Timeframe,
   volumeAvailable: boolean, higher: Timeframe[], synthetic = false) {
   if (entry.needs_volume && !volumeAvailable) return 'indicator.volumeUnavailable'
-  if (entry.markets && (synthetic || !entry.markets.includes(market))) return 'catalog.marketUnavailable'
+  if (entry.markets && (synthetic || market === 'FUTU' || !entry.markets.includes(market))) return 'catalog.marketUnavailable'
   if (entry.timeframes && !entry.timeframes.includes(timeframe) || ['confirmed_mtf', 'intrabar_mtf'].includes(entry.indicator_id) && !higher.length) {
     return 'indicator.timeframeUnavailable'
   }
@@ -64,6 +64,7 @@ export function changeIndicator(prefs: IndicatorPreferences, id: string, value: 
 }
 
 export function higherTimeframes(symbol: WorkspaceSymbol, timeframe: Timeframe) {
+  if (symbol.market === 'FUTU') return []
   const higher = ORDER.slice(ORDER.indexOf(timeframe) + 1)
   if (symbol.market === 'CRYPTO' || symbol.code.includes('CRYPTO:')) {
     return higher.filter((value) => ['15m', '1H', '1D'].includes(value))

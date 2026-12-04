@@ -12,6 +12,7 @@
   box-shadow: 0 18px 70px #0006;
 }
 .app-settings-dialog[open] { display: flex; flex-direction: column; }
+.app-settings-dialog[data-account-entry] { height: min(724px, calc(100dvh - 30px)); }
 .app-settings-dialog::backdrop { background: #0008; }
 .app-settings-header {
   display: flex; flex: none; align-items: center; justify-content: space-between;
@@ -25,6 +26,7 @@
   border-radius: 6px; text-align: left; padding: 9px; font-size: 13px;
 }
 .app-settings-main nav button:is(:hover,[aria-current]) { background: rgb(var(--db-accent) / .16); }
+.app-settings-main nav svg { flex: none; }
 .app-settings-content { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: clamp(12px, 3vw, 22px); }
 .settings-stack, .account-settings { display: grid; gap: 12px; min-width: 0; }
 .settings-section, .settings-fieldset {
@@ -82,19 +84,9 @@
 .settings-error { color: var(--ui-error); overflow-wrap: anywhere; }
 :is(.app-settings-dialog, .account-settings) .workspace-tool { color: rgb(var(--db-text)); border: 1px solid rgb(var(--db-border)); }
 :is(.app-settings-dialog, .account-settings) .workspace-tool:hover { color: rgb(var(--db-text)); background: rgb(var(--db-accent) / .14); }
-.app-settings-dialog .account-sign-in {
-  --bg: var(--db-bg-secondary); --text: var(--db-text); --border: var(--db-border); --surface: var(--db-bg-card);
-}
-.app-settings-dialog .account-sign-in-form { gap: 12px; }
-.app-settings-dialog .account-sign-in-form :is(input,button) { min-height: 36px; }
-.account-password { position: relative; }
-.account-sign-in-form .account-password input { padding-inline-end: 42px; }
-.account-password > button { position: absolute; inset-inline-end: 2px; bottom: 2px; display: grid; place-items: center; }
-.account-alternative { border-top: 1px solid rgb(var(--border)); padding-top: 9px; }
-.account-alternative button { display: inline-flex; align-items: center; gap: 5px; }
-.account-sign-in-form .account-switch-mode { background: transparent; border-color: transparent; }
 
 @media (max-width: 600px) {
+  .app-settings-dialog[data-account-entry] { height: min(724px, calc(100dvh - 20px)); }
   .app-settings-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .app-settings-main nav { display: flex; overflow-x: auto; border-right: 0; border-bottom: 1px solid rgb(var(--db-border)); }
   .app-settings-main nav button { width: auto; flex: none; }

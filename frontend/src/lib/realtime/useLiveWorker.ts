@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react'
-import { getApiBaseUrl, refreshSession } from '../../services/api'
+import { currentAccessToken, getApiBaseUrl, refreshSession } from '../../services/api'
 import { nativeStudy } from './kernel'
 import type { LiveBasis, LiveRequest, Study, StudyPacket, VenueStatus, WorkerReply } from './protocol'
 import { CAPACITY, createBuffer, SharedReader } from './ring'
@@ -95,7 +95,7 @@ export function useLiveWorker(
         if (renewing) return
         renewing = true
         void refreshSession().then((ready) => {
-          if (ready && !closed) worker.postMessage({ type: 'study-session-ready' })
+          if (ready && !closed) worker.postMessage({ type: 'study-session-ready', access: currentAccessToken() })
         }).catch(() => {}).finally(() => { renewing = false })
         return
       }
@@ -142,6 +142,7 @@ export function useLiveWorker(
     worker.onerror = () => callbacks.current.onStatus?.({ status: 'snapshot' })
     worker.postMessage({
       request, buffer: shared, base: getApiBaseUrl(), wasm: `${import.meta.env.BASE_URL}realtime_core.wasm`,
+      access: currentAccessToken(),
     })
     return () => {
       closed = true

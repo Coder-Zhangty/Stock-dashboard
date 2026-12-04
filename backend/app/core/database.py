@@ -436,6 +436,13 @@ def init_db() -> None:
                 FOREIGN KEY(user_id) REFERENCES users(id)
             );
 
+            CREATE TABLE IF NOT EXISTS auth_spent_refresh (
+                digest TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES user_sessions(id) ON DELETE CASCADE,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS auth_spent_refresh_expiry ON auth_spent_refresh(expires_at);
+
             CREATE TABLE IF NOT EXISTS auth_login_codes (
                 target TEXT PRIMARY KEY, digest TEXT NOT NULL, expires INTEGER NOT NULL,
                 sent_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
@@ -452,6 +459,12 @@ def init_db() -> None:
                 digest TEXT PRIMARY KEY, user_code TEXT NOT NULL UNIQUE,
                 device_json TEXT NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
                 expires INTEGER NOT NULL, next_poll INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_desktop_grants (
+                request_id TEXT PRIMARY KEY, challenge TEXT NOT NULL,
+                port INTEGER NOT NULL, state TEXT NOT NULL, device_json TEXT NOT NULL,
+                expires INTEGER NOT NULL, code_hash TEXT UNIQUE,
+                session_id TEXT REFERENCES user_sessions(id) ON DELETE CASCADE
             );
             CREATE TABLE IF NOT EXISTS auth_passkeys (
                 credential_id BLOB PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

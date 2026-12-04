@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, WebSocket, WebSocketDisconnect
 
-from app.api.deps import SessionUser, access_user, get_current_user
+from app.api.deps import SessionUser, access_user, authenticate_socket, get_current_user
 from app.api.routes.drawings import require_workspace_header
 from app.core.config import settings
 from app.core.database import get_db
@@ -95,19 +95,21 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
     http = "https" if socket.url.scheme == "wss" else "http"
     allowed = {f"{http}://{socket.url.netloc}", settings.auth_public_url.rstrip("/")}
     allowed.update(item.strip() for item in settings.cors_origins.split(",") if item.strip() != "*")
-    user = await asyncio.to_thread(access_user, socket) if not origin or origin in allowed else None
+    await socket.accept()
+    try:
+        user, token = await authenticate_socket(socket) if not origin or origin in allowed else (None, "")
+    except WebSocketDisconnect:
+        return
     if not user or owner and user.id != owner:
-        await socket.accept()
         await socket.close(code=4401)
         return
-    await socket.accept()
     connection_id = uuid4().hex
     foreground = False
     sync_cursor = -1
     sent = set()
     try:
         while True:
-            if not await asyncio.to_thread(access_user, socket):
+            if not await asyncio.to_thread(access_user, socket, token):
                 await socket.close(code=4401)
                 break
             if delta:

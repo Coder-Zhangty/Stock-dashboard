@@ -8,6 +8,7 @@ declare global {
       platform: string
       isElectron: boolean
       openExternal: (url: string) => void
+      account?: (action: 'sign-in' | 'restore' | 'refresh' | 'logout') => Promise<{ ok: boolean; error?: string }>
       version: string
       notify: (title: string, body: string) => void
       checkForUpdates: () => void

@@ -1,6 +1,6 @@
 {
   "name": "trade-dashboard-desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AI-driven trading decision desktop application",
   "main": "main.js",
   "author": "Trade Dashboard",
@@ -8,7 +8,7 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
-    "build": "npm --prefix ../frontend run build && electron-builder",
+    "build": "electron-builder",
     "build:win": "npm run build -- --win",
     "build:mac": "npm run build -- --mac",
     "build:linux": "npm run build -- --linux"
@@ -30,20 +30,11 @@
     "files": [
       "main.js",
       "workbench.js",
+      "account.js",
       "preload.js",
+      "connection.html",
       "package.json",
       "assets/icon.png"
-    ],
-    "extraResources": [
-      {
-        "from": "../backend",
-        "to": "backend",
-        "filter": ["app/**/*", "strategies/**/*", "migrations/**/*", "requirements.txt", "!**/__pycache__/**", "!**/*.pyc"]
-      },
-      {
-        "from": "../frontend/dist",
-        "to": "frontend"
-      }
     ],
     "win": {
       "target": ["nsis"],

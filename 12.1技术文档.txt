@@ -1,0 +1,71 @@
+在 **Web 端 + Windows 桌面端 + 新加坡单一后端源站**的架构下，登录与通信系统不能简单套用传统的“账号密码换 Token”模式。Windows 客户端存在本地文件被逆向读取的风险，而新加坡节点面向东亚/中国大陆用户时存在跨境物理往返延迟（RTT）与晚高峰丢包波动。
+
+围绕**安全注册、跨端协同登录、全链路加密与跨境低延迟**四个维度，推荐采用以下工业级落地设计：
+
+---
+
+## 1. 安全注册体系：防刷、防撞库与免费配额保护
+
+看盘与 AI 分析终端一旦开放注册，最容易遭遇短信/邮件接口轰炸以及批量注册机薅取免费 AI 算力配额：
+
+* **抗 GPU 暴力破解的密码存储：** 后端严禁使用 MD5 或普通 SHA256，统一采用内存硬化的 **`Argon2id`** 算法加盐哈希存储密码；前端注册时通过前缀哈希匿名查询（k-Anonymity）校验该密码是否已出现在公开泄露库中，拦截高危弱口令。
+* **零摩擦人机校验与多维限流：** 注册与发送验证码接口前挂载 **Cloudflare Turnstile**（相比 Google reCAPTCHA，Turnstile 在中国大陆及亚太地区通常可稳定直连且无需繁琐点选），配合 Redis 滑动窗口实施“同 IP + 同设备指纹 + 同邮箱/手机号 60 秒冷却 + 单日上限”三重防刷拦截。
+* **一次性邮箱域过滤：** 维护常见临时邮箱黑名单，防止脚本批量注册小号消耗大模型分析额度。
+
+---
+
+## 2. 跨端安全登录：Web 与 Windows App 协同架构
+
+Web 端与 Windows App 共享同一套新加坡后端账号中心，但两端的令牌存储机制与登录交互必须按运行环境隔离：
+
+### 2.1 Windows 桌面端推荐采用 OAuth 2.0 PKCE 浏览器拉起流
+
+避免在 Windows 客户端窗口内直接硬编码账号密码输入框（难以复用浏览器密码管理器与 Passkey 硬件密钥）。最安全且体验最好的方案是 **OAuth 2.0 授权码模式 + PKCE（Proof Key for Code Exchange）**：
+
+如图中流程所示，Windows 客户端无需内置任何固定密钥（Client Secret）：
+
+1. 用户在 Windows App 点击“登录”，客户端在内存中动态生成随机字符串 `code_verifier` 及其 SHA256 哈希 `code_challenge`（步骤 2–3）；
+2. 拉起系统默认浏览器访问新加坡 Web 认证中心，用户完成登录或直接复用浏览器已有登录态（步骤 4–5）；
+3. 认证中心通过自定义协议头（如 `yourapp://auth/callback?code=xxx`）或本地回环端口（`[http://127.0.0.1](http://127.0.0.1):<port>/callback`）将一次性授权码传回 Windows App（步骤 6）；
+4. Windows App 提交 `code` 与原始 `code_verifier` 向新加坡后端换取令牌（步骤 7–9），即便授权码在本地 IPC 传递过程中被恶意进程截获，没有内存中的 `code_verifier` 也无法兑换成功。
+
+### 2.2 双端令牌“零明文”存储与轮换熔断（Token Rotation）
+
+* **Web 端防 XSS 存储：** 短效 `Access Token`（10–15 分钟 JWT）**仅保存在前端内存变量（闭包/状态树）中**，绝不写入 `localStorage`；长效 `Refresh Token`（14–30 天随机不透明字符串）由后端通过 **`HttpOnly; Secure; SameSite=Lax`** Cookie 下发，JS 脚本无法读取。
+* **Windows App 端系统级加密：** 严禁将 Token 明文写入本地 JSON 或 SQLite 配置文件。必须调用操作系统原生的 **Windows DPAPI（Data Protection API / 凭据管理器）**（如 Tauri 的 `keyring` 插件或 Electron 的 `safeStorage`）加密存储，密钥直接绑定当前 Windows 操作系统登录账户。
+* **Refresh Token 轮换与家族重放熔断：** 每次用 `Refresh Token` 换取新令牌时，服务端立即作废旧 `Refresh Token` 并签发新一对令牌（归属同一 `token_family`）。一旦检测到已被作废的旧 `Refresh Token` 再次发起请求，说明令牌已泄露，后端立即吊销该 `token_family` 下的所有令牌，并通过 WebSocket 强制对应设备下线。
+
+---
+
+## 3. 全链路加密通信与防逆向加固
+
+1. **强制 TLS 1.3 与 HSTS：** 新加坡网关（Nginx / Caddy / Cloudflare）禁用 TLS 1.0/1.1 及弱加密套件，强制启用 **TLS 1.3** 与 `Strict-Transport-Security`（HSTS），所有行情与同步通道走 `HTTPS` 与 `WSS`。
+2. **Windows 客户端证书固定（Certificate Pinning）：** 由于你掌控 Windows App 二进制发布，可在客户端网络层预埋新加坡服务器证书的公钥指纹（SPKI Hash）。这样即使用户在本机运行 Fiddler、Charles 或 Wireshark 安装自签名根证书抓包，客户端也会直接拒绝握手，有效保护你的私有行情协议与接口逻辑。
+3. **高危接口防重放签名：** 对于发验证码、登录、绑定券商 API Key 等敏感接口，要求客户端在请求头携带 `X-Timestamp`、`X-Nonce`（后端 Redis `SETNX` 校验 30 秒内不可重复）与 `HMAC-SHA256` 签名，防止请求被录制重放。
+4. **敏感配置静态加密：** 用户同步到新加坡 PostgreSQL 的个人 Webhook 地址或第三方券商 Key，后端入库前使用 **`AES-256-GCM`** 进行信封加密存储。
+
+---
+
+## 4. 新加坡服务器低延迟通信调优
+
+从中国大陆或东亚地区访问新加坡节点，普通国际公网路由的往返延迟（RTT）通常在 `90ms–200ms+` 且晚高峰易丢包，而经过优化的跨境路由（如 CN2 GIA / BGP 精品网或边缘加速）一般可稳定在 `45ms–75ms` 左右。可通过以下四项配置把实际交互体感延迟压到最低：
+
+1. **开启 Linux 内核 TCP BBR 拥塞控制：**
+在新加坡服务器执行内核调优，启用 `net.ipv4.tcp_congestion_control=bbr` 与 `fq` 队列调度。在跨境链路出现 `1%–3%` 轻微丢包时，BBR 不会像传统 Cubic 算法那样骤降发送窗口，能显著降低 K 线推送的尾延迟。
+2. **TLS 1.3 0-RTT 会话恢复 + 边缘节点就近终结：**
+在新加坡源站前接入 **Cloudflare（开启 Argo Smart Routing）** 或云厂商全球加速（GA）。静态资源与登录鉴权请求在离用户最近的边缘节点（如香港/日本/国内边缘）完成 TLS 握手，将原本跨海 3 次往返（约 300ms+）压缩至 1 次本地往返。
+3. **WebSocket 单连接多路复用与“首帧鉴权”：**
+Web 端与 Windows App 登录成功后，仅建立**一条持久化的 `WSS` 长连接**。在握手阶段（通过 `Sec-WebSocket-Protocol` 或首个二进制 `AUTH` 帧）完成 JWT 校验，并将 `user_id`、`device_id` 与会员等级绑定到服务端内存会话中。后续的实时行情订阅、画线云端增量同步、异动警报推送全部复用这一条连接，省去每次 HTTP 请求的鉴权与握手开销。
+4. **二进制帧传输（MessagePack / Protobuf）：**
+跨境链路按字节计费且对包大小敏感，长连接内统一使用二进制编码并开启 `permessage-deflate` 压缩，将单条实时推送控制在 `40 Bytes` 以内。
+
+---
+
+## 5. Web 端与 Windows App 登录及通信安全对照表
+
+| 安全与通信维度 | Web 浏览器端 | Windows 桌面客户端 | 新加坡服务端保障机制 |
+| --- | --- | --- | --- |
+| **登录交互方式** | 账密 / 验证码 / Passkey 原生网页登录 | 拉起系统浏览器执行 **OAuth 2.0 PKCE** 回调 | 统一 OIDC 认证中心，`code_challenge` 一次性核销 |
+| **Token 存储位置** | `Access Token` 存内存；`Refresh Token` 存 `HttpOnly Cookie` | **Windows DPAPI** 系统凭据管理器加密存储 | Redis 维护 `token_family` 轮换与重放自动吊销 |
+| **防抓包与中间人** | TLS 1.3 + HSTS + CSP 严格内容安全策略 | TLS 1.3 + **SPKI 证书公钥固定（Pinning）** | 拒绝非预期证书链与异常高频指纹请求 |
+| **实时与同步通道** | 单例 `WSS` 长连接 + `IndexedDB` 离线缓存 | 单例原生 `WSS` 长连接 + 本地 `SQLite` 缓存 | 连接内存态绑定 `user_id`，支持多端增量事件广播 |

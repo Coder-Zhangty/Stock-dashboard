@@ -174,7 +174,7 @@ async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, 
     elif period == "daily":
         range_str = "6mo" if count <= 130 else "2y" if count <= 500 else "5y" if count <= 1_300 else "10y"
     elif period == "weekly":
-        range_str = "2y"
+        range_str = "2y" if count <= 105 else "5y" if count <= 275 else "10y"
     else:
         range_str = "5y" if count <= 60 else "10y" if count <= 120 else "max"
 

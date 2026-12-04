@@ -1,5 +1,24 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
+if (process.isMainFrame && process.argv.includes(`--trade-connection-page=${location.href.split('#')[0]}`)) {
+  window.addEventListener('DOMContentLoaded', () => {
+    const mode = location.hash.slice(1)
+    const section = document.getElementById(mode)
+    if (!section) return
+    section.hidden = false
+    if (mode === 'preview') {
+      const form = section.querySelector('form')
+      form.addEventListener('submit', (event) => {
+        event.preventDefault()
+        ipcRenderer.send('desktop:preview-submit', form.elements.username.value, form.elements.password.value)
+        form.reset()
+      })
+    } else {
+      section.querySelector('button').addEventListener('click', () => ipcRenderer.send('desktop:retry-connection'))
+    }
+  }, { once: true })
+}
+
 // Expose safe electron APIs to the renderer process
 if (process.isMainFrame && process.argv.includes(`--trade-app-origin=${location.origin}`)) contextBridge.exposeInMainWorld('electronAPI', {
   // Platform info
@@ -18,9 +37,10 @@ if (process.isMainFrame && process.argv.includes(`--trade-app-origin=${location.
 
   // Open external links in default browser
   openExternal: (url) => ipcRenderer.send('desktop:open-external', url),
+  ...(location.protocol === 'https:' ? { account: (action) => ipcRenderer.invoke('desktop:account', action) } : {}),
 
   // App version
-  version: process.env.npm_package_version || '1.0.0',
+  version: process.argv.find((arg) => arg.startsWith('--trade-app-version='))?.split('=')[1] ?? '',
 
   // Notifications (delegated to main process)
   notify: (title, body) => {

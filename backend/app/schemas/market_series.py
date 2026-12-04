@@ -33,7 +33,7 @@ class OHLCVBar(BaseModel):
 
 class StandardOHLCV(BaseModel):
     symbol: str
-    market: Literal["CN", "HK", "US", "CRYPTO", "SYNTHETIC"]
+    market: Literal["CN", "HK", "US", "CRYPTO", "FUTU", "SYNTHETIC"]
     timeframe: Timeframe
     bars: list[OHLCVBar]
     adjustment: Literal["forward", "unadjusted", "provider", "synthetic"]

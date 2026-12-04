@@ -1,4 +1,4 @@
-import { getApiBaseUrl, requestJson, WORKSPACE_HEADERS } from './api'
+import { authenticateWebSocket, getApiBaseUrl, requestJson, WORKSPACE_HEADERS } from './api'
 import type { WorkspaceLayout, Snapshot, VersionedAssets, WorkspaceState, HistoryEntry, ObjectVersion } from '../types/cloudWorkspace'
 
 const ROOT = '/api/cloud-workspace'
@@ -31,7 +31,9 @@ export function openWorkspaceSocket(cursor: number, owner: string, delta = false
   server.pathname = `${server.pathname.replace(/\/$/, '')}${ROOT}/socket`
   server.search = new URLSearchParams({ after: String(cursor), owner }).toString()
   if (delta) server.searchParams.set('delta', 'true')
-  return new WebSocket(server)
+  const socket = new WebSocket(server)
+  socket.addEventListener('open', () => authenticateWebSocket(socket), { once: true })
+  return socket
 }
 
 // Stable fingerprints compare server data with the same draft written from React state.

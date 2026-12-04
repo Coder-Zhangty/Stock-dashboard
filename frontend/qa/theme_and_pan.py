@@ -228,7 +228,9 @@ def main():
             if audit:
                 verify_colors(dialog.locator(".settings-section p, .settings-display select"), theme == "light")
                 click(dialog.get_by_role("button", name="账户与安全"))
-                fields = dialog.locator(".account-sign-in-form input")
+                fields = dialog.locator(".account-form input")
+                if args.electron and not fields.count():
+                    fields = dialog.locator(".account-form .account-note")
                 expect(fields.first).to_be_visible()
                 verify_colors(fields, theme == "light")
             click(dialog.get_by_role("button", name="关闭"))
@@ -280,9 +282,13 @@ def main():
             verify_colors(cloud.locator("h2, section > p"), light)
             click(cloud.get_by_role("button", name="关闭"))
             click(page.locator(".workspace-ai-tool"))
-            chat = page.locator(".workspace-sidebar-chat .chat-panel")
+            chat = page.locator(".workspace-sidebar-chat :is(.chat-panel, .workspace-chat-login)")
             expect(chat).to_be_visible()
-            verify_colors(chat.locator("textarea, .account-sign-in-form input"), light)
+            fields = chat.locator("textarea, .account-form input")
+            if args.electron and not fields.count():
+                fields = chat.locator(".account-form .account-note")
+            expect(fields.first).to_be_visible()
+            verify_colors(fields, light)
             click(page.locator(".workspace-ai-tool"))
 
         if args.electron:

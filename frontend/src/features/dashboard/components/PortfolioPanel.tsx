@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Plus, Briefcase, Upload, Shield, TrendingDown, AlertTriangle } from 'lucide-react'
-import { requestJson } from '../../../services/api'
+import { fetchWithSession, getApiBaseUrl, requestJson } from '../../../services/api'
 import type { AuthSession } from '../../../types/auth'
 
 interface Position {
@@ -250,7 +250,7 @@ export function PortfolioPanel({ session }: Props) {
     const form = new FormData()
     form.append('file', file)
     try {
-      const res = await fetch(`/api/portfolio/${selectedId}/import`, {
+      const res = await fetchWithSession(getApiBaseUrl(), `/api/portfolio/${selectedId}/import`, {
         method: 'POST',
         body: form,
       })

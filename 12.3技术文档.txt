@@ -1,0 +1,302 @@
+# 系统架构与工程技术规格书（System Prompt v5.0）：机构级投研数据库（类 Wind）与四维市场情绪引擎
+
+* **文档编号：** `TDD-FIN-INST-SENTIMENT-2026-V5`
+* **文档密级：** 内部研发核心规格（Engineering Specification）
+* **适用范围：** 机构级 F10 深度资料与同业估值、宏观经济与行业景气度数据库（EDB）、产业链上下游知识图谱、卖方一致预期与研报 RAG、跨市场四维情绪温度计、金融 NLP 舆情流水线、聪明钱逆向博弈监测及 K 线情绪可视化图层
+
+> **提示词使用说明（Prompt Directive）：**
+> 你现在担任**首席金融科技架构师（Principal FinTech Architect）兼机构投研数据平台负责人**。请在既有 **TradingView 级图表引擎与全端账号云同步架构** 基础上，扩展实现以下两大核心数据与分析支柱：**机构级基本面/宏观投研中枢（对标 Wind 核心能力）** 与 **四维行为金融市场情绪引擎**。所有数据管线必须遵循“低成本多源聚合 + LLM 非结构化清洗、时序与图谱双模存储、指标化上屏渲染、确定性事实注入多智能体辩论”四大工程准则。
+
+---
+
+## 1. 总体定位与三维一体投研架构（TV + Wind + Sentiment）
+
+本阶段旨在打破传统金融终端“图表工具不懂基本面、基本面终端交互繁琐、纯技术与纯财务均忽略短期群体情绪拐点”的割裂现状，构建三维一体的全能投研工作台：
+
+| 核心分析维度 | 传统工具标杆 | 本系统融合定位与工程升级 | 核心联动场景示例 |
+| --- | --- | --- | --- |
+| **价格结构与执行** | TradingView | 60fps 硬件加速多 Pane 画布 + 500+ 指标/形态库 + AI 画布操控 | 在日线与 15 分钟线同屏联动识别突破结构与筹码分布（VPVR） |
+| **基本面与宏观逻辑** | Wind 万得 | 极简化 `Ctrl+K` 唤起的 F10 排雷、宏观 EDB、产业链图谱与一致预期 | 将“碳酸锂现货价格”或“美债收益率”直接作为副图曲线叠加到个股 K 线上 |
+| **群体情绪与资金博弈** | 行为金融与舆情终端 | 跨市场恐贪温度计 + 双语金融 NLP 舆情 + 聪明钱逆向背离监测 | 当全市场恐贪指数跌入极度恐惧区且主力逆势净流入时，主图自动高亮左侧反转带 |
+
+---
+
+## 2. 第一支柱：机构级投研与宏观数据中枢（类 Wind 核心模块）
+
+为规避机构级数据商的天价商用授权费，系统采用“官方免费接口（SEC EDGAR / FRED / 交易所披露）+ 高性价比聚合接口（Tushare Pro / AKShare / FMP）+ LLM 非结构化公告提取”的务实数据工程路线。
+
+### 2.1 机构级 F10 深度资料、同业估值（Peer Comps）与 AI 财务排雷
+
+1. **主营业务与盈利拆解看板：**
+* 按产品线与地域结构化展示营收占比、毛利率同比变动及海外业务风险敞口。
+
+
+2. **股权结构与筹码预警（Governance & Supply Overhang）：**
+* 追踪十大流通股东明细、公募基金与北向/机构季度持仓增减、大股东股权质押比例及平仓预警线。
+* **未来 12 个月限售股解禁日历：** 自动在主图未来时间轴或侧边栏预警大额解禁时间节点与解禁占流通盘比例。
+
+
+3. **同业可比公司估值矩阵（Peer Comps）：**
+* 自动匹配同申万/GICS 细分行业可比标的，横向对比 `PE-TTM`、`PB`、`PS`、`EV/EBITDA`、`ROE`、营收/净利增速，并计算当前估值所处的**历史 3 年 / 5 年 / 10 年滚动分位数**。
+
+
+4. **AI 财务异常排雷体检单：**
+* 财报发布后自动运行规则与 LLM 联合审计，检测并高亮以下财务红旗信号：应收账款增速远超营收增速、存货周转天数异常恶化、商誉占净资产比例过高、经营性现金流净额持续背离净利润。
+
+
+
+### 2.2 宏观经济与中观行业景气度数据库（EDB 引擎）
+
+1. **双层时序指标库：**
+* **宏观流动性与周期指标：** 社融增量、M1-M2 剪刀差、制造业 PMI、CPI/PPI、中美利差、美债收益率曲线（2Y/10Y 倒挂监测）、美联储资产负债表与隔夜逆回购（RRP）余额。
+* **中观高频行业景气度指标：** 碳酸锂/电解铜/原油现货价、DRAM/NAND 存储合约价、波罗的海干散货指数（BDI）、国内 30 大中城市商品房成交面积、猪粮比等。
+
+
+2. **EDB 序列与 K 线图同屏叠加：**
+* 将所有 EDB 指标注册进全局 `IndicatorRegistry`（归类为 `Macro & EDB`），支持用户像加载 MACD 一样在个股主图或副图直接叠加现货价格曲线，直观捕捉“商品价格持续上涨但相关资源股滞涨”的基本面背离机会。
+
+
+
+### 2.3 产业链上下游知识图谱与事件传导（Supply Chain Graph）
+
+1. **交互式生态拓扑图：**
+* 基于图结构存储（PostgreSQL 递归 CTE 或图索引）维护“上游原材料/核心零部件供应商 $\rightarrow$ 中游制造/本标的 $\rightarrow$ 下游核心客户/应用场景”关系网，标注各环节营收依赖度与国产替代/集中度风险。
+* 数据来源由爬虫抓取招股书、年报及互动易/机构调研纪要，通过 **LLM Structured Outputs** 自动抽取实体关系并入库更新。
+
+
+2. **AI 供应链事件传导推演：**
+* 当上游某核心原料暴涨或下游某科技巨头宣布上调资本开支（CapEx）时，AI 沿产业链图谱自动检索相关度最高的 A 股/港股/美股映射标的，生成传导逻辑与受益/受损评估卡片。
+
+
+
+### 2.4 卖方一致预期（Consensus）与跨研报 RAG 中心
+
+1. **预期差追踪（Earnings Surprise & Revisions）：**
+* 汇总未来 3 年机构一致预期净利润、一致预期 EPS、目标价中位数，以及近 30 天评级上调/下调家数统计；财报披露瞬间自动计算实际业绩与一致预期的偏离度（Beat / Miss）。
+
+
+2. **多研报交叉综合问答：**
+* 将券商深度研报切块存入 `pgvector`，支持用户直接提问*“汇总近一个月头部机构对某公司的核心看多假设与主要分歧点”*，强制模型输出带研报机构与发布日期的引用标注。
+
+
+
+### 2.5 跨资产与主力资金博弈监控
+
+补齐纯粹正股 K 线之外的机构与衍生品资金动向：
+
+* **ETF 资金流向监控：** 跟踪主流宽基与行业 ETF 的每日份额变化与资金净申赎，识别大资金借道 ETF 逆势托底或派发。
+* **可转债与衍生品监控：** 可转债“双低值”（价格 + 转股溢价率）、强赎触发倒计时预警、隐含波动率（IV）历史分位数；美股/港股期权异动大单扫货（Unusual Options Sweep）监控。
+* **龙虎榜与席位画像：** 自动区分“机构专用席位”、“北向/沪深股通席位”与知名游资席位，统计特定席位买入后的历史次日溢价率。
+
+### 2.6 轻量级 Python Quant SDK 与表格公式引擎
+
+为满足高阶量化用户的数据导出与本地回测需求，提供标准化 API 封装：
+
+* **Python SDK（`terminal_sdk`）：** 提供简洁的时间序列与截面查询接口（如 `ts.get_bars()`、`ts.get_edb()`、`ts.get_financials()`、`ts.get_consensus()`），返回对齐好交易日历与复权因子的 `Pandas DataFrame`。
+* **Web 表格公式模式：** 内置轻量级电子表格视图，支持输入类似 `=TSD("NVDA", "PE_TTM,ROE", "2024-01-01", "2026-12-01")` 的声明式公式批量拉取多标的财务与估值矩阵。
+
+---
+
+## 3. 第二支柱：四维市场情绪与行为金融引擎（Market Sentiment Engine）
+
+短期价格波动高度受群体预期差与情绪周期支配。系统将市场情绪拆解为四个可量化、可叠加至 K 线画布的工程子系统：
+
+### 3.1 跨市场自适应情绪温度计（`0–100` 标准化恐贪指数）
+
+系统根据不同市场的交易制度与参与者结构定制底层因子，统一做 Z-Score 标准化并映射至 `0–100` 区间（`0–25` 极度恐惧、`45–55` 中性、`75–100` 极度贪婪）及历史 3 年/10 年滚动分位数：
+
+| 目标市场 | 核心观测因子（底层原始数据） | 合成算法与多维权重 | 极端阈值与实战风控含义 |
+| --- | --- | --- | --- |
+| **美股与全球指数** | • **VIX 恐慌指数**及期货期限结构<br>
+
+<br>• **CBOE Put/Call Ratio**（看跌/看涨期权比）<br>
+
+<br>• **市场宽度**（站上 50/200 日均线个股占比、新高新低比）<br>
+
+<br>• 高收益垃圾债信用利差 & AAII 散户多空调查 | 波动率偏度（30%）+ 期权多空比（25%）+ 市场宽度（25%）+ 信用利差与动量（20%） | • `VIX` 低于 15 提示过度自满；`VIX` 高于 30 且 `Put/Call` 大于 1.0 常对应恐慌抛售极值（左侧关注窗口）<br>
+
+<br>• 指数创新高但市场宽度下滑，触发“情绪顶背离”警告 |
+| **A 股与港股市场** | • **涨跌停家数比**、连板高度、封板率与炸板率<br>
+
+<br>• **两融余额**及融资买入额占成交额比<br>
+
+<br>• **相对换手率**与全市场上涨家数占比<br>
+
+<br>• 股债利差（ERP）与破净股比例 | 短期交易情绪层（涨跌停比、炸板率、两融杠杆、相对换手）与中长期估值压力层（ERP 股债利差）双层加权 | • 炸板率飙升伴随空间板断板：短线接力情绪退潮<br>
+
+<br>• 情绪总分低于 25 且历史分位低于 10%：市场处于恐慌冰点，孕育超跌修复 |
+| **加密货币市场** | • **永续合约资金费率（Funding Rate）**<br>
+
+<br>• 全网多空持仓人数比与大户持仓比<br>
+
+<br>• 24 小时全网爆仓金额与清算热力图<br>
+
+<br>• 稳定币总市值净流入 | 合约资金费率与多空偏度（40%）+ 波动率与爆仓动量（30%）+ 稳定币流动性与社交热度（30%） | • 资金费率持续高于 `0.05% / 8h`：多头杠杆极度拥挤，警惕连环多杀多插针<br>
+
+<br>• 负费率叠加巨额多单清算后：空头回补反转窗口 |
+
+### 3.2 双语金融 NLP 舆情与情绪加速度流水线
+
+1. **双语异构情绪打分模型：**
+* **英文资讯管道：** 部署轻量化金融领域微调模型 **`FinBERT`**，对财经新闻、SEC 公告摘要与社交热帖进行批量推理，输出正向、中性、负向概率，计算单条连续情绪极性得分：
+
+$$s_{i,t} = p_{i,t}(\text{pos}) - p_{i,t}(\text{neg}) \in [-1, +1]$$
+
+
+* **中文资讯管道：** 接入财联社电报、雪球热帖、股吧及人气榜单，结合轻量化金融分类器与批量结构化 LLM 提取每条资讯的**情绪极性**、**影响力权重**及**事件标签**（业绩超预期、减持利空、政策催化等）。
+
+
+2. **情绪动量与多空分歧度（Sentiment Velocity & Dispersion）：**
+* **情绪加速度（Buzz & Sentiment Velocity）：** 计算当前 1 小时 / 24 小时讨论热度与加权情绪分相对过去 30 日均值的偏离倍数（Z-Score），用于盘中捕捉突发舆情发酵。
+* **多空分歧度（Dispersion）：** 计算滚动窗口内个体情绪得分的标准差 $\sigma(s_t)$。当讨论热度暴增且多空分歧达到极致时，往往预示单边大级别变盘即将到来。
+
+
+
+### 3.3 “聪明钱 vs. 散户”逆向博弈与拥挤度预警
+
+行为金融学中最具交易价值的信号往往源于**机构主力资金与散户群体情绪的剧烈背离**：
+
+* **美股逆向监测：** 追踪 CFTC 持仓报告（COT）中对冲基金净头寸变化、Dark Pool（暗池）大宗成交占比，以及高管内部人买卖比率（Insider Buy/Sell Ratio）。
+* **A 股/港股逆向监测：** 对比**主力超大单净流入与散户小单净流入**的剪刀差、龙虎榜机构专用席位与散户席位买卖方向分歧，以及大跌日宽基 ETF 逆势大额净申购。
+* **交易拥挤度预警（Crowded Trade Alert）：** 当某一板块或个股的社交讨论热度、机构持仓集中度与换手率同时处于近 3 年 `95%` 分位以上时，自动在主图顶部弹出“交易极度拥挤，警惕流动性踩踏”风控提示。
+
+### 3.4 K 线情绪可视化图层（Canvas Overlays）
+
+系统将抽象的情绪数据直接渲染为 K 线画布上的原生交互图层：
+
+1. **主图情绪周期背景色带（Sentiment Regime Ribbon）：** 在 K 线最底层渲染极低透明度背景带——全网情绪跌入“极度恐惧（低于 20）”时渲染淡绿色提示左侧逆向关注区；情绪飙升至“极度贪婪（高于 80）”时渲染淡红色提示追高风险。
+2. **情绪指标副图与自动背离检测：** 在主图下方挂载个股舆情情绪曲线或全市场宽度曲线。当价格创出阶段新高，但情绪曲线或市场宽度高点逐级下移时，算法自动在主副图之间绘制“情绪顶背离”连线标注。
+3. **社交热度脉冲柱（Social Buzz Histogram）：** 在成交量副图旁叠加社交讨论热度折线，帮助交易员直观区分“无声无息的机构温和吸筹”与“全网刷屏的散户接盘放量”。
+
+---
+
+## 4. 数据库表结构与统一 AI 上下文契约（v5.0 Schemas）
+
+### 4.1 PostgreSQL + pgvector 扩展表结构 DDL
+
+```sql
+-- 1. 宏观经济与行业景气度时序表 (EDB)
+CREATE TABLE edb_indicators (
+    indicator_code VARCHAR(64) PRIMARY KEY,
+    name_zh VARCHAR(128) NOT NULL,
+    name_en VARCHAR(128) NOT NULL,
+    category VARCHAR(64) NOT NULL, -- MACRO_LIQUIDITY | COMMODITY | INDUSTRY_PROSPERITY
+    unit VARCHAR(32) NOT NULL,
+    frequency VARCHAR(16) NOT NULL, -- DAILY | WEEKLY | MONTHLY | QUARTERLY
+    source VARCHAR(64) NOT NULL
+);
+
+CREATE TABLE edb_series_data (
+    indicator_code VARCHAR(64) NOT NULL REFERENCES edb_indicators(indicator_code),
+    obs_date DATE NOT NULL,
+    value DOUBLE PRECISION NOT NULL,
+    yoy_pct DOUBLE PRECISION,
+    mom_pct DOUBLE PRECISION,
+    PRIMARY KEY (indicator_code, obs_date)
+);
+
+-- 2. 产业链上下游知识图谱边表
+CREATE TABLE supply_chain_edges (
+    edge_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    source_symbol VARCHAR(32) NOT NULL,
+    target_symbol VARCHAR(32) NOT NULL,
+    relation_type VARCHAR(32) NOT NULL, -- SUPPLIER | CUSTOMER | COMPETITOR | SUBSTITUTE
+    segment_name VARCHAR(128) NOT NULL, -- 例如 "HBM存储芯片" 或 "动力电池正极"
+    dependency_score DOUBLE PRECISION,  -- 0.0 ~ 1.0 业务关联度评分
+    evidence_summary TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_sc_source ON supply_chain_edges (source_symbol);
+CREATE INDEX idx_sc_target ON supply_chain_edges (target_symbol);
+
+-- 3. 跨市场与个股情绪时间序列快照表
+CREATE TABLE market_sentiment_snapshots (
+    scope_key VARCHAR(32) NOT NULL, -- 市场代码如 "US_MARKET", "CN_A_SHARE", "CRYPTO" 或具体标的代码 "NVDA"
+    ts_bucket TIMESTAMPTZ NOT NULL,
+    fear_greed_score DOUBLE PRECISION NOT NULL, -- 0 ~ 100
+    percentile_3y DOUBLE PRECISION,             -- 0.0 ~ 1.0
+    nlp_sentiment_score DOUBLE PRECISION,       -- -1.0 ~ +1.0
+    social_buzz_ratio_30d DOUBLE PRECISION,     -- 相对30日均值的热度倍数
+    sentiment_dispersion DOUBLE PRECISION,      -- 多空分歧标准差
+    smart_money_net_flow DOUBLE PRECISION,      -- 主力/机构净流入
+    retail_net_flow DOUBLE PRECISION,           -- 散户净流入
+    PRIMARY KEY (scope_key, ts_bucket)
+);
+
+```
+
+### 4.2 注入 AI 多智能体辩论委员会的《全维盘面事实清单 v5.0》（`DeterministicFactSheet`）
+
+在用户点击“AI 深度投研会诊”时，后端并行聚合技术面、Wind 投研面与行为情绪面数据，生成以下确定性 JSON 输入给多智能体辩论委员会（技术派 Agent、基本面/宏观 Agent、行为情绪博弈 Agent、红队风控官 Agent）：
+
+```json
+{
+  "schema_version": "5.0",
+  "symbol": "NVDA",
+  "market": "US",
+  "timeframe": "1D",
+  "as_of_timestamp": 1780240000000,
+  "technical_facts": {
+    "close": 135.95,
+    "volume_ratio_20d": 2.15,
+    "active_indicators": [
+      { "id": "talib_ema_20", "value": 134.10, "slope": "TURNING_UP" },
+      { "id": "talib_rsi_14", "value": 33.80, "zone": "EXITING_OVERSOLD" }
+    ],
+    "confirmed_patterns": ["pat_bullish_engulfing_oversold_vol"],
+    "vpvr_poc": 135.20,
+    "options_call_wall": 140.00,
+    "options_put_wall": 130.00
+  },
+  "institutional_wind_facts": {
+    "valuation": {
+      "pe_ttm": 42.5,
+      "pe_percentile_5y": 0.48,
+      "peer_median_pe": 38.0
+    },
+    "consensus": {
+      "fy1_eps_consensus": 4.15,
+      "rating_upgrades_30d": 14,
+      "rating_downgrades_30d": 1,
+      "mean_target_price": 158.00
+    },
+    "governance_alerts": {
+      "upcoming_lockup_unlock_30d": false,
+      "financial_red_flags": []
+    },
+    "linked_edb_macro": [
+      { "code": "DRAM_DDR5_SPOT", "trend_30d": "+6.4%", "correlation_60d": 0.71 }
+    ]
+  },
+  "behavioral_sentiment_facts": {
+    "market_fear_greed": {
+      "scope": "US_MARKET",
+      "score": 21.4,
+      "percentile_3y": 0.08,
+      "regime": "EXTREME_FEAR"
+    },
+    "ticker_sentiment": {
+      "nlp_score_24h": -0.58,
+      "social_buzz_ratio_30d": 3.4,
+      "dispersion": "HIGH",
+      "divergence_signal": "PRICE_HIGHER_LOW_SENTIMENT_LOWER_LOW"
+    },
+    "positioning_flow": {
+      "smart_money_net_flow": "+1.85亿",
+      "retail_net_flow": "-2.10亿",
+      "crowded_trade_warning": false
+    }
+  }
+}
+
+```
+
+---
+
+## 5. v5.0 分阶段研发路线图与验收标准
+
+请按以下三个研发里程碑（Milestone）逐步推进接口开发与前后端联调：
+
+* **Milestone 1（F10 排雷、同业估值与一致预期中枢）：** 接入 SEC EDGAR / Tushare / AKShare 财务与股东数据适配器，完成同业估值分位数计算器、限售股解禁日历及基于 LLM 的财报异常排雷与跨研报 RAG 摘要接口。
+* **Milestone 2（宏观 EDB 与产业链图谱联动）：** 搭建 `edb_indicators` 时序库并注册进前端指标搜索框（支持 EDB 指标直接叠加至 K 线副图）；构建 `supply_chain_edges` 图谱与事件传导检索工具，上线轻量化 `terminal_sdk` Python 数据包。
+* **Milestone 3（四维市场情绪引擎与多智能体升级）：** 落地分市场恐贪温度计定时聚合任务与 `FinBERT` / 中文金融 NLP 舆情流水线；开发前端主图情绪背景带、情绪背离连线及社交热度柱图层，并将 `behavioral_sentiment_facts` 正式接入多智能体辩论委员会。

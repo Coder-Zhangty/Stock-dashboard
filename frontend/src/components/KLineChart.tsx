@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, type ReactNode, type RefObject } from 'react'
-import { createChart, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, PriceScaleMode } from 'lightweight-charts'
+import { createChart, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, LineStyle, PriceScaleMode, TickMarkType } from 'lightweight-charts'
 import type { IChartApi, IRange, ISeriesApi, CandlestickData, LogicalRange, MouseEventParams, Time, UTCTimestamp } from 'lightweight-charts'
 import type { KLineItem, CyqData } from '../types'
 import { calculateCyq } from '../lib/cyqCalc'
@@ -21,6 +21,7 @@ import type { LiveBasis, LiveRequest } from '../lib/realtime/protocol'
 import { useLiveWorker, type LiveStatus } from '../lib/realtime/useLiveWorker'
 import { bindPriceAxisZoom } from '../lib/priceAxisZoom'
 import { useAppearance } from '../contexts/AppearanceContext'
+import { MARKET_DISPLAY_TIME_ZONE } from '../lib/marketTime'
 
 declare module 'lightweight-charts' {
   interface HandleScrollOptions {
@@ -108,6 +109,18 @@ const INDICATORS = {
 const EMPTY_DRAWINGS: Drawing[] = []
 const EMPTY_PLOTS: IndicatorPayload[] = []
 const VOLUME_FORMAT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+const marketFormatter = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', {
+  timeZone: MARKET_DISPLAY_TIME_ZONE, hourCycle: 'h23', ...options,
+})
+const MARKET_DATE = marketFormatter({ dateStyle: 'medium' })
+const MARKET_DATE_TIME = marketFormatter({ dateStyle: 'medium', timeStyle: 'short' })
+const MARKET_TICKS = {
+  [TickMarkType.Year]: marketFormatter({ year: 'numeric' }),
+  [TickMarkType.Month]: marketFormatter({ month: 'short' }),
+  [TickMarkType.DayOfMonth]: marketFormatter({ day: 'numeric' }),
+  [TickMarkType.Time]: marketFormatter({ hour: '2-digit', minute: '2-digit' }),
+  [TickMarkType.TimeWithSeconds]: marketFormatter({ timeStyle: 'medium' }),
+}
 
 function batchLiveUpdates(chart: IChartApi, apply: () => void) {
   const batched = chart as IChartApi & { batchLiveUpdates?: (update: () => void) => void }
@@ -239,8 +252,15 @@ export default function KLineChart({
         panes: { ...appearance.layout.panes, enableResize: true },
       },
       crosshair: { mode: 0, vertLine: { color: '#676767' }, horzLine: { color: '#676767' } },
+      ...(terminal && { localization: { timeFormatter: (time: Time) => {
+        if (typeof time === 'string') return time
+        if (typeof time !== 'number') return `${time.year}-${time.month}-${time.day}`
+        return ((dataRef.current[0]?.trade_date.length ?? 0) > 10 ? MARKET_DATE_TIME : MARKET_DATE).format(time * 1000)
+      } } }),
       timeScale: {
         ...appearance.timeScale,
+        ...(terminal && { tickMarkFormatter: (time: Time, kind: TickMarkType) =>
+          typeof time === 'number' ? MARKET_TICKS[kind].format(time * 1000) : null }),
         timeVisible: !terminal,
         rightOffset: terminal ? 5 : 0,
         enableConflation: terminal && !realtime,
