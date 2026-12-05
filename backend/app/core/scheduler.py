@@ -45,6 +45,7 @@ def init_scheduler():
     from app.services.research_center_finance import features
     from app.services.research_center_screen import refresh_financial_audits, refresh_symbols
     from app.services.market_sentiment import refresh_markets
+    from app.services.autopilot_risk import monitor
 
     if features() - {""}:
         scheduler.add_job(refresh_symbols, IntervalTrigger(minutes=15), id="research_center_refresh",
@@ -57,6 +58,18 @@ def init_scheduler():
                           replace_existing=True, max_instances=1, coalesce=True)
     scheduler.add_job(trading_gateway.tick_paper, IntervalTrigger(seconds=30), id="paper_trade_fills",
                       replace_existing=True, max_instances=1)
+    if settings.autopilot_enabled:
+        scheduler.add_job(monitor, IntervalTrigger(seconds=1), id="autopilot_risk_telemetry",
+                          next_run_time=datetime.now(timezone.utc), replace_existing=True, max_instances=1, coalesce=True)
+        if settings.autopilot_events_redis_url:
+            from app.services import autopilot_daemon
+
+            for job, seconds in ((autopilot_daemon.scheduled, 30), (autopilot_daemon.scan_watch, 35),
+                                 (autopilot_daemon.scan_releases, 45), (autopilot_daemon.enrich_releases, 120),
+                                 (autopilot_daemon.reconcile_live, 25)):
+                scheduler.add_job(job, IntervalTrigger(seconds=seconds), id=f"autopilot_{job.__name__}",
+                                  replace_existing=True, max_instances=1, coalesce=True,
+                                  next_run_time=datetime.now(timezone.utc) + timedelta(seconds=4))
     scheduler.add_job(option_walls.refresh_walls, IntervalTrigger(minutes=5), id="option_walls", replace_existing=True, max_instances=1)
     scheduler.add_job(research_radar.refresh, IntervalTrigger(seconds=60), id="research_radar",
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=8), replace_existing=True, max_instances=1)

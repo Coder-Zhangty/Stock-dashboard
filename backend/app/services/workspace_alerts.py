@@ -80,6 +80,7 @@ def record(row) -> AlertRecord:
 
 def create_rule(user_id: str, request: AlertCreate) -> AlertCreated:
     from app.services.cloud_workspace import publish
+    from app.services.terminal_connections import webhook_default
     from app.services.workspace_quota import enforce_alerts
 
     markets = series_markets(request.symbol, request.market)
@@ -92,13 +93,15 @@ def create_rule(user_id: str, request: AlertCreate) -> AlertCreated:
         _, _, params = signal_definition(user_id, condition)
         condition = condition.model_copy(update={"params": params})
     url = alert_webhook.endpoint(request.webhook_url) if request.webhook_url else None
-    secret = token_urlsafe(32) if url else None
     secrets = SecretsManager(settings)
     armed = now_ms()
     rule_id = f"alt_{uuid4().hex}"
     with get_db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         enforce_alerts(connection, user_id)
+        if request.use_account_webhook and url is None:
+            url = webhook_default(connection, user_id)
+        secret = token_urlsafe(32) if url else None
         row = connection.execute(
             """INSERT INTO workspace_alerts (id, user_id, symbol, market, timeframe, name, condition_json, message,
                webhook_host, webhook_url_enc, webhook_secret_enc, armed_at, evaluated_through)

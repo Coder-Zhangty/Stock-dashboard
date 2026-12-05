@@ -5,6 +5,11 @@ export {}
 declare global {
   interface Window {
     electronAPI?: {
+      llmVault?: (owner: string, content?: string) => Promise<string | null>
+      llmRequest?: (request: { id: string; url: string; method: 'GET' | 'POST'; headers: Record<string, string>; body?: string; timeout: number })
+        => Promise<{ status: number; type: string }>
+      cancelLLM?: (id: string) => void
+      onLLM?: (callback: (event: { id: string; status: number; type: string; chunk: string }) => void) => () => void
       platform: string
       isElectron: boolean
       openExternal: (url: string) => void

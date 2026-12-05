@@ -12,10 +12,21 @@ QUOTAS = {
     "PRO": Quota(panes=4, active_alerts=40, deep_agent_daily=30, concurrent_scans=2),
     "ELITE": Quota(panes=8, active_alerts=200, deep_agent_daily=120, concurrent_scans=4),
 }
+LAYOUT_LIMIT = 30
 
 
 def quota_for(tier):
     return QUOTAS.get(tier, QUOTAS["FREE"])
+
+
+def settings_usage(conn, user):
+    quotas = quota_for(user.tier)
+    day = datetime.now(timezone.utc).date().isoformat()
+    alerts = conn.execute("SELECT count(*) FROM workspace_alerts WHERE user_id=? AND enabled=1", (user.id,)).fetchone()[0]
+    usage = conn.execute("SELECT used FROM cloud_daily_usage WHERE user_id=? AND day=?", (user.id, day)).fetchone()
+    layouts = conn.execute("SELECT count(*) FROM cloud_workspaces WHERE user_id=? AND workspace_id!='_assets'", (user.id,)).fetchone()[0]
+    return {"alerts": [alerts, quotas.active_alerts], "analysis": [usage[0] if usage else 0, quotas.deep_agent_daily],
+            "layouts": [layouts, LAYOUT_LIMIT]}
 
 
 def enforce_alerts(connection, owner):

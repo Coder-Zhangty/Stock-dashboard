@@ -47,7 +47,7 @@ def collect_rows(history):
     return [(bar.timestamp, bounds[0], bounds[1], bar.close, bar.high, bar.low, bar.volume) for bar, bounds in history]
 
 
-def search(query, samples, lookback, top_k):
+def search(query, samples, lookback, top_k, *, oldest=None, history_years=None):
     observed = collect_rows(query)
     observed = observed[-lookback:]
     first_open = observed[0][1]
@@ -58,12 +58,14 @@ def search(query, samples, lookback, top_k):
     shortlist = []
     sequence = 0
     scanned = 0
+    earliest = None
     for market, symbol, bars in samples:
         # Both candidate windows and their full outcome must end before the current pattern opens.
-        rows = [row for row in bars if row[2] <= first_open and row[3] > 0]
+        rows = [row for row in bars if row[2] <= first_open and row[3] > 0 and (oldest is None or row[1] >= oldest)]
         if len(rows) < lookback + HORIZON:
             continue
         scanned += 1
+        earliest = rows[0][1] if earliest is None else min(earliest, rows[0][1])
         raw = np.array(rows)
         batch = sliding_window_view(raw[:, 3:], lookback + HORIZON, axis=0).transpose(0, 2, 1)
         vectors = features(batch[:, :lookback]).reshape(len(batch), -1)
@@ -113,7 +115,8 @@ def search(query, samples, lookback, top_k):
         horizons = [AnalogHorizon(forward_bars=i, win_rate_forward=float(np.mean(data[:, i - 1] > 0)),
                                   median_return=float(np.median(data[:, i - 1]))) for i in (5, 10, 20)]
     return PatternMatching(lookback_bars=lookback, top_matches_count=len(matches), universe_size=scanned,
-                           query_end=observed[-1][0], last_price=last_price, projection_cone=cone, horizons=horizons, matches=matches)
+                           query_end=observed[-1][0], last_price=last_price, projection_cone=cone, horizons=horizons, matches=matches,
+                           earliest_sample=earliest, requested_history_years=history_years)
 
 
 def cached_history(timeframe, before, omit):
@@ -153,6 +156,7 @@ async def find_analogs(request):
             def samples():
                 yield from reference
                 yield from cached_history(request.timeframe, before, omit)
-            return search(query, samples(), request.lookback_bars, request.top_k)
+            oldest = cutoff - request.history_years * 36525 * 864_000 if request.history_years else None
+            return search(query, samples(), request.lookback_bars, request.top_k, oldest=oldest, history_years=request.history_years)
 
         return await asyncio.to_thread(calculate)

@@ -1,0 +1,22 @@
+name: TradeDashboard
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  TradeDashboard:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.tradedashboard.mobile
+        SWIFT_VERSION: "5.0"
+    info:
+      path: Generated/Info.plist
+      properties:
+        CFBundleDisplayName: Trade Dashboard
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true

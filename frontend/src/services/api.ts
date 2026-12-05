@@ -235,18 +235,20 @@ const _doRequestJson = async <T>(path: string, options: RequestOptions = {}) => 
   throw toFriendlyNetworkError(lastError)
 }
 
-interface StreamOptions {
+interface StreamOptions<Result> {
   token?: string | null
   signal?: AbortSignal
+  headers?: Record<string, string>
   onChunk: (chunk: string) => void
-  onDone?: (payload: Record<string, string>) => void
-  onError?: (message: string) => void
+  onDone?: (payload: Result) => void
+  onRoute?: (profile: string) => void
+  onError?: (message: string, payload: Record<string, string>) => void
 }
 
-export const streamSse = async (
+export const streamSse = async <Result = Record<string, string>>(
   path: string,
   body: unknown,
-  options: StreamOptions,
+  options: StreamOptions<Result>,
 ) => {
   let response: Response | null = null
   let lastError: unknown
@@ -261,6 +263,7 @@ export const streamSse = async (
           token: options.token,
           headers: {
             'Content-Type': 'application/json',
+            ...options.headers,
           },
         }),
         body: JSON.stringify(body),
@@ -310,17 +313,18 @@ export const streamSse = async (
         if (eventName === 'chunk' && payload.delta) {
           options.onChunk(payload.delta)
         }
+        if (eventName === 'route' && payload.profile) options.onRoute?.(payload.profile)
         if (eventName === 'done') {
-          options.onDone?.(payload)
+          options.onDone?.(payload as Result)
         }
         if (eventName === 'error') {
-          options.onError?.(payload.message ?? 'Streaming failed.')
+          options.onError?.(payload.message ?? 'Streaming failed.', payload)
         }
       }
     }
   } finally {
     try {
-      reader.cancel()
+      await reader.cancel()
     } catch {
       // reader already released
     }

@@ -10,7 +10,6 @@ import './ResearchToolsPanel.css'
 
 export const RESEARCH_LOOKBACKS = [20, 60, 120] as const
 export const RESEARCH_LEVEL_COLORS = { high: '#b3a0f2', low: '#64bcb0' }
-export type ResearchLookback = (typeof RESEARCH_LOOKBACKS)[number]
 
 export type ResearchRange = {
   start: number
@@ -23,7 +22,7 @@ export type ResearchRange = {
 interface ResearchToolsDataOptions {
   bars: readonly IndicatorBar[]
   basis?: LiveBasis
-  lookback: ResearchLookback
+  lookback: number
   liveRequest?: LiveRequest
   liveSnapshot: RefObject<ReadLiveSnapshot | null>
   enabled: boolean
@@ -75,8 +74,9 @@ export function useResearchToolsData({ bars, basis, lookback, liveRequest, liveS
   const actualBars = enabled ? rendered?.bars ?? bars : EMPTY_BARS
   const actualBasis = rendered ?? basis
   const volumeUnit = actualBasis?.volume_unit
-  const metrics = useMemo(() => calculateMetrics(actualBars, lookback, volumeUnit), [actualBars, lookback, volumeUnit])
-  return { ...metrics, basis: actualBasis, fromStream: !!rendered }
+  const context = useMemo(() => calculateContext(actualBars, volumeUnit), [actualBars, volumeUnit])
+  const metrics = useMemo(() => calculateRange(actualBars, lookback, context.latestClose), [actualBars, lookback, context.latestClose])
+  return { ...metrics, ...context, available: actualBars.length, basis: actualBasis, fromStream: !!rendered }
 }
 
 const finite = (value: number | undefined) => value !== undefined && Number.isFinite(value) ? value : undefined
@@ -84,12 +84,10 @@ const positive = (value: number) => Number.isFinite(value) && value > 0
 const validVolume = (value: number) => Number.isFinite(value) && value >= 0
 const average = (series: number[], length: number) => finite(sma(series.slice(-length), length).at(-1))
 
-function calculateMetrics(bars: readonly IndicatorBar[], lookback: ResearchLookback, volumeUnit?: LiveBasis['volume_unit']) {
+function calculateRange(bars: readonly IndicatorBar[], lookback: number, latestClose?: number) {
   const window = bars.slice(-lookback)
   const first = window[0]
   const latest = window.at(-1)
-  const closes = bars.map((bar) => bar.close)
-  const latestClose = finite(latest?.close)
 
   let range: ResearchRange | undefined
   if (first && latest && window.every((bar) => Number.isFinite(bar.high) && Number.isFinite(bar.low) && bar.high >= bar.low)) {
@@ -112,13 +110,19 @@ function calculateMetrics(bars: readonly IndicatorBar[], lookback: ResearchLookb
     drawdown = (latest.close / peak) - 1
   }
 
-  const atrValue = finite(atr(bars.map((bar) => bar.high), bars.map((bar) => bar.low), closes, 14).at(-1))
-  const atrPercent = atrValue !== undefined && latestClose !== undefined && latestClose > 0
-    ? finite(atrValue / latestClose) : undefined
   const closeReturns = window.slice(1).map((bar, index) =>
     positive(bar.close) && positive(window[index].close) ? Math.log(bar.close) - Math.log(window[index].close) : NaN)
   const volatility = closeReturns.length >= 2 ? finite(stdev(closeReturns, closeReturns.length).at(-1)) : undefined
+  return { count: window.length, range, windowReturn, maxDrawdown, drawdown, volatility }
+}
 
+function calculateContext(bars: readonly IndicatorBar[], volumeUnit?: LiveBasis['volume_unit']) {
+  const latest = bars.at(-1)
+  const latestClose = finite(latest?.close)
+  const closes = bars.map((bar) => bar.close)
+  const atrValue = finite(atr(bars.map((bar) => bar.high), bars.map((bar) => bar.low), closes, 14).at(-1))
+  const atrPercent = atrValue !== undefined && latestClose !== undefined && latestClose > 0
+    ? finite(atrValue / latestClose) : undefined
   const fast = average(closes, 20)
   const slow = average(closes, 50)
   const trend: 'up' | 'down' | 'mixed' | undefined = latestClose === undefined || fast === undefined || slow === undefined ? undefined
@@ -135,8 +139,7 @@ function calculateMetrics(bars: readonly IndicatorBar[], lookback: ResearchLookb
     ? finite(latestVolume / averageVolume) : undefined
 
   return {
-    count: window.length, range, latest, latestClose, windowReturn, maxDrawdown, drawdown, atrValue, atrPercent, volatility,
-    fast, slow, trend, aboveFast, hasVolume, latestVolume, averageVolume, relativeVolume,
+    latest, latestClose, atrValue, atrPercent, fast, slow, trend, aboveFast, hasVolume, latestVolume, averageVolume, relativeVolume,
   }
 }
 
@@ -223,9 +226,9 @@ interface Props {
   data: ReturnType<typeof useResearchToolsData>
   symbol: string
   timeframe: Timeframe
-  lookback: ResearchLookback
+  lookback: number
   showLevels: boolean
-  onLookbackChange: (lookback: ResearchLookback) => void
+  onLookbackChange: (lookback: number) => void
   onShowLevelsChange: (show: boolean) => void
   onFocusRange: (range: ResearchRange) => void
   onOpenScanner: (indicator: 'atr') => void
@@ -265,6 +268,7 @@ export default function ResearchToolsPanel({
     : (signed ? formatters.signed : formatters.percent).format(value)
   const volume = (value?: number) => value === undefined ? '—' : formatters.volume.format(value)
   const { basis, range, latest, latestClose } = data
+  const windowSize = Math.min(lookback, data.available)
   const volumeUnit = basis?.volume_unit
   const liveStatus = data.fromStream ? status ?? 'snapshot' : 'snapshot'
   const actions = [
@@ -295,8 +299,16 @@ export default function ResearchToolsPanel({
       <div className="research-tools-lookback" role="group" aria-label={t('workspace.priceRange')}>
         {RESEARCH_LOOKBACKS.map((size) => <button key={size} type="button" className="workspace-tool"
           aria-pressed={lookback === size} aria-label={t('workspace.rangeBars').replace('{count}', String(size))}
+          disabled={!data.available}
           onClick={() => onLookbackChange(size)}>{t('workspace.rangeBarsShort').replace('{count}', String(size))}</button>)}
       </div>
+      {data.available > 1 && <label className="research-tools-window">
+        <span>{t('workspace.rangeWindow')}<output>{t('workspace.rangeBarsShort').replace('{count}', String(windowSize))}</output></span>
+        <input type="range" min={1} max={data.available} step={1} value={windowSize}
+          aria-label={t('workspace.rangeWindow')}
+          aria-valuetext={t('workspace.rangeBars').replace('{count}', String(windowSize))}
+          onChange={(event) => onLookbackChange(event.currentTarget.valueAsNumber)} />
+      </label>}
       {data.count > 0 && <p className="research-tools-coverage">
         {copy.coverage.replace('{used}', String(data.count)).replace('{requested}', String(lookback))}
         {data.count < lookback && <span>{copy.partial}</span>}

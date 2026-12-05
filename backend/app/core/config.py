@@ -146,6 +146,8 @@ class Settings(BaseSettings):
     auth_sms_token: str = ""
     auth_sms_from: str = ""
     auth_public_url: str = ""
+    workspace_sync_region: str = ""
+    ai_show_mock: bool = False
     auth_hardening_enabled: bool = False
     auth_desktop_pkce_enabled: bool = False
     auth_web_memory_enabled: bool = False
@@ -202,6 +204,18 @@ class Settings(BaseSettings):
     research_center_fred_api_key: str = ""
     research_center_auto_audit: bool = False
     research_center_refresh_symbols: str = ""
+    autopilot_enabled: bool = False
+    autopilot_risk_url: str = ""
+    autopilot_risk_token: str = ""
+    autopilot_risk_database_url: str = ""
+    autopilot_events_redis_url: str = ""
+    autopilot_release_token: str = ""
+    autopilot_release_sources: str = ""
+    autopilot_fill_token: str = ""
+    autopilot_fill_brokers: str = ""
+    autopilot_playbook_key: str = ""
+    autopilot_focus_groups: str = "default"
+    autopilot_brief_edb: str = ""
     alpaca_data_key: str = ""
     alpaca_data_secret: str = ""
     tradier_token: str = ""

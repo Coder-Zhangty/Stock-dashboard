@@ -282,7 +282,9 @@ class ProviderCatalogService:
         strategy: str | None = None,
     ) -> tuple[str, str]:
         catalog = self._visible_catalog(role=role, user_id=user_id)
-        available_pairs = [(provider.id, model.id) for provider in catalog.providers for model in provider.models]
+        show_mock = self.settings.ai_show_mock and not self.settings.is_production
+        available_pairs = [(provider.id, model.id) for provider in catalog.providers if provider.id != "mock" or show_mock
+                           for model in provider.models]
         if not available_pairs:
             return ("mock", "aurora-mock-chat" if role == "user" else "aurora-mock-admin")
 

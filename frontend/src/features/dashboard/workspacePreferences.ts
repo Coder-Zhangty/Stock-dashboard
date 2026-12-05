@@ -2,6 +2,7 @@ import type { Market } from '../../components/MarketSwitcher'
 import type { Adjustment } from '../../types/research'
 import { chartPeriods } from './chartPeriods'
 import { FUTU_CODE, MACRO_CODE } from './futuSymbols'
+import { defaultPeriod } from '../../components/settings/terminalPreferences'
 
 export interface WorkspaceSymbol {
   code: string
@@ -61,7 +62,7 @@ export function parseWorkspaceSymbol(value: string, market: WorkspaceSymbol['mar
 }
 
 export function readWorkspacePreferences(tab?: string) {
-  const fallback = { symbol: { code: '600519', market: 'CN' } as WorkspaceSymbol, period: 'daily', redUp: false,
+  const fallback = { symbol: { code: '600519', market: 'CN' } as WorkspaceSymbol, period: defaultPeriod({ code: '600519', market: 'CN' }), redUp: false,
     style: 'candles' as ChartStyle, chart: undefined as LocalChartSettings | undefined }
   try {
     const value = JSON.parse(localStorage.getItem(localLayoutKey(STORAGE_KEY, tab)) ?? '{}')
@@ -70,7 +71,7 @@ export function readWorkspacePreferences(tab?: string) {
     const symbol = parseWorkspaceSymbol(typeof value.symbol?.code === 'string' ? value.symbol.code : '', market) ?? fallback.symbol
     return {
       symbol,
-      period: chartPeriods(symbol, true).includes(value.period) ? value.period as string : fallback.period,
+      period: chartPeriods(symbol, true).includes(value.period) ? value.period as string : defaultPeriod(symbol),
       redUp: value.redUp === true,
       style: value.style === 'line' ? 'line' as const : fallback.style,
       chart: tab && value.chart ? {

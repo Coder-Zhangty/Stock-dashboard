@@ -67,6 +67,13 @@ def upcoming_unlocks(scope, cutoff, end, limit):
     return [row["payload"] for row in rows]
 
 
+def next_earnings(scope, cutoff):
+    rows = records("earnings_schedule", scope, cutoff, 30)
+    candidates = [item for item in rows if item["labels"].get("status") in {"confirmed", "rescheduled"}
+                  and item.get("event_date") and item["event_date"] >= cutoff.date().isoformat()]
+    return min(candidates, key=lambda item: item["event_date"], default=None)
+
+
 def classified_peers(scope, cutoff):
     candidates = records("classifications", scope, cutoff, 40)
     selected = next((row for row in candidates if row["labels"].get("system") in {"GICS", "SW"}
@@ -124,6 +131,20 @@ def graph(scope, depth, as_of):
             JOIN (SELECT symbol,min(distance) distance FROM reachable GROUP BY symbol) b ON b.symbol=e.target_symbol
             ORDER BY distance, dependency_score DESC NULLS LAST, e.source_symbol,e.target_symbol LIMIT 80
         """, (approved(), as_of, scope, scope, depth)).fetchall()
+
+
+def industry_graph(keyword, as_of):
+    if not settings.knowledge_database_url or not approved():
+        return []
+    with knowledge_store.connection() as connection:
+        return connection.execute("""
+            SELECT * FROM (
+                SELECT DISTINCT ON (source_symbol,target_symbol,relation_type,segment_name,source) *
+                FROM supply_chain_edges WHERE source=ANY(%s) AND published_at<=%s
+                    AND strpos(lower(segment_name),lower(%s))>0 AND relation_type IN ('SUPPLIER','CUSTOMER')
+                ORDER BY source_symbol,target_symbol,relation_type,segment_name,source,published_at DESC
+            ) e ORDER BY dependency_score DESC NULLS LAST, source_symbol,target_symbol LIMIT 80
+        """, (approved(), as_of, keyword)).fetchall()
 
 
 def insert_edb(points, descriptors):

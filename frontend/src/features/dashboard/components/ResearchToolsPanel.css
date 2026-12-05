@@ -91,6 +91,16 @@
 .research-tools .workspace-tool:disabled { opacity: .48; cursor: default; }
 .research-tools-coverage span { display: block; }
 
+.research-tools-window {
+  display: grid;
+  gap: 2px;
+  color: var(--research-muted);
+  font-size: 11px;
+}
+.research-tools-window > span { display: flex; justify-content: space-between; gap: 8px; }
+.research-tools-window output { color: var(--research-ink); font-variant-numeric: tabular-nums; }
+.research-tools-window input { width: 100%; min-height: 24px; accent-color: var(--workspace-accent); cursor: pointer; }
+
 .research-tools-range {
   position: relative;
   height: 5px;

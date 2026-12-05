@@ -1,10 +1,11 @@
-import { useState, lazy, Suspense } from 'react'
+import { useEffect, useState, lazy, Suspense } from 'react'
 import Layout from './components/Layout'
 import Dashboard from './features/dashboard/Dashboard'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { useAuth } from './hooks/useAuth'
 import { ChatProvider, useChatContext } from './contexts/ChatContext'
 import { CloudWorkspaceProvider, useCloudWorkspace } from './contexts/CloudWorkspaceContext'
+import RiskNotice from './features/chart-autopilot/RiskNotice'
 import { alertTarget } from './services/alertLinks'
 import { useI18n } from './i18n/I18nProvider'
 import type { AuthSession } from './types/auth'
@@ -19,6 +20,7 @@ import { pageForLink, type Page, type TabQuote } from './features/desktop/tabs'
 import { useDesktopTabs } from './features/desktop/useDesktopTabs'
 import { AppearanceProvider } from './contexts/AppearanceContext'
 import type { SettingsPage } from './components/settings/SettingsDrawer'
+import { matchesShortcut } from './components/settings/terminalPreferences'
 import { desktopApprovalId } from './features/desktop/desktopApprovalId'
 import type { EventRow } from './features/researchCenter/contracts'
 
@@ -157,7 +159,7 @@ function App() {
     const alert = pageForAlert(url)
     const shared = pageForLink(url)
     const screener = url.searchParams.get('view') === 'screener'
-    const chatOpen = url.searchParams.get('panel') === 'ai' || url.searchParams.has('device')
+    const chatOpen = url.searchParams.get('panel') === 'ai' || url.searchParams.has('device') || url.searchParams.has('autopilot')
     const page: Page = alert ?? shared ?? { view: screener ? 'screener' : 'chart', stock: readWorkspacePreferences().symbol }
     return { desktop: !!window.electronAPI?.isElectron || url.searchParams.get('desktop') === '1',
       page, chatOpen, entry: alert || shared || screener || chatOpen ? { page, chatOpen } : undefined }
@@ -165,6 +167,15 @@ function App() {
   const [page, setPage] = useState(launch.page)
   const [chatOpen, setChatOpen] = useState(launch.chatOpen)
   const desktop = useDesktopTabs(launch.desktop, launch.entry)
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (!matchesShortcut(event, 'settings')) return
+      event.preventDefault()
+      setSettings('appearance')
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [])
   const props = { session, acceptSession, logout, authLoading: isLoading, onOpenSettings: () => setSettings('appearance'),
     onOpenAccount: () => setSettings('account') }
 
@@ -176,6 +187,7 @@ function App() {
         <DesktopApproval id={desktopApproval} session={session} loading={isLoading} acceptSession={acceptSession} />
       </Suspense> : <ChatProvider key={session?.userId ?? 'guest'} session={session}>
         <CloudWorkspaceProvider userId={session?.userId ?? null}>
+          <RiskNotice owner={session?.userId ?? null} />
           {launch.desktop ? <Suspense fallback={<StockDetailFallback />}>
             <DesktopShell {...desktop} onOpenSettings={setSettings} accountName={session?.name} offline={offline}
               renderNotice={(open) => <WorkspaceNotice open={open} />}

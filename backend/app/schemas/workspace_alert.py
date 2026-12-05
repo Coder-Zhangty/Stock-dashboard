@@ -43,6 +43,7 @@ class AlertCreate(ChartContext):
     condition: Condition
     message: str = Field(default="", max_length=500)
     webhook_url: str | None = Field(default=None, min_length=1, max_length=1800)
+    use_account_webhook: bool = False
 
 
 class AlertRecord(ChartContext):

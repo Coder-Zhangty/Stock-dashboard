@@ -31,6 +31,7 @@
       "main.js",
       "workbench.js",
       "account.js",
+      "llm-vault.js",
       "preload.js",
       "connection.html",
       "package.json",

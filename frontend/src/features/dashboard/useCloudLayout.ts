@@ -36,6 +36,7 @@ export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: Workspace
   const mounted = useRef(false)
   const busy = useRef(false)
   const fetching = useRef(0)
+  const externalSnapshot = useRef<Snapshot | undefined>(undefined)
   const digest = fingerprint(draft)
   const deltaReady = !delta || delta.store.initialized
 
@@ -209,6 +210,11 @@ export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: Workspace
       return
     }
     const version = state?.layouts.find((row) => row.workspace_id === previous.workspace_id)?.version ?? previous.version
+    const received = externalSnapshot.current
+    if (received?.workspace_id === previous.workspace_id) {
+      if (version < received.version || entity.updated_at < received.updated_at) return
+      externalSnapshot.current = undefined
+    }
     const snapshot = { ...previous, ...entity.payload, version, updated_at: entity.updated_at || previous.updated_at,
       sync_revision: entity.revision } as LocalSnapshot
     if (fingerprint(latest.current.draft) !== fingerprint(snapshotContent(previous))) return
@@ -265,7 +271,14 @@ export function useCloudLayout(draft: WorkspaceLayout, apply: (layout: Workspace
       version: state?.layouts.find((row) => row.workspace_id === entity.entity_id)?.version ?? 0,
     })) : state?.layouts ?? []
   const queued = delta?.store.outbox.find(({ op }) => op.entity_type === 'WORKSPACE' && op.entity_id === active?.workspace_id)
+  const acceptSnapshot = (snapshot: Snapshot) => {
+    if (current.current?.workspace_id !== snapshot.workspace_id || current.current.version > snapshot.version) return
+    ++fetching.current
+    if (deltaRef.current) externalSnapshot.current = snapshot
+    writeCloudDraft(draftKey(snapshot), undefined)
+    bind(snapshot, true)
+  }
   return { active, status: queued?.failure ? 'conflict' as const : queued && status === 'saved' ? 'pending' as const : status,
     error: queued?.failure?.reason ?? error, load, save, create, restore, remove, quota: state?.quota,
-    maxPanes: state?.quota.panes ?? 1, layouts }
+    maxPanes: state?.quota.panes ?? 1, layouts, acceptSnapshot }
 }

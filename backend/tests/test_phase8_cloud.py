@@ -11,12 +11,12 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app.api.routes import auth, cloud_workspace, drawings, watchlist, workspace_alerts
+from app.api.routes import auth, canvas_agent, cloud_workspace, drawings, trading, watchlist, workspace_alerts
 from app.core import database
 from app.core.config import settings
 from app.core.security import decode_access_token, hash_opaque_token
 from app.core.secrets import SecretsManager, _derive_fernet_key
-from app.services import auth_hardening, auth_identity, workspace_quota
+from app.services import auth_hardening, auth_identity, auth_totp, terminal_connections, workspace_quota
 from app.api.deps import SessionUser
 
 HEADERS = {"X-Workspace-Request": "1"}
@@ -31,7 +31,7 @@ def cloud_app(tmp_path, monkeypatch):
     database.init_db()
     app = FastAPI()
     app.include_router(auth.router, prefix="/api")
-    for module in (cloud_workspace, drawings, watchlist, workspace_alerts):
+    for module in (canvas_agent, cloud_workspace, drawings, trading, watchlist, workspace_alerts):
         app.include_router(module.router)
     return app
 
@@ -70,6 +70,73 @@ def test_refresh_rotates_hashed_secret_and_revoked_access_stops(cloud_app):
     assert b.delete(f"/api/auth/devices/{user['session_id']}", headers=HEADERS).status_code == 204
     assert a.get("/api/auth/me").status_code == 401
     assert a.post("/api/auth/refresh", headers=HEADERS).status_code == 401
+
+
+def test_settings_password_totp_and_device_sessions(cloud_app, monkeypatch):
+    first, second, login = (TestClient(cloud_app) for _ in range(3))
+    user = sign_up(first, "settings-2fa")
+    password = {"email": user["email"], "password": PASSWORD}
+    assert second.post("/api/auth/login", json=password).is_success
+    overview = first.get("/api/auth/security-settings").json()
+    assert overview["password_changed_at"] and not overview["totp_enabled"]
+    assert overview["usage"] == {"alerts": [0, 5], "analysis": [0, 3], "layouts": [0, 30]}
+    setup = first.post("/api/auth/totp/setup", headers=HEADERS, json={"password": PASSWORD}).json()
+    time_mock = int(time())
+    monkeypatch.setattr(auth_totp, "time", lambda: time_mock)
+
+    def code():
+        key = base64.b32decode(setup["secret"])
+        digest = hmac.digest(key, (time_mock // 30).to_bytes(8, "big"), "sha1")
+        offset = digest[-1] & 15
+        return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7fffffff) % 1_000_000:06}"
+
+    assert first.put("/api/auth/totp", headers=HEADERS, json={"code": code()}).status_code == 204
+    assert second.get("/api/auth/me").status_code == 401
+    pending = login.post("/api/auth/login", json=password)
+    assert pending.json()["totp_required"] and pending.json()["user"] is None
+    assert login.get("/api/auth/me").status_code == 401
+    assert login.post("/api/auth/totp/login", headers=HEADERS, json={"code": code()}).status_code == 422
+    time_mock += 30
+    assert login.post("/api/auth/totp/login", headers=HEADERS, json={"code": code()}).is_success
+    assert login.get("/api/auth/me").json()["id"] == user["id"]
+    assert login.post("/api/auth/totp/login", headers=HEADERS, json={"code": code()}).status_code == 422
+    update = {"current_password": PASSWORD, "new_password": "a second cloud passphrase"}
+    assert first.put("/api/auth/password", headers=HEADERS, json=update).status_code == 422
+    time_mock += 30
+    assert first.put("/api/auth/password", headers=HEADERS, json=update | {"totp": code()}).status_code == 204
+    assert login.get("/api/auth/me").status_code == 401
+    assert login.post("/api/auth/login", json=password).status_code == 401
+    with database.get_db() as conn:
+        encrypted = conn.execute("SELECT secret_enc FROM auth_totp WHERE user_id=?", (user["id"],)).fetchone()[0]
+    assert setup["secret"] not in encrypted
+
+
+def test_connection_secrets_are_write_only_and_owner_scoped(cloud_app):
+    first, second = TestClient(cloud_app), TestClient(cloud_app)
+    user = sign_up(first, "settings-connections")
+    sign_up(second, "settings-other")
+    path = "/api/trading/connections"
+    fixture = {"finnhub_token": "unit_test_market_token", "webhook_url": "https://hooks.example.org/secret-path"}
+    saved = first.put(path, headers=HEADERS, json=fixture)
+    assert saved.json() == {"finnhub_configured": True, "webhook_host": "hooks.example.org"}
+    assert second.get(path).json() == {"finnhub_configured": False, "webhook_host": None}
+    with database.get_db() as conn:
+        stored = conn.execute("SELECT finnhub_enc,webhook_enc FROM terminal_connections WHERE user_id=?", (user["id"],)).fetchone()
+    assert all(value not in encrypted for value, encrypted in zip(fixture.values(), stored))
+    assert first.put(path, headers=HEADERS, json={"webhook_url": "http://hooks.example.org/"}).status_code == 422
+    assert first.put(path, headers=HEADERS, json={"finnhub_token": None}).json() == {
+        "finnhub_configured": False, "webhook_host": "hooks.example.org",
+    }
+    model_path = "/api/canvas-agent/model-settings"
+    config = {"provider": "openai", "model": "gpt-4o-mini", "api_key": "unit_test_ai_key"}
+    result = first.put(model_path, headers=HEADERS, json=config)
+    assert result.json()["configured"] == {"provider": "openai", "model": "gpt-4o-mini"}
+    assert config["api_key"] not in result.text
+    assert second.get(model_path, headers=HEADERS).json()["configured"] is None
+    runtime = terminal_connections.model_runtime(user["id"])
+    assert runtime.base_url == "https://api.openai.com/v1" and runtime.api_key == config["api_key"]
+    assert first.put(model_path, headers=HEADERS, json=config | {"model": "unsupported"}).status_code == 422
+    assert first.put(model_path, headers=HEADERS, json={"provider": None, "model": None, "api_key": None}).json()["configured"] is None
 
 
 def test_spent_refresh_revokes_only_its_own_device_and_socket(cloud_app):

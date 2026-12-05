@@ -15,10 +15,11 @@ from app.core.database import ensure_storage, init_db
 from app.core.logging_config import setup_logging
 from app.core.scheduler import init_scheduler, shutdown_scheduler
 from app.api.deps import access_user
+from app.api.routes import llm_profiles as llm_profile_routes
 from app.api.routes import market, news, watchlist, ws as ws_routes
 from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
 from app.api.routes import cloud_workspace, delta_sync, futu_market, grounded_report, knowledge, realtime_market, research, microstructure, trading
-from app.api.routes import institutional, research_center
+from app.api.routes import autopilot, institutional, research_center
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
 from app.services.auth_service import AuthService
@@ -58,7 +59,11 @@ async def lifespan(app: FastAPI):
 
     # Initialize stock lists in background
     from app.services.indicator_process import indicator_workers
+    from app.services.autopilot_risk import lifespan as autopilot_lifespan
+    from app.services.autopilot_daemon import lifespan as daemon_lifespan
     from app.services.knowledge_store import lifespan as knowledge_lifespan
+    from app.services.knowledge_store import KnowledgeUnavailable
+    from app.services.llm_profiles import migrate as migrate_ai_profiles
     from app.services.realtime_market import Gateway
     from app.services.realtime_studies import StudyPool
     app.state.market_stream = Gateway()
@@ -66,7 +71,11 @@ async def lifespan(app: FastAPI):
     app.state.live_studies = StudyPool()
     stock_lists = asyncio.create_task(_init_stock_list_bg())
     try:
-        async with indicator_workers(), knowledge_lifespan():
+        async with indicator_workers(), knowledge_lifespan(), autopilot_lifespan(), daemon_lifespan():
+            try:
+                await asyncio.to_thread(migrate_ai_profiles)
+            except KnowledgeUnavailable:
+                logger.error("Cloud AI profile storage is unavailable")
             yield
     finally:
         await app.state.market_stream.close()
@@ -131,7 +140,7 @@ async def verify_workspace_owner(request: Request, call_next):
                                           or path.startswith(("/assets/", "/intro"))):
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    if owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/drawings", "/api/watchlist")):
+    if owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/v1/ai/providers", "/api/drawings", "/api/watchlist")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -164,6 +173,8 @@ app.include_router(research_center.router)
 app.include_router(institutional.router)
 app.include_router(microstructure.router)
 app.include_router(trading.router)
+app.include_router(autopilot.router)
+app.include_router(llm_profile_routes.router)
 app.include_router(cloud_workspace.router)
 app.include_router(delta_sync.router)
 app.include_router(knowledge.router)

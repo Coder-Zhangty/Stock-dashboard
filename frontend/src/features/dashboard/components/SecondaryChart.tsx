@@ -20,6 +20,8 @@ import type { Adjustment } from '../../../types/research'
 import { desktopViewportKey, parseWorkspaceSymbol, workspaceSymbolKey, type WorkspaceSymbol } from '../workspacePreferences'
 import { periodForCanvas, snapshotCanvas, useCanvasPane } from '../useCanvasAgent'
 import { EMPTY_BARS, useMicrostructure } from '../useMicrostructure'
+import { useAutopilotContext } from '../useAutopilot'
+import { DraftControls } from '../../chart-autopilot/DraftControls'
 import IndicatorCatalog from './IndicatorCatalog'
 import ActiveStudies from './ActiveStudies'
 import { ChartIntervalMenu } from './ChartIntervalMenu'
@@ -56,6 +58,7 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
   pane, generated, adjustPane, active, linked, activate, catalogOpen, openCatalog, closeCatalog, openKnowledge, onScriptSaved, owner,
   desktopTab }: Props) {
   const { t } = useI18n()
+  const autopilot = useAutopilotContext()
   const identity = useSymbolIdentity(symbol, watchlist)
   const [picker, setPicker] = useState(false)
   const [collapsedIndicators, setCollapsedIndicators] = useState(false)
@@ -155,10 +158,12 @@ export default function SecondaryChart({ id, symbol, period, prices, sync, share
              realtime={liveRequest} realtimeHost={sharedChart ? section : surface} liveSnapshot={liveSnapshot} onRealtimeStatus={realtime.update}
              collapseIndicatorPanes={collapsedIndicators}
             volumeProfile={profile.profile} sessionBreaks={series?.breaks} onVisibleBars={profile.profileMode === 'visible' ? profile.onVisible : undefined}
-            crosshairSync={sync ? { controller: sync, id, timeframe } : undefined}
+             crosshairSync={sync ? { controller: sync, id, timeframe } : undefined}
+             tradingLines={autopilot?.lines(symbol)} onTradeMove={autopilot?.move} onTradePreview={autopilot?.onDrag}
               drawings={visibleDrawings} legend={<ActiveStudies preferences={preferences} catalog={engine.catalog}
                 change={(id, value) => adjustPane({ indicators: changeIndicator(preferences, id, value) })}
-                removeAll={() => adjustPane({ indicators: {} })} />} />}
+                 removeAll={() => adjustPane({ indicators: {} })} />} />}
+        {!loading && !error && <DraftControls symbol={symbol} />}
       </div>
       {picker && <SymbolPicker symbol={symbol} watchlist={watchlist} onSelect={setSymbol} onClose={() => setPicker(false)} />}
       {catalogOpen && <IndicatorCatalog engine={engine} preferences={preferences} close={closeCatalog} pane={id}

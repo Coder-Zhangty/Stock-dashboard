@@ -7,7 +7,8 @@ from uuid import uuid4
 import httpx
 
 from app.core.database import get_db
-from app.schemas.trading import ChartOrder, OrderRequest, RiskRequest, TradePreview
+from app.core.config import settings
+from app.schemas.trading import ChartOrder, OrderRequest, RiskCheck, RiskRequest, TradePreview
 from app.services import broker_adapters, paper_trading as paper, trading_risk as risk
 from app.services.indicator_clock import confirmed_bars
 from app.services.market_gateway import load_series
@@ -36,7 +37,7 @@ async def price_for(request):
     return closed[-1][0].close
 
 
-async def guard(user, request, venue, *, ignore_order_id=None):
+async def guard(user, request, venue, *, ignore_order_id=None, autonomous=False):
     obj = risk.instrument(request)
     if (obj.symbol, obj.market) != (request.symbol, request.market):
         raise ValueError("Use the canonical market and symbol")
@@ -69,11 +70,19 @@ async def guard(user, request, venue, *, ignore_order_id=None):
             for balance in account.balances:
                 if balance.currency == paper.currency(obj.market, obj.symbol):
                     balance.buying_power += old.quantity * old.entry_price
-    check = await risk.risk_check(RiskRequest(
+    risk_request = RiskRequest(
         market=request.market, symbol=request.symbol, broker=request.broker, side=request.side, entry_price=price,
         stop_loss_price=request.stop_loss_price, take_profit_price=request.take_profit_price,
         risk_per_trade_pct=request.risk_per_trade_pct,
-    ), account)
+    )
+    if settings.autopilot_enabled:
+        from app.services import autopilot_risk
+
+        decision = await autopilot_risk.assess(user.id, risk_request, account, quantity=request.quantity, autonomous=autonomous)
+        if not decision["allowed"]:
+            raise ValueError(f"Risk gateway: {', '.join(decision['warnings'])}")
+        return price, RiskCheck.model_validate(decision["sizing"])
+    check = await risk.risk_check(risk_request, account)
     if check.correlation_block:
         raise ValueError("Order blocked: correlated with a concentrated position above 0.75")
     if not check.data_complete:
@@ -123,6 +132,11 @@ async def place(user, decision):
         order = paper.make_order(request, status="OPEN" if request.broker == "PAPER" else "SENDING",
                                  reference_price=price if request.order_type == "MARKET" else None, risk_sizing=check)
         with get_db() as conn:
+            if settings.autopilot_enabled and request.broker == "PAPER" and not request.reduce_only:
+                from app.services import autopilot_risk
+
+                conn.execute("BEGIN IMMEDIATE")
+                autopilot_risk.check_paper_opening(conn, user.id)
             paper.insert(conn, user.id, order, request.model_dump_json())
         if request.broker == "PAPER":
             return order
@@ -134,6 +148,10 @@ async def place(user, decision):
             result = order.model_copy(update={"status": "UNKNOWN"})
         with get_db() as conn:
             paper.save(conn, result)
+            if settings.autopilot_enabled:
+                from app.services.autopilot_lifecycle import venue_fill
+
+                venue_fill(conn, user.id, result, now_ms())
         return result
 
 
@@ -157,6 +175,10 @@ async def sync_orders(user, broker):
                 elif old != row:
                     row = row.model_copy(update={"revision": old.revision + 1})
                     paper.save(conn, row)
+                if settings.autopilot_enabled and (old is None or old.filled_qty != row.filled_qty):
+                    from app.services.autopilot_lifecycle import venue_fill
+
+                    venue_fill(conn, user.id, row, now_ms())
                 by_id[row.order_id] = row
         return list(by_id.values())
 
@@ -170,6 +192,8 @@ async def change_order(user, broker, order_id, revision, *, price=None, acknowle
             raise ValueError("Order changed; refresh before making another change")
         if order.read_only:
             raise ValueError("This order was created outside the workspace and is read-only")
+        if settings.autopilot_enabled and broker != "PAPER" and not order.reduce_only and (price is not None or acknowledge):
+            raise PermissionError("Verified live broker risk telemetry is unavailable")
         if acknowledge:
             if order.status != "NEEDS_CONFIRMATION" or broker == "PAPER":
                 raise ValueError("No venue acknowledgement is pending")
@@ -177,6 +201,12 @@ async def change_order(user, broker, order_id, revision, *, price=None, acknowle
             raise ValueError("Only active orders can be changed")
         sizing = order.risk_sizing
         if price is not None:
+            if settings.autopilot_enabled and order.broker == "PAPER" and not order.reduce_only and order.client_id.startswith("rule_"):
+                with get_db() as conn:
+                    hosted = conn.execute("SELECT 1 FROM autopilot_rules WHERE id=? AND user_id=?",
+                                          (order.client_id, user.id)).fetchone()
+                if hosted:
+                    raise PermissionError("Cancel and re-authorize a signed rule to change its opening price")
             if order.order_type == "MARKET":
                 raise ValueError("Market orders have no editable price")
             if order.bracket:
@@ -196,6 +226,10 @@ async def change_order(user, broker, order_id, revision, *, price=None, acknowle
                 _, fresh = paper.order_row(conn, user.id, order_id)
                 if fresh.revision != revision or fresh.status != order.status:
                     raise ValueError("Order changed during the edit")
+                if settings.autopilot_enabled and price is not None and not fresh.reduce_only:
+                    from app.services import autopilot_risk
+
+                    autopilot_risk.check_paper_opening(conn, user.id)
                 changes = {"entry_price": price, "created_at": now_ms(), "risk_sizing": sizing} if price is not None else {"status": "CANCELLED"}
                 result = order.model_copy(update=changes | {"revision": revision + 1})
                 paper.save(conn, result)
@@ -213,6 +247,10 @@ async def change_order(user, broker, order_id, revision, *, price=None, acknowle
         result = result.model_copy(update={"revision": revision + 1})
         with get_db() as conn:
             paper.save(conn, result)
+            if settings.autopilot_enabled:
+                from app.services.autopilot_lifecycle import venue_fill
+
+                venue_fill(conn, user.id, result, now_ms())
         return result
 
 
@@ -220,7 +258,9 @@ async def tick_paper():
     with get_db() as conn:
         keys = conn.execute("""SELECT DISTINCT json_extract(order_json,'$.market'),json_extract(order_json,'$.symbol')
             FROM trade_orders WHERE broker='PAPER' AND status='OPEN'
-            UNION SELECT market,symbol FROM paper_trade_positions""").fetchall()
+            UNION SELECT market,symbol FROM paper_trade_positions
+            UNION SELECT market,symbol FROM autopilot_rules WHERE ? AND status IN ('ARMED','ORDERED')""",
+                            (settings.autopilot_enabled,)).fetchall()
     slots = asyncio.Semaphore(6)
 
     async def process(market, symbol):
@@ -231,6 +271,10 @@ async def tick_paper():
                 closed = confirmed_bars(series, (market,), now)
                 if closed:
                     await asyncio.to_thread(paper.apply_bars, market, symbol, closed)
+                    if settings.autopilot_enabled:
+                        from app.services import autopilot_rules
+
+                        await autopilot_rules.on_bars(market, symbol, closed)
             except (ValueError, httpx.HTTPError, RuntimeError):
                 return
 

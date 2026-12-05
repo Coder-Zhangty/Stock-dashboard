@@ -14,6 +14,7 @@ class ChatAttachment(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    profile_backup: bool = False
     messages: list[ChatMessage]
     conversation_id: str | None = None
     model: str | None = None

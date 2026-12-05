@@ -101,12 +101,23 @@ class AgentTurn(Contract):
 
 
 class CanvasAgentRequest(Contract):
+    profile_backup: bool = False
     chart: CanvasContext
     prompt: str = Field(min_length=1, max_length=1800)
     model: str | None = Field(default=None, max_length=100)
     locale: str = Field(default="zh-CN", max_length=12)
     diagnose_only: bool = False
+    report_style: Literal["standard", "brief", "structured"] = "standard"
+    debate_depth: Literal[0, 1, 2] = 0
+    device_preferences: bool = False
+    inject_personal_playbook: bool = True
     history: list[AgentTurn] = Field(default_factory=list, max_length=8)
+
+
+class DeviceAnalysis(Contract):
+    request: CanvasAgentRequest
+    content: str = Field(default="", max_length=18_000)
+    tool_calls: list[dict] = Field(default_factory=list, max_length=16)
 
 
 class ToggleIndicator(Contract):
@@ -181,6 +192,8 @@ class ChartEvidence(Contract):
 
 
 class AgentChartResponse(Contract):
+    route_notice: str | None = None
+    auto_apply_drawings: bool | None = None
     message_id: Identifier
     analysis_markdown: str
     evidence: ChartEvidence

@@ -21,7 +21,7 @@ from app.services import auth_identity as identity
 from app.services import device_sessions as devices
 from app.services import alert_routing
 from app.services import auth_passkeys
-from app.services import auth_hardening
+from app.services import auth_hardening, auth_totp, workspace_quota
 
 router = APIRouter(prefix="/auth")
 Provider = Literal["github", "google", "wechat", "apple"]
@@ -32,6 +32,7 @@ class LoginRequest(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=1, max_length=256)
     device: devices.NativeDevice | None = None
+    totp: str = Field(default="", pattern=r"^(?:[0-9]{6})?$")
 
 
 class RegisterRequest(LoginRequest):
@@ -55,12 +56,30 @@ class CodeVerify(CodeTarget):
     code: str = Field(pattern=r"^[0-9]{6}$")
     link: bool = False
     device: devices.NativeDevice | None = None
+    totp: str = Field(default="", pattern=r"^(?:[0-9]{6})?$")
 
 
 class AuthResponse(BaseModel):
-    user: SessionUser
+    user: SessionUser | None = None
     tokens: devices.TokenPair | None = None
     access_token: str | None = None
+    totp_required: bool = False
+
+
+class AuthenticatorCode(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class AuthenticatorSetup(BaseModel):
+    password: str = Field(default="", max_length=256)
+    challenge: str = Field(default="", max_length=80)
+    credential: dict | None = Field(default=None, max_length=12)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
+    totp: str = Field(default="", pattern=r"^(?:[0-9]{6})?$")
 
 
 class RefreshRequest(BaseModel):
@@ -143,6 +162,8 @@ def login(payload: LoginRequest, request: Request, response: Response):
         row = identity.account_by_email(conn, email)
     if not identity.eligible(row) or not row["password_hash"] or not verify_password(payload.password, row["password_hash"]):
         raise HTTPException(401, "Invalid email or password.")
+    if auth_totp.require_login_factor(response, row, payload.totp, native=payload.device is not None):
+        return AuthResponse(totp_required=True)
     return signed_in(request, response, row, payload.device)
 
 
@@ -172,7 +193,7 @@ def create_account(payload, email, request, response):
         if identity.account_by_email(conn, email):
             raise HTTPException(409, "Email already registered.")
         row = identity.register_account(conn, payload.name.strip(), email, password,
-                                        verified=settings.auth_hardening_enabled)
+                                         verified=settings.auth_hardening_enabled)
     return signed_in(request, response, row, payload.device)
 
 
@@ -224,14 +245,92 @@ def me(response: Response, user: SessionUser = Depends(get_current_user)):
     return user
 
 
+@router.get("/security-settings")
+def security_settings(response: Response, user: SessionUser = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    with get_db() as conn:
+        row = conn.execute("SELECT password_hash,password_changed_at,phone_hint FROM users WHERE id=?", (user.id,)).fetchone()
+        return {"has_password": bool(row["password_hash"]), "password_changed_at": row["password_changed_at"],
+                "phone_hint": row["phone_hint"], "totp_enabled": auth_totp.active(conn, user.id) is not None,
+                "passkey_count": conn.execute("SELECT count(*) FROM auth_passkeys WHERE user_id=?", (user.id,)).fetchone()[0],
+                "usage": workspace_quota.settings_usage(conn, user)}
+
+
+@router.put("/password", status_code=204, dependencies=browser_write)
+async def change_password(body: PasswordChange, request: Request, user: SessionUser = Depends(get_current_user)):
+    identity.throttle(request, "change_password", 8, target=user.id)
+    with get_db() as conn:
+        old = conn.execute("SELECT password_hash FROM users WHERE id=?", (user.id,)).fetchone()["password_hash"]
+    if not old or not await run_in_threadpool(verify_password, body.current_password, old):
+        raise HTTPException(403, "Current password verification failed.")
+    if body.current_password == body.new_password:
+        raise HTTPException(422, "Choose a different password.")
+    if settings.auth_hardening_enabled:
+        await auth_hardening.reject_leaked_password(body.new_password)
+    new = await run_in_threadpool(hash_password, body.new_password)
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        auth_totp.check(conn, user.id, auth_totp.active(conn, user.id), body.totp)
+        if not conn.execute("UPDATE users SET password_hash=?,password_changed_at=? WHERE id=? AND password_hash=?",
+                            (new, devices.now().isoformat(), user.id, old)).rowcount:
+            raise HTTPException(409, "The password has already changed.")
+        auth_totp.revoke_others(conn, user)
+
+
+@router.post("/totp/options", dependencies=browser_write)
+def totp_options(request: Request, user: SessionUser = Depends(get_current_user)):
+    identity.throttle(request, "totp_setup", 10, target=user.id)
+    challenge, options = auth_passkeys.begin_step_up(request, user)
+    return {"challenge": challenge, "options": options}
+
+
+@router.post("/totp/setup", dependencies=browser_write)
+def totp_setup(body: AuthenticatorSetup, request: Request, response: Response, user: SessionUser = Depends(get_current_user)):
+    response.headers["Cache-Control"] = "no-store"
+    identity.throttle(request, "totp_setup", 10, target=user.id)
+    if body.credential is not None:
+        auth_passkeys.finish_step_up(request, user, body.challenge, body.credential)
+    else:
+        with get_db() as conn:
+            old = conn.execute("SELECT password_hash FROM users WHERE id=?", (user.id,)).fetchone()["password_hash"]
+        if not old or not verify_password(body.password, old):
+            raise HTTPException(403, "Current password verification failed.")
+    return auth_totp.begin_setup(user)
+
+
+@router.put("/totp", status_code=204, dependencies=browser_write)
+def enable_totp(body: AuthenticatorCode, request: Request, user: SessionUser = Depends(get_current_user)):
+    identity.throttle(request, "totp_manage", 10, target=user.id)
+    auth_totp.configure(user, body.code, True)
+
+
+@router.post("/totp/disable", status_code=204, dependencies=browser_write)
+def disable_totp(body: AuthenticatorCode, request: Request, user: SessionUser = Depends(get_current_user)):
+    identity.throttle(request, "totp_manage", 10, target=user.id)
+    auth_totp.configure(user, body.code, False)
+
+
+@router.post("/totp/login", response_model=AuthResponse, dependencies=browser_write)
+def totp_login(body: AuthenticatorCode, request: Request, response: Response):
+    require_browser_login(request)
+    challenge = request.cookies.get(auth_totp.COOKIE, "")
+    identity.throttle(request, "totp_login", 15)
+    identity.throttle(request, "totp_challenge", 6, target=hash_opaque_token(challenge))
+    row = auth_totp.complete_login(challenge, body.code)
+    if not identity.eligible(row):
+        raise HTTPException(401, "This account is unavailable.")
+    response.delete_cookie(auth_totp.COOKIE, path=devices.AUTH_PATH, secure=settings.session_cookie_secure)
+    return signed_in(request, response, row)
+
+
 @router.get("/devices", response_model=list[DeviceSession])
-def list_devices(response: Response, user: SessionUser = Depends(get_current_user)):
+def list_devices(response: Response, user: SessionUser = Depends(get_current_user), offset: int = Query(0, ge=0)):
     response.headers["Cache-Control"] = "no-store"
     with get_db() as conn:
         rows = conn.execute(
             """SELECT id,platform,device_name,ip_address,user_agent,created_at,expires_at,last_seen_at FROM user_sessions WHERE user_id=?
-               AND revoked_at IS NULL AND expires_at>? ORDER BY created_at DESC LIMIT 50""",
-            (user.id, devices.now().isoformat()),
+               AND revoked_at IS NULL AND expires_at>? ORDER BY created_at DESC,id DESC LIMIT 50 OFFSET ?""",
+            (user.id, devices.now().isoformat(), offset),
         ).fetchall()
     regions = devices.geo_regions({row["ip_address"] for row in rows if row["ip_address"]})
     return [DeviceSession(current=row["id"] == user.session_id, ip_region=regions.get(row["ip_address"]), **dict(row)) for row in rows]
@@ -408,7 +507,11 @@ def verify_code(payload: CodeVerify, request: Request, response: Response, user:
     if payload.link and not user:
         raise HTTPException(401, "Sign in before linking an account.")
     row = identity.verify_code(payload.channel, payload.target, payload.code, request, user.id if user and payload.link else None)
-    return AuthResponse(user=user) if user and payload.link else signed_in(request, response, row, payload.device)
+    if user and payload.link:
+        return AuthResponse(user=user)
+    if auth_totp.require_login_factor(response, row, payload.totp, native=payload.device is not None):
+        return AuthResponse(totp_required=True)
+    return signed_in(request, response, row, payload.device)
 
 
 @router.post("/device-code", dependencies=browser_write)
@@ -505,7 +608,10 @@ async def finish_oauth(provider, request, code, state, user):
             user = await run_in_threadpool(devices.account_from_refresh_cookie, request)
         row, linking = await identity.oauth_finish(provider, state, code, user)
         if not linking:
-            devices.sign_in(request, response, row)
+            if auth_totp.require_login_factor(response, row):
+                response.headers["Location"] = "/?account=1&totp=1"
+            else:
+                devices.sign_in(request, response, row)
     except HTTPException as exc:
         response.headers["Location"] = "/?" + urlencode({"panel": "ai", "auth_error": exc.detail})
     return response

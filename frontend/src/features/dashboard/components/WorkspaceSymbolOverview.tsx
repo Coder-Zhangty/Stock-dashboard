@@ -11,7 +11,7 @@ import { changeAmountText, changeText, direction, priceDigits, valueText } from 
 import { futuCode } from '../futuSymbols'
 import { formatMarketTime } from '../../../lib/marketTime'
 import InstrumentIcon from './InstrumentIcon'
-import { isStockTarget } from '../../researchCenter/contracts'
+import { f10Target } from '../../researchCenter/contracts'
 
 const RETURN_PERIODS = ['1W', '1M', '3M', '6M', 'YTD', '1Y'] as const
 const MONTHS = { '1M': 1, '3M': 3, '6M': 6, '1Y': 12 }
@@ -29,7 +29,7 @@ interface Props {
   detailsAvailable: boolean
   onOpenDetails: () => void
   onOpenMarketData?: () => void
-  onOpenF10?: (symbol: WorkspaceSymbol) => void
+  onOpenF10?: (symbol: WorkspaceSymbol, kind?: string) => void
   onSelectSymbol: (symbol: WorkspaceSymbol) => void
   onChatWithAI: (data: MarketContext) => void
 }
@@ -97,8 +97,8 @@ export default function WorkspaceSymbolOverview({ symbol, identity, quote, quote
          <InstrumentIcon symbol={symbol} venue={identity.exchange} {...identity} size={30} eager />
         <strong>{symbol.code}</strong>
         <div className="workspace-watch-buttons">
-          {onOpenF10 && isStockTarget(symbol, identity.kind) && <button type="button" className="workspace-tool"
-            aria-label={`F10 ${symbol.code}`} title="F10" onClick={() => onOpenF10(symbol)}>F10</button>}
+          {onOpenF10 && f10Target(symbol, identity.kind) && <button type="button" className="workspace-tool"
+            aria-label={`F10 ${symbol.code}`} title="F10" onClick={() => onOpenF10(symbol, identity.kind)}>F10</button>}
           {onOpenMarketData && <button type="button" className="workspace-tool" onClick={onOpenMarketData}
             aria-label={t('workspace.marketData')} title={t('workspace.marketData')}><Table2 size={18} /></button>}
           {detailsAvailable && <button type="button" className="workspace-tool" onClick={onOpenDetails}

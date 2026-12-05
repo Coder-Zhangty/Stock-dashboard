@@ -58,6 +58,8 @@ export interface EditMessagePayload {
 }
 
 export interface ChatMessageUsage {
+  routeNotice?: string
+  deviceOnly?: boolean
   provider: string
   model: string
   mode: string

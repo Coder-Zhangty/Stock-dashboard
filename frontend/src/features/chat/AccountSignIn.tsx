@@ -4,7 +4,7 @@ import { AccountCard, AccountHeading } from '../../components/auth/AccountCard'
 import { HumanVerificationField, type HumanVerificationFieldHandle } from '../../components/auth/HumanVerificationField'
 import { useI18n } from '../../i18n/I18nProvider'
 import { ApiError, toErrorMessage } from '../../services/api'
-import { confirmSignInCode, fetchSession, login, passwordAppearedInBreach, register, sendSignInCode, signInMethods, startOAuth,
+import { AuthenticatorRequired, confirmSignInCode, fetchSession, finishAuthenticatorLogin, login, passwordAppearedInBreach, register, sendSignInCode, signInMethods, startOAuth,
   supportsPasskeys, usePasskey, type CodeChannel, type SignInMethods } from '../../services/auth'
 import type { AuthSession } from '../../types/auth'
 
@@ -12,7 +12,10 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
   onSession?: (session: AuthSession) => void
   desktopApproval?: boolean
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const zh = locale.startsWith('zh')
+  const [totpPending, setTotpPending] = useState(() => new URLSearchParams(location.search).has('totp'))
+  const [totp, setTotp] = useState('')
   const heading = useId()
   const [mode, setMode] = useState<'password' | 'register' | CodeChannel>('password')
   const [target, setTarget] = useState('')
@@ -70,7 +73,8 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
       await task()
     } catch (cause) {
       const message = toErrorMessage(cause)
-      if (message === 'Invalid email or password.') setError(t('account.invalidCredentials'))
+      if (cause instanceof AuthenticatorRequired) { setTotpPending(true); setPassword(''); setCode('') }
+      else if (message === 'Invalid email or password.') setError(t('account.invalidCredentials'))
       else if (message === 'Invalid or expired verification code.') setError(t('account.invalidCode'))
       else if (message === 'Email already registered.') setError(t('account.emailRegistered'))
       else if (cause instanceof ApiError && cause.status === 429) setError(t('account.tooManyRequests'))
@@ -109,6 +113,13 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
     challenge.current?.reset()
   }
 
+  function clearAuthenticatorUrl() {
+    const url = new URL(location.href)
+    if (!url.searchParams.has('totp')) return
+    url.searchParams.delete('totp')
+    history.replaceState(history.state, '', url)
+  }
+
   function choose(next: typeof mode) {
     if (mode === 'sms' || next === 'sms') setTarget('')
     setMode(next)
@@ -131,7 +142,24 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
       <AccountHeading id={heading} page={desktopApproval} title={t(registering ? 'account.create' : 'cloud.signIn')}
         description={t(browserSignIn ? 'account.browserSignInHint' : desktopApproval ? 'account.signInToApprove'
           : registering ? 'account.registerHint' : 'cloud.signInHint')} />
-      {desktop && !methods ? <div className="account-form">
+      {totpPending ? <form className="account-form" onSubmit={(event) => {
+        event.preventDefault()
+        void run(async () => {
+          const session = await finishAuthenticatorLogin(totp)
+          clearAuthenticatorUrl()
+          complete(session)
+        })
+      }}>
+        <label className="account-label">{zh ? '验证器动态验证码' : 'Authenticator code'}
+          <span className="account-field"><Hash size={16} aria-hidden="true" /><input autoFocus required readOnly={busy} inputMode="numeric"
+            autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={totp} onChange={(event) => setTotp(event.target.value)} /></span>
+        </label>
+        {errorMessage}
+        <button className="account-primary" disabled={busy}>{zh ? '验证并登录' : 'Verify and sign in'}</button>
+        <button type="button" className="account-link" disabled={busy} onClick={() => {
+          clearAuthenticatorUrl(); setTotpPending(false); setTotp(''); setError(''); resetCode()
+        }}>{t('account.backToSignIn')}</button>
+      </form> : desktop && !methods ? <div className="account-form">
         {methodsError ? retryMethods : <p className="account-note" role="status">{t('chat.loading')}</p>}
       </div> : browserSignIn ? <div className="account-form" aria-busy={busy}>
         <div className="account-device"><Monitor size={23} aria-hidden="true" /><div><strong>Windows</strong>

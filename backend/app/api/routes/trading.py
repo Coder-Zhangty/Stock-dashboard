@@ -1,20 +1,54 @@
 from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from pydantic import SecretStr
 
 from app.api.deps import SessionUser, get_current_user
+from app.api.routes.auth import browser_write
 from app.api.routes.drawings import require_workspace_header
+from app.core.config import settings
 from app.schemas.trading import (
     AccountSnapshot, AmendRequest, Broker, ChartOrder, CorrelationMatrix, MatrixRequest, OrderRequest,
     RiskCheck, RiskRequest, TradeConfirm, TradePreview,
 )
-from app.services import broker_adapters, trading_gateway, trading_risk
+from app.schemas.cloud_workspace import Contract
+from app.services import auth_identity, autopilot_risk, broker_adapters, terminal_connections, trading_gateway, trading_risk
 
 router = APIRouter(prefix="/api/trading", tags=["trading"])
 User = Annotated[SessionUser, Depends(get_current_user)]
 OrderId = Annotated[str, Path(pattern=r"^ord_[a-f0-9]{32}(-(SL|TP))?$")]
 write = [Depends(require_workspace_header)]
+
+
+class ConnectionsWrite(Contract):
+    finnhub_token: SecretStr | None = None
+    webhook_url: SecretStr | None = None
+
+
+@router.get("/connections")
+def connections(user: User, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return terminal_connections.overview(user.id)
+
+
+@router.put("/connections", dependencies=browser_write)
+def update_connections(body: ConnectionsWrite, user: User, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        values = {key: (value.get_secret_value() if value is not None else None)
+                  for key, value in body.model_dump(exclude_unset=True).items()}
+        return terminal_connections.write(user.id, values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/connections/finnhub/quote")
+async def side_quote(user: User, request: Request, response: Response,
+                     symbol: str = Query(pattern=r"^[A-Z][A-Z0-9.-]{0,11}$")):
+    response.headers["Cache-Control"] = "no-store"
+    auth_identity.throttle(request, "finnhub_settings_quote", 15, target=user.id)
+    return await resolve(terminal_connections.quote(user.id, symbol))
 
 
 async def resolve(operation):
@@ -55,7 +89,10 @@ async def orders(user: User, response: Response, broker: Broker = "PAPER"):
 @router.post("/risk", response_model=RiskCheck, dependencies=write)
 async def check(request: RiskRequest, user: User):
     async def evaluate():
-        return await trading_risk.risk_check(request, await account_for(user, request.broker))
+        account = await account_for(user, request.broker)
+        if settings.autopilot_enabled:
+            return (await autopilot_risk.assess(user.id, request, account, autonomous=False))["sizing"]
+        return await trading_risk.risk_check(request, account)
     return await resolve(evaluate())
 
 

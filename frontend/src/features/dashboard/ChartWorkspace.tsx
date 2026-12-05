@@ -10,6 +10,7 @@ import { useChatContext } from '../../contexts/ChatContext'
 import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
 import { useAppearance } from '../../contexts/AppearanceContext'
 import MarketColorSettings from '../../components/settings/MarketColorSettings'
+import { matchesShortcut } from '../../components/settings/terminalPreferences'
 import { createDrawing, drawingPointCount, isFreehandDrawing, validPosition, type DrawingPoint, type DrawingTool } from '../../lib/chartDrawings'
 import { ChartSync, normalizedComparisons, type ChartCursor } from '../../lib/chartSync'
 import type { MarketContext } from '../../types'
@@ -31,7 +32,7 @@ import SecondaryChart from './components/SecondaryChart'
 import ActiveStudies from './components/ActiveStudies'
 import { DrawingToolbar, drawingToolbarGroup, type DrawingToolbarGroup } from './components/DrawingToolbar'
 import { ChartIntervalMenu } from './components/ChartIntervalMenu'
-import ResearchToolsPanel, { RESEARCH_LEVEL_COLORS, useResearchToolsData, type ResearchLookback } from './components/ResearchToolsPanel'
+import ResearchToolsPanel, { RESEARCH_LEVEL_COLORS, useResearchToolsData } from './components/ResearchToolsPanel'
 import IndicatorCatalog from './components/IndicatorCatalog'
 import IndicatorStudio from './components/IndicatorStudio'
 import AlertsPanel, { type AlertSeed } from './components/AlertsPanel'
@@ -42,6 +43,8 @@ import MicrostructurePanel from './components/MicrostructurePanel'
 import TradingPanel from './components/TradingPanel'
 import CloudWorkspacePanel from './components/CloudWorkspacePanel'
 import { useCloudLayout } from './useCloudLayout'
+import { AutopilotContext, useAutopilot, useAutopilotContext } from './useAutopilot'
+import { DraftConfirmation, DraftControls, RuleConfirmation } from '../chart-autopilot/DraftControls'
 import { EMPTY_BARS, useMicrostructure } from './useMicrostructure'
 import { useTrading } from './useTrading'
 import type { Drawing } from '../../lib/chartDrawings'
@@ -55,7 +58,7 @@ import FutuDataDialog from './components/FutuDataDialog'
 import { latestFutuQuote, useFutuQuoteStream } from '../../hooks/useFutuQuoteStream'
 import { futuCode, MACRO_CODE } from './futuSymbols'
 import { desktopViewportKey, parseWorkspaceSymbol, readWorkspacePreferences, saveWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type ChartStyle, type WorkspaceSymbol } from './workspacePreferences'
-import { INSTITUTIONAL_API, isStockTarget, isTarget, MODULES, useResearchCapabilities, useResource, type EventRow, type Module, type Target } from '../researchCenter/contracts'
+import { f10Target, INSTITUTIONAL_API, MODULES, useResearchCapabilities, useResource, type EventRow, type Module, type Target } from '../researchCenter/contracts'
 
 const KnowledgeLibrary = lazy(() => import('../knowledge/KnowledgeLibrary'))
 const ResearchCenter = lazy(() => import('../researchCenter/ResearchCenter'))
@@ -137,7 +140,7 @@ export default function ChartWorkspace(props: Props) {
   const panel = panelPreference === undefined ? wide ? 'watchlist' : null : panelPreference
   const [focusMode, setFocusMode] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [research, setResearch] = useState({ lookback: 20 as ResearchLookback, show: false })
+  const [research, setResearch] = useState({ lookback: 20, show: false })
   const [replay, setReplay] = useState<{ key: string; cutoff: number; adjustment?: Adjustment } | null>(null)
   const symbolKey = workspaceSymbolKey(symbol)
   const cutoff = replay?.key === symbolKey ? replay.cutoff : null
@@ -183,7 +186,9 @@ export default function ChartWorkspace(props: Props) {
       props.onSelectSymbol(main.symbol, main.period)
     }
   }, t('cloud.defaultLayout'), !!localTab)
-  const canvasAgent = useCanvasAgent(layout.active?.workspace_id ?? (userId ? localTab : undefined))
+  const canvasAgent = useCanvasAgent(layout.active?.workspace_id ?? (userId ? localTab : undefined), userId)
+  const autopilot = useAutopilot(userId, layout.status === 'saved' ? layout.active : undefined, symbol,
+    layout.acceptSnapshot, () => { cloud.delta?.refresh(); void cloud.reload() })
   const layoutName = layout.active?.workspace_name
 
   useEffect(() => {
@@ -230,7 +235,10 @@ export default function ChartWorkspace(props: Props) {
 
   return (
     <CanvasAgentContext.Provider value={canvasAgent}>
+    <AutopilotContext.Provider value={autopilot}>
     <section className="workspace" aria-label={t('chart.workspace')} data-focus={focusMode && !chatPanel && cutoff == null}>
+      <DraftConfirmation />
+      <RuleConfirmation />
       {cutoff !== null ? <ReplayWorkspace key={`${symbolKey}:${cutoff}`} symbol={symbol} timeframe={toTimeframe(actualPeriod)}
         cutoff={cutoff} adjustment={replay?.adjustment} prices={prices}
         preferences={indicatorPreferences} onIndicator={onIndicator}
@@ -258,6 +266,7 @@ export default function ChartWorkspace(props: Props) {
           added_at: new Date().toISOString(), notes: '',
         }} />}
     </section>
+    </AutopilotContext.Provider>
     </CanvasAgentContext.Provider>
   )
 }
@@ -280,8 +289,8 @@ interface ChartProps extends Props {
   setFocusMode: (value: boolean) => void
   pickerOpen: boolean
   setPickerOpen: (value: boolean) => void
-  research: { lookback: ResearchLookback; show: boolean }
-  setResearch: (value: ChartProps['research']) => void
+  research: { lookback: number; show: boolean }
+  setResearch: Dispatch<SetStateAction<ChartProps['research']>>
   grid: ReturnType<typeof readGridPreferences>
   setGrid: Dispatch<SetStateAction<ChartProps['grid']>>
   paneLimit: number
@@ -323,7 +332,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   const capabilities = useResearchCapabilities()
   const researchName = locale.startsWith('zh') ? '投研中心' : 'Research center'
   const [researchModal, setResearchModal] = useState<{ initial: Module; symbol?: Target } | undefined>(() =>
-    initialResearch ? { initial: initialResearch, symbol: isTarget(symbol) ? symbol : undefined } : undefined)
+    initialResearch ? { initial: initialResearch, symbol: f10Target(symbol) } : undefined)
   const { data: watchlist, loading: watchlistLoading, add } = useWatchlist()
   const providerSymbol = futuCode(symbol)
   const selectedFutu = symbol.market === 'CN' ? undefined : providerSymbol
@@ -373,6 +382,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   }, [quote, quoteError, symbol.market, data, realtime.current?.status, layoutName, artworkKind, artworkVenue, iconUrl, underlyingCode])
   const micro = useMicrostructure(symbol, timeframe, series?.bars ?? EMPTY_BARS, adjustment)
   const trading = useTrading(userId, symbol, panel === 'trading')
+  const autopilot = useAutopilotContext()
   const [riskDrawing, setRiskDrawing] = useState<Drawing>()
   const timeline = useEventTimeline(symbol, timeframe, series?.bars[0]?.timestamp, series?.bars.at(-1)?.timestamp)
   const [importance, setImportance] = useState<ReadonlySet<string>>(() => new Set(IMPORTANCE))
@@ -425,17 +435,20 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
    const sync = (grid.crosshair && !stacked || syncAcrossWindows) ? controller : undefined
     const targetPane = activePane < count ? activePane : 0
     const activeSymbol = grid.linked || targetPane === 0 ? symbol : grid.panes[targetPane - 1]?.symbol ?? symbol
-    const activeStock = isStockTarget(activeSymbol, activeSymbol === symbol ? identity.kind : undefined) ? activeSymbol : undefined
-    const activeScope = activeStock || activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ?
-      `${activeSymbol.market}:${activeSymbol.code}` : null
+    const activeStock = f10Target(activeSymbol, activeSymbol === symbol ? identity.kind : undefined)
+    const stockMarket = activeStock?.market
+    const stockCode = activeStock?.code
+    const activeScope = activeStock ? `${activeStock.market}:${activeStock.code}` :
+      activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ? `${activeSymbol.market}:${activeSymbol.code}` : null
     const [positioningRevision, refreshPositioning] = useState(0)
     const positioning = useResource<{ crowded_trade_warning?: boolean; source?: string }>(
       capabilities?.features.sentiment && activeScope ? `${INSTITUTIONAL_API}/sentiment/positioning/${encodeURIComponent(activeScope)}` : null,
       positioningRevision)
     const entry = capabilities && MODULES.find((module) => capabilities.features[module] &&
       (!['f10', 'institutional'].includes(module) || !!activeStock))
-    const openF10 = capabilities?.features.f10 ? (item: WorkspaceSymbol) => {
-      if (isTarget(item)) setResearchModal({ initial: 'f10', symbol: item })
+    const openF10 = capabilities?.features.f10 ? (item: WorkspaceSymbol, kind?: string) => {
+      const target = f10Target(item, kind)
+      if (target) setResearchModal({ initial: 'f10', symbol: target })
     } : undefined
   const completedCalendarJump = useRef<EventRow | undefined>(undefined)
 
@@ -447,16 +460,20 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   }, [activeScope, capabilities?.features.sentiment])
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.repeat || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return
-      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], dialog')) return
-      event.preventDefault()
-      if (capabilities?.features.institutional && activeStock && !event.shiftKey) {
-        setResearchModal({ initial: 'institutional', symbol: activeStock })
-      } else setPickerOpen(true)
+      if (stockMarket && stockCode && capabilities?.features.f10 && matchesShortcut(event, 'research')) {
+        event.preventDefault()
+        setResearchModal({ initial: 'f10', symbol: { market: stockMarket, code: stockCode } })
+      } else if (stockMarket && stockCode && capabilities?.features.institutional && matchesShortcut(event, 'institutional')) {
+        event.preventDefault()
+        setResearchModal({ initial: 'institutional', symbol: { market: stockMarket, code: stockCode } })
+      } else if (matchesShortcut(event, 'symbol') || (!stockCode && matchesShortcut(event, 'research'))) {
+        event.preventDefault()
+        setPickerOpen(true)
+      }
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [activeStock, capabilities?.features.institutional, setPickerOpen])
+  }, [stockMarket, stockCode, capabilities?.features.f10, capabilities?.features.institutional, setPickerOpen])
   useEffect(() => {
     if (calendarEvent?.status === 'released') setPanel('events')
   }, [calendarEvent, setPanel])
@@ -524,9 +541,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
 
   useEffect(() => {
     const openIndicators = (event: KeyboardEvent) => {
-      if (event.key !== '/' || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"], dialog')) return
-      if (document.querySelector('dialog[open]')) return
+      if (!matchesShortcut(event, 'indicators')) return
       event.preventDefault()
       setIndicatorPane(targetPane)
     }
@@ -848,8 +863,9 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
           aria-pressed={sidebarOpen && !chatPanel && panel === 'research'} aria-label={t('workspace.research')} title={t('workspace.research')}>
            <BarChart3 size={16} /> <span className="workspace-toolbar-label">{t('workspace.research')}</span>
           </button>
-          {entry && <button type="button" className="workspace-tool" aria-label={researchName} title={researchName}
-            onClick={() => setResearchModal({ initial: entry, symbol: isTarget(activeSymbol) ? activeSymbol : undefined })}>
+           {entry && <button type="button" className="workspace-tool" aria-label={entry === 'f10' ? t('workspace.companyF10') : researchName}
+             title={entry === 'f10' ? t('workspace.companyF10') : researchName}
+             onClick={() => setResearchModal({ initial: entry, symbol: activeStock })}>
             <BookOpen size={16} /><span className="workspace-toolbar-label">{entry === 'f10' ? 'F10' : researchName}</span>
           </button>}
           <div className="workspace-toolbar-group workspace-toolbar-end">
@@ -952,8 +968,11 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
                  volumeProfile={micro.profile} profileRange={micro.profileMode === 'fixed' ? micro.fixed : null} sessionBreaks={series?.breaks}
                 projection={micro.showCone ? micro.projection : null} onVisibleBars={micro.profileMode === 'visible' ? micro.onVisible : undefined}
                 onProfilePick={micro.selecting ? micro.pickRange : undefined}
-                tradingLines={trading.lines} onTradeMove={chooseReplay || micro.selecting ? undefined : (id, price) => {
-                  trading.amend(id, price); setPanel('trading'); onCloseChat(); if (focusMode) setFocusMode(false)
+                 tradingLines={comparison ? [] : [...trading.lines, ...(autopilot?.lines(symbol) ?? [])]}
+                 onTradePreview={autopilot?.onDrag}
+                 onTradeMove={chooseReplay || micro.selecting || comparison ? undefined : (id, price) => {
+                   if (id.startsWith('drf_')) { void autopilot?.move(id, price); return }
+                   trading.amend(id, price); setPanel('trading'); onCloseChat(); if (focusMode) setFocusMode(false)
                 }}
                   drawings={hidden ? undefined : visibleDrawings} drawingMeasurement={hidden ? undefined : measurement}
                   drawingTool={locked && !measuring && !zooming ? null : tool} drawingAnchors={anchors}
@@ -991,6 +1010,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
                 </>}
               />
             )}
+             {!comparison && !loading && !error && <DraftControls symbol={symbol} />}
              {!stacked && data.length > 0 && !error && !loading && <div className="workspace-watermark" aria-hidden="true">
               <strong>{title}</strong><span>{displayCode} · {chartPeriodLabel(period)}</span>
             </div>}
@@ -1132,8 +1152,8 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
              drawings={drawings} seed={alertSeed?.value ?? null} signIn={onToggleChat} />}
            research={panel === 'research' && <ResearchToolsPanel symbol={symbol.code} timeframe={timeframe} data={researchData}
              lookback={research.lookback} showLevels={research.show} loading={loading} error={error} status={realtime.current?.status}
-             onLookbackChange={(lookback) => setResearch({ ...research, lookback })}
-             onShowLevelsChange={(show) => setResearch({ ...research, show })}
+              onLookbackChange={(lookback) => setResearch((previous) => ({ ...previous, lookback }))}
+              onShowLevelsChange={(show) => setResearch((previous) => ({ ...previous, show }))}
              onFocusRange={({ start, end }) => {
                if (end > start) chart.current?.timeScale().setVisibleRange({ from: (start / 1000) as ReturnType<typeof toChartTime>, to: (end / 1000) as ReturnType<typeof toChartTime> })
              }}

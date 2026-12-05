@@ -56,6 +56,7 @@ class ChartOrder(Asset):
     revision: int = 0
     created_at: int
     filled_price: FiniteFloat | None = None
+    filled_at: int | None = None
     bracket: Literal["SL", "TP"] | None = None
     parent_id: str | None = None
     provider_order_id: str | None = None

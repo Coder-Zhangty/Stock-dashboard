@@ -176,6 +176,35 @@ def test_research_retries_model_and_rejects_unanchored_numbers(snapshot, m23_app
 
 
 @pytest.mark.asyncio
+async def test_empty_postgres_falls_back_then_switches_to_imported_cards(monkeypatch):
+    import os
+
+    dsn = os.environ.get("KNOWLEDGE_EMPTY_TEST_DATABASE_URL")
+    if not dsn:
+        pytest.skip("Set KNOWLEDGE_EMPTY_TEST_DATABASE_URL to a fresh pgvector test database")
+    monkeypatch.setattr(settings, "knowledge_database_url", dsn)
+    await knowledge_store.migrate()
+    with knowledge_store.connection() as conn:
+        assert not conn.execute("SELECT EXISTS(SELECT 1 FROM knowledge_cards) AS populated").fetchone()["populated"]
+    page = await knowledge_store.list_cards(kind="PATTERN", pattern="bull_engulfing", trend="downtrend_support")
+    assert page.source == "built_in" and page.total == 4
+    card = await knowledge_store.get_card(knowledge_patterns.SPECIAL_ID)
+    assert card.intuitive_guide.animation_script.scenarios["bullish_success"].bars
+    docs, source, dense = await knowledge_store.retrieve("", pattern_cards=[card.card_id], pattern_ids=[], indicator_ids=[], trends=[])
+    assert source == "built_in" and not dense and [item["card_id"] for item in docs] == [card.card_id]
+    try:
+        await knowledge_store.import_cards([card])
+        page = await knowledge_store.list_cards(kind="PATTERN", pattern="bull_engulfing")
+        assert page.source == "postgresql" and page.total == 1
+        no_matches = await knowledge_store.list_cards(kind="INDICATOR")
+        assert no_matches.source == "postgresql" and no_matches.total == 0
+        assert await knowledge_store.get_card("rsi") is None
+    finally:
+        with knowledge_store.connection() as conn:
+            conn.execute("DELETE FROM knowledge_cards WHERE card_id=%s", (card.card_id,))
+
+
+@pytest.mark.asyncio
 async def test_hybrid_postgres_when_integration_database_is_set():
     import os
 

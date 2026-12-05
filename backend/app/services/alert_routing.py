@@ -123,16 +123,26 @@ async def _deliver(client, job, provider=None):
                JOIN alert_notifications n ON n.event_id=e.id WHERE e.id=? AND n.lease=?""",
             (job["event_id"], job["lease"]),
         ).fetchone()
-        targets = conn.execute(
-            """SELECT id,push_channel,push_token_enc FROM user_sessions WHERE user_id=? AND revoked_at IS NULL
-               AND expires_at>? AND push_token_enc IS NOT NULL LIMIT 50""", (job["user_id"], now().isoformat()),
-        ).fetchall()
     if payload is None:
         return
     delivered = set(json.loads(job["delivered_json"]))
+    delivered, retryable = await _deliver_to_devices(client, job["user_id"], notification(payload[0]), delivered, provider)
+    attempts = job["attempts"] + 1
+    retry = attempts < 5 and retryable
+    state = "waiting" if retry else "mobile" if delivered else "undelivered"
+    with get_db() as conn:
+        conn.execute("UPDATE alert_notifications SET state=?,attempts=?,next_at=?,lease=NULL,delivered_json=? WHERE event_id=? AND lease=?",
+                     (state, attempts, now_ms() + 5_000 * 2 ** attempts, json.dumps(sorted(delivered)), job["event_id"], job["lease"]))
+
+
+async def _deliver_to_devices(client, owner, notice, delivered, provider=None):
+    with get_db() as conn:
+        targets = conn.execute(
+            """SELECT id,push_channel,push_token_enc FROM user_sessions WHERE user_id=? AND revoked_at IS NULL
+               AND expires_at>? AND push_token_enc IS NOT NULL LIMIT 50""", (owner, now().isoformat()),
+        ).fetchall()
     channels = {"APNS": settings.alert_apns_gateway, "FCM": settings.alert_fcm_gateway,
                 "ANDROID_VENDOR": settings.alert_android_gateway}
-    notice = notification(payload[0])
     secrets = SecretsManager(settings)
     provider = provider or MobilePush(client)
 
@@ -146,7 +156,7 @@ async def _deliver(client, job, provider=None):
                     return target["id"], "unavailable"
                 response = await client.post(endpoint, json=notice | {"token": token, "channel": channel},
                                              headers={"Authorization": f"Bearer {settings.alert_push_gateway_token}",
-                                                      "Idempotency-Key": f'{job["event_id"]}:{target["id"]}'})
+                                                       "Idempotency-Key": f'{notice["event_id"]}:{target["id"]}'})
                 if response.status_code in {404, 410}:
                     state = "invalid"
                 elif response.is_success:
@@ -171,18 +181,59 @@ async def _deliver(client, job, provider=None):
 
     outcomes = await asyncio.gather(*(send(target) for target in targets if target["id"] not in delivered))
     delivered.update(device for device, state in outcomes if state == "delivered")
-    attempts = job["attempts"] + 1
-    retry = attempts < 5 and any(state == "retry" for _, state in outcomes)
-    state = "waiting" if retry else "mobile" if delivered else "undelivered"
+    return delivered, any(state == "retry" for _, state in outcomes)
+
+
+def _claim_risk():
+    stamp = now_ms()
     with get_db() as conn:
-        conn.execute("UPDATE alert_notifications SET state=?,attempts=?,next_at=?,lease=NULL,delivered_json=? WHERE event_id=? AND lease=?",
-                     (state, attempts, now_ms() + 5_000 * 2 ** attempts, json.dumps(sorted(delivered)), job["event_id"], job["lease"]))
+        return conn.execute("""UPDATE autopilot_notice_delivery SET lease=?,next_at=?
+            WHERE id IN (SELECT id FROM autopilot_notice_delivery WHERE done=0 AND next_at<=?
+                AND trade_day=? ORDER BY next_at LIMIT 8) RETURNING *""",
+            (uuid4().hex, stamp + 60_000, stamp, now().date().isoformat())).fetchall()
+
+
+async def _deliver_risk(client, job, provider):
+    notice = {"type": "DAILY_KILL_SWITCH", "severity": "CRITICAL", "event_id": job["id"],
+              "title": f"{job['broker']} · 日内风控熔断", "message": "未成交挂单已撤销，账户当日新开仓已锁定。",
+              "deep_link": "app://chart"}
+    delivered, retryable = await _deliver_to_devices(client, job["user_id"], notice, set(json.loads(job["delivered_json"])), provider)
+    attempts = job["attempts"] + 1
+    with get_db() as conn:
+        conn.execute("""UPDATE autopilot_notice_delivery SET done=?,attempts=?,next_at=?,lease=NULL,delivered_json=?
+            WHERE id=? AND lease=?""", (not retryable or attempts >= 5, attempts, now_ms() + 5_000 * 2 ** attempts,
+             json.dumps(sorted(delivered)), job["id"], job["lease"]))
+
+
+def _claim_intel():
+    stamp = now_ms()
+    with get_db() as conn:
+        return conn.execute("""UPDATE autopilot_intelligence SET push_lease=?,push_next_at=? WHERE id IN (
+            SELECT id FROM autopilot_intelligence WHERE severity>=3 AND push_next_at<=?
+              AND occurred_at>=? ORDER BY severity DESC,push_next_at LIMIT 8) RETURNING *""",
+            (uuid4().hex, stamp + 60_000, stamp, stamp - 30 * 60_000)).fetchall()
+
+
+async def _deliver_intel(client, job, provider):
+    data = json.loads(job["payload_json"])
+    payload = {"type": job["kind"].split(":", 1)[0], "event_id": job["id"], "title": data["headline"], "severity": "CRITICAL" if job["severity"] == 4 else "HIGH",
+               "message": data.get("summary") or "；".join(data.get("current_deviations", [])), "deep_link": "app://chart"}
+    if data.get("market") and data.get("symbol"):
+        payload["deep_link"] += "?" + urlencode({"market": data["market"], "symbol": data["symbol"], "autopilot": 1})
+    delivered, retry = await _deliver_to_devices(client, job["user_id"], payload, set(json.loads(job["delivered_json"])), provider)
+    attempts = job["push_attempts"] + 1
+    with get_db() as conn:
+        conn.execute("""UPDATE autopilot_intelligence SET push_next_at=?,push_attempts=?,push_lease=NULL,delivered_json=?
+            WHERE id=? AND push_lease=?""", (now_ms() + 5000 * 2**attempts if retry and attempts < 5 else None, attempts,
+            json.dumps(sorted(delivered)), job["id"], job["push_lease"]))
 
 
 async def dispatch():
-    jobs = await asyncio.to_thread(_claim)
-    if jobs:
+    jobs, risk, intel = await asyncio.gather(asyncio.to_thread(_claim), asyncio.to_thread(_claim_risk), asyncio.to_thread(_claim_intel))
+    if jobs or risk or intel:
         async with httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False, http2=True,
                                      limits=httpx.Limits(max_connections=16)) as client:
             provider = MobilePush(client)
-            await asyncio.gather(*(_deliver(client, job, provider) for job in jobs))
+            await asyncio.gather(*(_deliver(client, job, provider) for job in jobs),
+                                 *(_deliver_risk(client, job, provider) for job in risk),
+                                 *(_deliver_intel(client, job, provider) for job in intel))

@@ -156,7 +156,7 @@ export class TerminalOverlay implements ISeriesPrimitive {
           const active = this.drag?.id === line.id ? this.drag : line
           const level = y(active.price)
           if (level == null || level < 1 || level > mediaSize.height - 1) continue
-          context.strokeStyle = active.color
+          context.strokeStyle = line.staged && !this.drag ? `${active.color}a6` : active.color
           context.lineWidth = this.drag?.id === line.id ? 2 : 1
           context.setLineDash([5, 4])
           context.beginPath()

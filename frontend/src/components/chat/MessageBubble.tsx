@@ -505,12 +505,14 @@ const MessageActions = ({
   onCopy: () => void
   onEdit?: () => void
 }) => {
+  const { t } = useI18n()
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2">
       {!isUser && usage ? (
         <details className="mr-1 max-w-full text-[11px] leading-5 text-subtle">
           <summary className="cursor-pointer list-none rounded-full border border-white/8 bg-white/[0.06] px-2.5 py-1 transition hover:bg-white/[0.12]">
             <span className="break-all">{usage.model}</span>
+            {usage.routeNotice && <span className="break-all">{t('agent.routeFallback')}: {usage.routeNotice}</span>}
             <span className="px-1.5">&middot;</span>
             <span>{usage.totalTokens.toLocaleString()} Token</span>
             <span className="px-1.5">&middot;</span>

@@ -216,7 +216,9 @@ def calculate_wall(rows, spot, expiration, now):
         flips = [float(x - y * (x2 - x) / (y2 - y)) for x, x2, y, y2 in zip(grid, grid[1:], values, values[1:])
                  if y * y2 < 0]
         zero = min(flips, key=lambda price: abs(price - spot)) if flips else None
+    nearest = min((row for row in rows if row.iv > 0 and row.oi > 0), key=lambda row: (abs(row.strike - spot), -row.oi), default=None)
     return OptionWall(expiration=expiration.isoformat(), call_wall=call_peak.strike if call_peak.call_gex > 0 else None,
+                      atm_iv=nearest.iv if nearest else None,
                       put_wall=put_peak.strike if put_peak.put_gex < 0 else None, zero_gamma=zero, max_pain=max_pain,
                       net_gex=float(np.sum(exposures[call]) - np.sum(exposures[~call])), strikes=out)
 

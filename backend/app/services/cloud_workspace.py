@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timezone
 from time import time
+from app.core.config import settings
 
 from fastapi import HTTPException
 
@@ -11,7 +12,7 @@ from app.schemas.cloud_workspace import (
 )
 from app.schemas.market_series import CALENDAR_TIMEFRAMES
 from app.services.market_gateway import ADAPTERS, series_markets
-from app.services.workspace_quota import quota_for
+from app.services.workspace_quota import LAYOUT_LIMIT, quota_for
 from app.services import sync_journal
 
 ASSETS = "_assets"
@@ -51,7 +52,19 @@ def record_object(conn, owner, kind, resource, previous, current, *, device=None
                  (owner, kind, resource, version - 29))
     publish(conn, owner, kind, resource.rsplit(":", 1)[0] if kind == "drawings" else resource)
     sync_journal.record(conn, owner, "DRAWING" if kind == "drawings" else "SCRIPT", resource,
-                        json.loads(current) if current is not None else None, device=device, stamp=stamp)
+                         json.loads(current) if current is not None else None, device=device, stamp=stamp)
+    drawing_id = resource.rsplit(":", 1)[-1]
+    if kind == "drawings" and previous is not None and drawing_id.startswith("auto_plan_"):
+        from app.services import autopilot_events
+
+        if current is None:
+            data = {"type": "DRAWING_OUTCOME", "resource": drawing_id, "accepted": False}
+        else:
+            original, updated = json.loads(previous), json.loads(current)
+            old_price, price = original["points"][0]["price"], updated["points"][0]["price"]
+            data = {"type": "DRAWING_EDIT", "resource": drawing_id, "price_delta_pct": price / old_price - 1 if old_price else None,
+                    "style_changed": original.get("style") != updated.get("style")}
+        autopilot_events.enqueue(conn, "FEEDBACK", f"{drawing_id}:object:{version + 1}", stamp, data, owner=owner)
 
 
 def object_history(owner, kind):
@@ -120,7 +133,7 @@ def state(user):
                                (user.id, ASSETS)).fetchall()
         assets = assets_for(conn, user.id)
     return WorkspaceState(cursor=cursor, tier=user.tier, quota=quota_for(user.tier), layouts=[_summary(row) for row in layouts],
-                          assets=assets, delta_sync=True)
+                          assets=assets, delta_sync=True, sync_region=settings.workspace_sync_region.strip() or None)
 
 
 def _snapshot(user, row):
@@ -161,8 +174,8 @@ def _write(conn, owner, key, name, base, data, *, device=None):
         return row
     if not row and key != ASSETS and conn.execute(
         "SELECT COUNT(*) FROM cloud_workspaces WHERE user_id=? AND workspace_id!=?", (owner, ASSETS),
-    ).fetchone()[0] >= 30:
-        raise HTTPException(429, "Layout limit reached (30).")
+    ).fetchone()[0] >= LAYOUT_LIMIT:
+        raise HTTPException(429, f"Layout limit reached ({LAYOUT_LIMIT}).")
     version, stamp = current + 1, now_ms()
     written = conn.execute(
         """INSERT INTO cloud_workspaces VALUES(?,?,?,?,?,?)

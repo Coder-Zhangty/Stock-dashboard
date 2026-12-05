@@ -246,26 +246,27 @@ def _filters(kind=None, category=None, indicator=None, pattern=None, trend=None)
 
 async def list_cards(*, kind=None, category=None, q="", indicator=None, pattern=None, trend=None, offset=0, limit=24):
     terms = query_terms(q)
-    if not settings.knowledge_database_url:
+
+    def fallback():
         from app.services.knowledge_catalog import built_in, search_index, summary
 
-        def fallback():
-            cards = list(built_in().values())
-            filtered = [card for card in cards if (not kind or card.card_type == kind) and (not category or card.category == category)
-                        and (not indicator or indicator in card.indicator_ids) and (not pattern or card.pattern_id == pattern)
-                        and (not trend or card.trend_context == trend)]
-            if terms:
-                scores = []
-                terms_set, index = set(terms), search_index()
-                for card in filtered:
-                    match = terms_set & index[card.card_id]
-                    if match:
-                        scores.append((-len(match), card.card_id, card))
-                filtered = [card for _, _, card in sorted(scores)]
-            return CatalogPage(source="built_in", total=len(filtered),
-                               counts={key: sum(card.card_type == key for card in cards) for key in ("INDICATOR", "PATTERN")},
-                               items=[summary(card) for card in filtered[offset:offset + limit]])
+        cards = list(built_in().values())
+        filtered = [card for card in cards if (not kind or card.card_type == kind) and (not category or card.category == category)
+                    and (not indicator or indicator in card.indicator_ids) and (not pattern or card.pattern_id == pattern)
+                    and (not trend or card.trend_context == trend)]
+        if terms:
+            scores = []
+            terms_set, index = set(terms), search_index()
+            for card in filtered:
+                match = terms_set & index[card.card_id]
+                if match:
+                    scores.append((-len(match), card.card_id, card))
+            filtered = [card for _, _, card in sorted(scores)]
+        return CatalogPage(source="built_in", total=len(filtered),
+                           counts={key: sum(card.card_type == key for card in cards) for key in ("INDICATOR", "PATTERN")},
+                           items=[summary(card) for card in filtered[offset:offset + limit]])
 
+    if not settings.knowledge_database_url:
         return await asyncio.to_thread(fallback)
     where, args = _filters(kind, category, indicator, pattern, trend)
     rank = "card_id"
@@ -296,22 +297,36 @@ async def list_cards(*, kind=None, category=None, q="", indicator=None, pattern=
                                 (*select_args, limit, offset)).fetchall()
             return total, counts, rows
 
-    total, counts, rows = await asyncio.to_thread(execute)
+    try:
+        total, counts, rows = await asyncio.to_thread(execute)
+    except KnowledgeUnavailable:
+        return await asyncio.to_thread(fallback)
+    if not counts:
+        return await asyncio.to_thread(fallback)
     return CatalogPage(source="postgresql", total=total, counts={row["card_type"]: row["n"] for row in counts},
                        items=[KnowledgeSummary.model_validate(row) for row in rows])
 
 
 async def get_card(card_id):
-    if not settings.knowledge_database_url:
+    def fallback():
         from app.services.knowledge_catalog import built_in
 
-        return (await asyncio.to_thread(built_in)).get(card_id)
+        return built_in().get(card_id)
 
     def execute():
         with connection() as conn:
-            return conn.execute(f"SELECT {FULL} FROM knowledge_cards WHERE card_id=%s", (card_id,)).fetchone()
+            row = conn.execute(f"SELECT {FULL} FROM knowledge_cards WHERE card_id=%s", (card_id,)).fetchone()
+            return row, row is not None or conn.execute("SELECT EXISTS (SELECT 1 FROM knowledge_cards) AS populated").fetchone()["populated"]
 
-    row = await asyncio.to_thread(execute)
+    if not settings.knowledge_database_url:
+        return await asyncio.to_thread(fallback)
+    try:
+        row, populated = await asyncio.to_thread(execute)
+    except KnowledgeUnavailable:
+        return await asyncio.to_thread(fallback)
+    if not populated:
+        return await asyncio.to_thread(fallback)
+
     return KnowledgeCard.model_validate(row) if row else None
 
 
@@ -336,24 +351,26 @@ def fuse(lists, limit):
 
 async def retrieve(query, *, pattern_cards, pattern_ids, indicator_ids, trends, vector=None, limit=8):
     terms = query_terms(query)
-    if not settings.knowledge_database_url:
+
+    def fallback():
         from app.services.knowledge_catalog import built_in, search_index
 
-        def fallback():
-            corpus = built_in()
-            ordered = list(dict.fromkeys([*pattern_cards, *indicator_ids]))
-            exact = [corpus[id_] for id_ in ordered if id_ in corpus]
-            ranked = []
-            if terms:
-                terms_set, index = set(terms), search_index()
-                for card in corpus.values():
-                    common = len(terms_set & index[card.card_id])
-                    ranked.append((-common, card.card_id, card))
-            def docs(cards):
-                return [card.model_dump(exclude={"intuitive_guide"}) for card in cards]
-            return fuse([("metadata", 3, docs(exact)), ("keyword", 1, docs(row[2] for row in sorted(ranked)[:32] if row[0] < 0))], limit)
+        corpus = built_in()
+        ordered = list(dict.fromkeys([*pattern_cards, *indicator_ids]))
+        exact = [corpus[id_] for id_ in ordered if id_ in corpus]
+        ranked = []
+        if terms:
+            terms_set, index = set(terms), search_index()
+            for card in corpus.values():
+                common = len(terms_set & index[card.card_id])
+                ranked.append((-common, card.card_id, card))
 
-        return await asyncio.to_thread(fallback), "built_in", False
+        def docs(cards):
+            return [card.model_dump(exclude={"intuitive_guide"}) for card in cards]
+
+        hits = fuse([("metadata", 3, docs(exact)), ("keyword", 1, docs(row[2] for row in sorted(ranked)[:32] if row[0] < 0))], limit)
+        return hits, "built_in", False
+
     def execute():
         with connection() as conn:
             exact = conn.execute(
@@ -378,7 +395,16 @@ async def retrieve(query, *, pattern_cards, pattern_ids, indicator_ids, trends, 
                     f"""SELECT {RAG} FROM knowledge_cards WHERE embedding IS NOT NULL AND embedding_model=%s
                         ORDER BY embedding <=> %s::vector LIMIT 32""", (embedding_model(), vector),
                 ).fetchall()
-            return exact, sparse, dense
+            populated = bool(exact or sparse or dense) or conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM knowledge_cards) AS populated").fetchone()["populated"]
+            return exact, sparse, dense, populated
 
-    exact, sparse, dense = await asyncio.to_thread(execute)
+    if not settings.knowledge_database_url:
+        return await asyncio.to_thread(fallback)
+    try:
+        exact, sparse, dense, populated = await asyncio.to_thread(execute)
+    except KnowledgeUnavailable:
+        return await asyncio.to_thread(fallback)
+    if not populated:
+        return await asyncio.to_thread(fallback)
     return fuse([("metadata", 2.6, exact), ("keyword", 1, sparse), ("semantic", 1.35, dense)], limit), "postgresql", bool(dense)

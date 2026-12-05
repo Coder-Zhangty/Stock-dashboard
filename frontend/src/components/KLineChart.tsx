@@ -78,6 +78,7 @@ interface Props {
   projection?: PatternMatching | null
   tradingLines?: TradingLine[]
   onTradeMove?: (id: string, price: number) => void
+  onTradePreview?: (id?: string, price?: number) => void
   onVisibleBars?: (range: [number, number]) => void
   onProfilePick?: (timestamp: number) => void
   mainPaneRatio?: number
@@ -157,7 +158,7 @@ export default function KLineChart({
   preserveRangeOnAppend = false, viewport, viewportStorage,
   priceColors: palette, showVolume = true, chartStyle = 'candles', priceScaleMode = PriceScaleMode.Normal, legend, priceLevels,
   crosshairSync, comparison, plotPayloads = EMPTY_PLOTS,
-  volumeProfile, profileRange, projection, tradingLines, onTradeMove, onVisibleBars, onProfilePick, mainPaneRatio, sessionBreaks,
+  volumeProfile, profileRange, projection, tradingLines, onTradeMove, onTradePreview, onVisibleBars, onProfilePick, mainPaneRatio, sessionBreaks,
   chartHost, sharedChart, sharedSlot, sharedCount, onPaneActivate,
   realtime, realtimeHost, liveSnapshot, onRealtimeStatus, collapseIndicatorPanes = false,
 }: Props) {
@@ -237,6 +238,9 @@ export default function KLineChart({
   const hasCyq = !!(cyqData && cyqData.chips && cyqData.chips.length > 0) || data.length >= 20
   const activeIndicators = subIndicators.filter((key) => data.some((bar) => bar[INDICATORS[key].keys[0]] != null)).join(',')
 
+  const tradeDrag = useRef({ tradingLines, onTradeMove, onTradePreview })
+  tradeDrag.current = { tradingLines, onTradeMove, onTradePreview }
+  const tradeDraggable = !!onTradeMove && !!tradingLines?.some((line) => line.draggable)
   useEffect(() => {
     const container = containerRef.current
     if (!hasData || (shared ? !sharedChart || !mountedCharts.has(sharedChart) : !container)) return
@@ -590,7 +594,7 @@ export default function KLineChart({
     const series = chartStyle === 'line' ? seriesRef.current.closeLine : seriesRef.current.candle
     const pane = chart?.panes()[0]?.getHTMLElement()
     const layer = advancedLayer.current
-    if (!chart || !series || !pane || !layer || !onTradeMove || drawingTool || !tradingLines?.some((line) => line.draggable)) return
+    if (!chart || !series || !pane || !layer || !tradeDraggable || drawingTool) return
     let drag: { id: number; initial: TradingLine; next: number } | undefined
     const point = (event: PointerEvent) => {
       const bounds = pane.getBoundingClientRect()
@@ -601,7 +605,7 @@ export default function KLineChart({
       const { x, y } = point(event)
       const dimension = chart.paneSize(0)
       if (x < dimension.width - 145 || x >= dimension.width || y < 0 || y >= dimension.height) return
-      const candidate = tradingLines.filter((line) => line.draggable).map((line) => ({
+      const candidate = tradeDrag.current.tradingLines?.filter((line) => line.draggable).map((line) => ({
         line, distance: Math.abs((series.priceToCoordinate(line.price) ?? -1e9) - y),
       })).sort((a, b) => a.distance - b.distance)[0]
       if (!candidate || candidate.distance > 8) return
@@ -618,6 +622,7 @@ export default function KLineChart({
       if (value == null || value <= 0) return
       drag.next = Number(value.toFixed(drag.initial.price < 1 ? 6 : 2))
       layer.setDrag({ ...drag.initial, price: drag.next })
+      if (drag.initial.staged) tradeDrag.current.onTradePreview?.(drag.initial.id, drag.next)
     }
     const finish = (event: PointerEvent) => {
       if (!drag || event.pointerId !== drag.id) return
@@ -625,8 +630,9 @@ export default function KLineChart({
       const { initial, next } = drag
       drag = undefined
       layer.setDrag()
+      if (initial.staged) tradeDrag.current.onTradePreview?.()
       if (pane.hasPointerCapture(event.pointerId)) pane.releasePointerCapture(event.pointerId)
-      if (event.type === 'pointerup' && next > 0 && next !== initial.price) onTradeMove(initial.id, next)
+      if (event.type === 'pointerup' && next > 0 && next !== initial.price) tradeDrag.current.onTradeMove?.(initial.id, next)
     }
     pane.addEventListener('pointerdown', begin, true)
     pane.addEventListener('pointermove', move, true)
@@ -640,7 +646,7 @@ export default function KLineChart({
       pane.removeEventListener('pointerup', finish, true)
       pane.removeEventListener('pointercancel', finish, true)
     }
-  }, [tradingLines, onTradeMove, hasData, chartStyle, drawingTool])
+  }, [tradeDraggable, hasData, chartStyle, drawingTool])
 
   useEffect(() => {
     const chart = chartRef.current

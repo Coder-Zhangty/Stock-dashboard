@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.schemas.research_report import Freshness, KnowledgeEvidence, ModelReport, ResearchReport
 from app.services import canvas_agent, knowledge_store, research_facts
 from app.services.indicator_studio import ModelUnavailable
+from app.services.llm_router import ProviderFailure
 from app.services.usage_analytics_service import UsageAnalyticsService
 from app.services.workspace_quota import use_deep_agent
 
@@ -207,7 +208,7 @@ def _model_payload(facts, cards, request):
 
 
 async def generate(user, request):
-    provider, public_model, model_name, runtime = await asyncio.to_thread(canvas_agent._model, user, request.model)
+    provider, public_model, model_name, runtime = await asyncio.to_thread(canvas_agent.routed_model, user, request.model, "multi_agent_debate")
     async with SLOTS:
         facts = await research_facts.extract(user, request)
         cards, retrieval, note = await retrieve(facts, request.question)
@@ -258,7 +259,7 @@ async def generate(user, request):
                             )})
                         elif retained is None:
                             note = ",".join(filter(None, [note, "model_evidence_rejected"]))
-                    except (httpx.HTTPError, TimeoutError, ModelUnavailable):
+                    except (httpx.HTTPError, TimeoutError, ModelUnavailable, ProviderFailure):
                         note = ",".join(filter(None, [note, "model_unavailable"]))
                         break
                 if result is None and retained is not None:

@@ -28,4 +28,4 @@ export type RiskCheck = {
 }
 export type TradePreview = { token: string; expires_at: number; estimated_price: number; risk: RiskCheck | null; live: boolean }
 export type CorrelationMatrix = { method: 'pearson' | 'spearman'; assets: Asset[]; coefficients: (number | null)[][]; samples: number[][] }
-export type TradingLine = { id: string; price: number; title: string; color: string; draggable?: boolean }
+export type TradingLine = { id: string; price: number; title: string; color: string; draggable?: boolean; staged?: boolean }

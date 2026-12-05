@@ -52,9 +52,9 @@ def account_by_email(conn, email):
 def register_account(conn, name, email, password="", verified=False):
     stamp = datetime.now(timezone.utc).isoformat()
     return conn.execute(
-        """INSERT INTO users(id,name,email,password_hash,role,status,created_at,email_verified_at)
-           VALUES(?,?,?,?,'user','active',?,?) RETURNING *""",
-        (uuid4().hex, name[:80], email, password, stamp, stamp if verified else None),
+        """INSERT INTO users(id,name,email,password_hash,role,status,created_at,email_verified_at,password_changed_at)
+           VALUES(?,?,?,?,'user','active',?,?,?) RETURNING *""",
+        (uuid4().hex, name[:80], email, password, stamp, stamp if verified else None, stamp if password else None),
     ).fetchone()
 
 
@@ -223,7 +223,9 @@ def verify_code(channel, value, code, request: Request, owner=None):
                 if owner and not conn.execute("SELECT 1 FROM users WHERE id=? AND email=?", (owner, dest)).fetchone():
                     raise HTTPException(422, "Use the email address on the current account.")
                 return _verified_email(conn, dest, dest.split("@")[0], owner)
-            return _external_account(conn, "phone", identity, f"用户 {dest[-4:]}", owner=owner)
+            row = _external_account(conn, "phone", identity, f"用户 {dest[-4:]}", owner=owner)
+            conn.execute("UPDATE users SET phone_hint=? WHERE id=?", (f"•••• {dest[-4:]}", row["id"]))
+            return row
     raise HTTPException(401, "Invalid or expired verification code.")
 
 

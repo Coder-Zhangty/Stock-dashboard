@@ -156,9 +156,10 @@ async def get_us_popular() -> list[dict[str, Any]]:
     return results
 
 
-async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, forward: bool = False) -> list[dict[str, Any]]:
+async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, forward: bool = False,
+                       extended: bool = False) -> list[dict[str, Any]]:
     """Fetch US stock K-line data from Yahoo Finance (cached 5min)."""
-    cache_key = f"us_kline:{symbol}:{period}:{count}:{forward}"
+    cache_key = f"us_kline:{symbol}:{period}:{count}:{forward}:{extended}"
     cached = _get_cached(cache_key, 45.0 if period == "1min" else 300.0)
     if cached is not None:
         return cached
@@ -181,6 +182,8 @@ async def get_us_kline(symbol: str, period: str = "daily", count: int = 120, *, 
     yahoo_symbol = symbol if symbol.endswith(".HK") else symbol.replace(".", "-")
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"
     params = {"range": range_str, "interval": interval}
+    if intraday and extended:
+        params["includePrePost"] = "true"
     try:
         async with httpx.AsyncClient(timeout=15, headers=US_HEADERS) as client:
             resp = await client.get(url, params=params)

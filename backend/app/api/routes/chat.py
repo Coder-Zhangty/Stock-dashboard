@@ -38,6 +38,7 @@ async def chat(
         mode=request.mode,
         attachments=request.attachments,
         market_context=request.market_context,
+        profile_backup=request.profile_backup,
     )
     return StreamingResponse(stream, media_type="text/event-stream")
 
@@ -47,9 +48,18 @@ def get_provider_catalog(
     user: SessionUser | None = Depends(get_optional_user),
 ) -> ProviderCatalogResponse:
     service = ProviderCatalogService(settings)
-    if user:
-        return service.get_catalog_for_user(user)
-    return service.get_catalog()
+    catalog = service.get_catalog_for_user(user) if user else service.get_catalog()
+    if settings.ai_show_mock and not settings.is_production:
+        return catalog
+    providers = [provider for provider in catalog.providers if provider.id != "mock"]
+    fallback = next((provider for provider in providers if provider.models), None)
+    defaults = {}
+    if catalog.managed_provider_id == "mock":
+        defaults = {"managed_provider_id": fallback.id if fallback else "",
+                    "managed_default_model": fallback.models[0].id if fallback else ""}
+    if catalog.recommended_provider_id == "mock":
+        defaults["recommended_provider_id"] = fallback.id if fallback else ""
+    return catalog.model_copy(update={"providers": providers, **defaults})
 
 
 @router.get("/workspace", response_model=WorkspaceSummaryResponse)

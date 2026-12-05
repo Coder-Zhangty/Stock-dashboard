@@ -46,7 +46,9 @@ export type WorkspaceState = {
   layouts: LayoutSummary[]
   assets: VersionedAssets
   delta_sync?: boolean
+  sync_region?: string | null
 }
-export type Delta = { cursor: number; kind: 'layout' | 'assets' | 'drawings' | 'scripts' | 'alerts' | 'tier'; resource: string }
+export type Delta = { cursor: number; kind: 'layout' | 'assets' | 'drawings' | 'scripts' | 'alerts' | 'tier' | 'ai_profiles'; resource: string }
+export const AI_REMOTE_CHANGE = 'trade-ai-profiles-synced'
 export type HistoryEntry = { version: number; updated_at: number; name: string }
 export type ObjectVersion = HistoryEntry & { kind: 'drawings' | 'scripts'; resource: string; deleted: boolean }

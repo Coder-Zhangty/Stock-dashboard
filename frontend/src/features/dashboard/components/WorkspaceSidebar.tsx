@@ -18,7 +18,7 @@ import InstrumentIcon from './InstrumentIcon'
 import SymbolPicker from './SymbolPicker'
 import WorkspaceSymbolOverview from './WorkspaceSymbolOverview'
 import { changeAmountText, changeText, direction, priceDigits, valueText } from './workspaceQuote'
-import { isStockTarget } from '../../researchCenter/contracts'
+import { f10Target } from '../../researchCenter/contracts'
 
 export const WORKSPACE_PANELS = [
   { key: 'watchlist', icon: Bookmark },
@@ -55,7 +55,7 @@ interface Props {
   onOpenScreener: () => void
   onOpenDetails: () => void
   onOpenMarketData?: () => void
-  onOpenF10?: (symbol: WorkspaceSymbol) => void
+  onOpenF10?: (symbol: WorkspaceSymbol, kind?: string) => void
   onChatWithAI: (context: MarketContext) => void
   drawings: Drawing[]
   onDeleteDrawing: (index: number) => void
@@ -268,9 +268,9 @@ function WatchlistPanel(props: Props) {
                            <span className="workspace-watch-identity"><strong>{itemSymbol.market === 'FUTU' ? item.code.slice(item.code.indexOf('.') + 1) : item.code}</strong>
                              {name !== item.code && <small>{name}</small>}</span>
                          </button>
-                         {props.onOpenF10 && isStockTarget(itemSymbol, item.instrument_type) &&
+                         {props.onOpenF10 && f10Target(itemSymbol, item.instrument_type) &&
                            <button type="button" className="workspace-tool research-f10-row" aria-label={`F10 ${item.code}`}
-                             onClick={(event) => { event.stopPropagation(); props.onOpenF10?.(itemSymbol) }}>F10</button>}
+                             onClick={(event) => { event.stopPropagation(); props.onOpenF10?.(itemSymbol, item.instrument_type) }}>F10</button>}
                       </td>
                       <td data-quote-stale={!!stale} title={status || undefined}>{valueText(snap?.latest_price, digits)}</td>
                       <td data-direction={direction(snap?.change_amount)}>{changeAmountText(snap?.change_amount, digits)}</td>

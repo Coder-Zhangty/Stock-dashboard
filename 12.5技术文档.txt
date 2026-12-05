@@ -1,0 +1,295 @@
+# 自由大模型 API 接入（类 CC-Switch 多源路由）与双端图形化设置中心技术规格书
+
+* **文档编号：** `TDD-FIN-CCSWITCH-GUI-2026-V8`
+* **文档密级：** 内部研发核心规格（Engineering Specification）
+* **适用范围：** Web 端与 App 端（Windows 桌面端 / 移动端）AI 设置中心重构、内置轻量级 CC-Switch 多源配置管理器、任意 API 中转站与私有模型适配、图形化交互控件规范、跨端密钥加密同步及双模网络路由网关
+
+---
+
+## 1. 现存界面与架构痛点诊断
+
+针对当前设置界面中「大模型 API 配置」与「AI 模型」的实现现状，存在以下五个制约自由接入与多端操作体验的核心问题：
+
+* **双重模型选择器冲突且暴露测试桩：** 页面顶部「大模型 API 配置（OpenAI / gpt-4o-mini）」与中部「图表 AI 分析偏好」下方的「AI 模型（Mock Provider -> Aurora Mock Chat / 阿里云百炼）」并存，两处状态割裂，且用于本地调试的测试模型直接暴露在面向用户的设置界面中。
+* **中转站与自定义模型接入封闭：** 顶部仅提供固定的供应商和模型下拉框，缺少自定义 `Base URL` 输入、接口协议切换（OpenAI 兼容 / Anthropic 原生 / Gemini 原生）以及自由录入模型名称的能力，第三方 API 中转站（One-API / New-API 等）、DeepSeek、OpenRouter 或本地 Ollama 均无法直接接入。
+* **单槽位覆盖式保存，缺乏多方案一键热切换：** 仅有一个密钥输入框和保存按钮，用户在官方直连、高性价比中转站、备用通道之间切换时必须反复覆盖粘贴密钥，且缺少可视化测速与可用性诊断。
+* **单一模型绑定难以兼顾速度与推理深度：** 「图表画布操控」需要低延迟且工具调用（Function Calling）稳定的模型，而「多智能体深度辩论」与「F10 财务排雷」需要强推理模型，单模型配置难以兼顾响应效率与分析深度。
+* **视觉割裂与双端协同缺失：** 界面中存在硬编码浅色圆角框，未与暗色金融终端视觉体系统一；同时偏好设置提示保存在本机，未打通 Web 端与 App 端的配置云同步，且未处理 Web 浏览器调用第三方中转站时的 CORS 跨域限制。
+
+
+
+---
+
+## 2. 核心后端架构：内置轻量级「CC-Switch」多源路由引擎
+
+参考 CC-Switch 的高效多配置管理范式，将原先僵化的单槽表单升级为“多供应商配置方案（Provider Profiles）+ 协议与 URL 自适应层（Protocol Adapters）+ 场景路由与故障转移（Role Routing & Failover）”三层架构。
+
+### 2.1 多供应商配置方案与中转站 URL 智能解析
+
+系统支持用户创建、编辑、复制、导入/导出多个独立配置方案（`LLMProviderProfile`），每个方案支持自由定义以下参数：
+
+| 配置维度 | 控件类型与交互方式 | 工程规范与中转站适配细节 |
+| --- | --- | --- |
+| **方案名称与标签** | 自由文本 + 颜色标识 | 如 `主力中转站`、`DeepSeek官方`、`本地Ollama`，支持快速识别当前主力与备用状态 |
+| **接口协议（`protocol`）** | 四段式协议选择器 | • `openai_compatible`：通用 OpenAI Chat Completions 协议（适配绝大多数中转站）<br>
+
+<br>• `anthropic_messages`：Claude 原生 `/v1/messages` 协议<br>
+
+<br>• `gemini_native`：Google Gemini 原生 `generateContent` 协议<br>
+
+<br>• `openai_responses`：OpenAI 新版 Responses 推理协议 |
+| **Base URL 智能规范化** | URL 输入框 + 实时端点预览 | 自动处理尾部斜杠与路径补全，并在输入框下方实时渲染**实际请求完整路径预览**：<br>
+
+<br>• 输入 `[https://api.example.com](https://api.example.com)` 预览 `→ POST [https://api.example.com/v1/chat/completions](https://api.example.com/v1/chat/completions)`<br>
+
+<br>• 输入 `[https://api.example.com/v1](https://api.example.com/v1)` 预览 `→ POST [https://api.example.com/v1/chat/completions](https://api.example.com/v1/chat/completions)`<br>
+
+<br>• 结尾加 `#`（如 `[https://api.example.com/custom#](https://api.example.com/custom#)`）强制使用原始完整路径，不做自动拼接 |
+| **API 密钥池（`api_keys`）** | 掩码输入框（支持多行多 Key） | 支持显隐切换、一键清空；若中转站提供多把 Key，支持按行录入，触发 `429` 限流时自动轮询切换下一把 Key |
+| **自由模型池（`models`）** | **一键拉取 + 手动自由添加** | 点击「拉取模型列表」自动请求 `GET {base_url}/models` 勾选导入；同时支持手动输入任意中转站自定义模型名（如 `claude-sonnet-4-6`、`deepseek-v4-pro`）并标记能力标签（`[画布操控]` `[深度推理]` `[识图]`） |
+| **高级定制（折叠面板）** | 自定义 Headers + 超时 + 代理模式 | 支持配置中转站要求的额外请求头（JSON 格式）、单次请求超时时间及网络路由模式 |
+
+### 2.2 一键测速与 Function Calling 真实能力探针
+
+每个配置方案卡片均提供「测试连通性」按钮，点击后执行两阶段真实探测（而非仅发送无意义的文本问候）：
+
+1. **鉴权与首字延迟（TTFB）检测：** 发送极简 Token 探测请求，测量首字响应时间（如 `142ms`）与状态码，明确区分 `密钥无效 (401)`、`余额不足 (402)`、`模型不存在 (404)` 与 `中转站限流 (429)`，在界面上给出可读的中文排障提示。
+2. **Function Calling 兼容性探测：** 自动发送一个迷你的画布操控 Tool Schema 探针，验证该中转站与所选模型是否正常支持结构化工具调用；若不支持，自动在卡片上标注`仅支持文本研报（不支持自动画线）`，防止用户在实际看盘时触发报错。
+
+### 2.3 多场景模型分派与主备故障转移链（Role Routing & Failover）
+
+1. **极简全局模式（默认）：** 用户只需在方案卡片中点击「设为当前主力」并选定一个默认模型，全系统所有 AI 功能即刻切换生效。
+2. **进阶场景分派模式（可展开）：** 允许为不同子系统指定最优模型组合：
+* **图表对话与画布操控（Chart Agent）：** 优先绑定响应快、Function Calling 稳定的模型；
+* **多智能体深度辩论与 F10 排雷：** 优先绑定长上下文、强推理模型；
+* **盘中异动自动归因（Autopilot Daemon）：** 优先绑定低成本、高并发快速模型。
+
+
+3. **主备自动降级（Fallback Chain）：** 支持指定一个「备用配置方案」。当主力中转站连续两次超时或返回 `502 / 429` 错误时，网关在 `200ms` 内无感切换至备用方案重试请求，并在对话框角落给出轻量级切换提示。
+
+---
+
+## 3. 图形化界面（GUI）与直观交互设计规范（Web 端 & App 端）
+
+为彻底消除“参数配置像写代码”的晦涩感，图形化界面采用“卡片化可视切换 + 一键预设模板 + 实时端点预览 + 直观状态徽章”的交互设计，并严格统一深浅双色主题语义 Token。
+
+### 3.1 总体三段式视觉布局线框图
+
+合并原有重复的「大模型 API 配置」与「AI 模型」两个区块，在生产环境中隐藏 `Mock Provider`，形成清晰的三段式卡片流：
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ 1. 大模型供应商配置（CC-Switch 多源管理）              [同步: 云端加密已同步]  │
+│    支持官方直连、任意 API 中转站及本地模型，点击卡片即可热切换当前主力通道      │
+│                                                  [+ 新增供应商 / 中转站方案]  │
+│  ┌──────────────────────────────┐  ┌──────────────────────────────┐          │
+│  │ ● 主力中转站 (One-API)  [主力]│  │ ○ DeepSeek 官方直连    [备用]│          │
+│  │   OpenAI协议 · api.xx.com/v1 │  │   OpenAI协议 · api.deepseek.. │          │
+│  │   ● 已连通 142ms · 支持画布操控│  │   ● 已连通 88ms · 支持画布操控 │          │
+│  │   [⚡测速]  [✎编辑]  [设为备用]│  │   [设为当前主力] [⚡测速] [✎编辑]│          │
+│  └──────────────────────────────┘  └──────────────────────────────┘          │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 2. 默认模型与场景路由                                 [极简单模型 | 场景分派]  │
+│  当前主力模型：[ claude-sonnet-4-6 (主力中转站)  ▼ ]  [↻ 从接口拉取最新模型]   │
+│  ▸ 展开「按任务分派模型 & 故障转移备用链」（为多智能体辩论单独指定推理模型）   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ 3. 图表 AI 分析与记忆偏好                                                     │
+│  • 多智能体辩论深度：[ 关闭 · 单视角 | 标准三视角 | 深度四视角（含情绪博弈）] │
+│  • 分析报告输出结构：[ 精简信号版 | 标准投研版 | 机构深度版 ]                 │
+│  • 自动执行画布画线：[ 开关 ]（关闭时 AI 建议的支撑阻力线将保留为待确认草稿）  │
+│  • 私有 Playbook 记忆注入：[ 开关 ]（分析时自动检索个人交易铁律与历史战例）    │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+```
+
+### 3.2 图形化交互核心细节（让用户零门槛操作）
+
+1. **一键切换主力通道（CC-Switch 招牌交互）：**
+* 每张供应商卡片右上角展示状态徽章：当前激活方案高亮主色调边框（`2px solid #2962FF`）与绿色呼吸灯圆点，显示`当前主力`胶囊；非激活卡片鼠标悬停或直接显示「设为当前主力」按钮，点击瞬间完成全局热切换，无需刷新页面。
+
+
+2. **新增 / 编辑配置图形化抽屉（Drawer / Modal）：**
+* 点击「+ 新增供应商 / 中转站方案」滑出配置面板，顶部提供**可视化一键预设胶囊栏**（附带品牌图标）：
+* `[OpenAI 官方]` `[Anthropic Claude]` `[Google Gemini]` `[DeepSeek]` `[阿里云百炼]` `[OpenRouter]` `[自定义中转站 (OpenAI兼容)]` `[本地 Ollama]`
+
+
+* 用户点击任意预设胶囊（如`自定义中转站`），表单自动填充对应协议与默认 URL 格式，用户只需粘贴中转站地址与 API Key 即可。
+
+
+3. **可视化模型标签管理（Chips Selector）：**
+* 点击「拉取模型列表」后，弹出带搜索框的勾选列表，支持按关键词（如 `claude`、`deepseek`、`gpt`、`qwen`）快速过滤勾选；
+* 若中转站未开放 `/models` 接口，用户可直接在输入框键入模型名按回车生成可视化标签胶囊（Chip），点击标签上的小图标即可标记该模型是否支持`自动画线`或`深度推理`。
+
+
+4. **图形化错误诊断反馈条：**
+* 测速失败时，不在控制台静默报错，而是在卡片底部展开柔和的红色诊断提示条（例如：`连接失败 (401)：API Key 无效或已过期，请检查是否多余空格` 或 `连接失败 (404)：该中转站未启用此模型，请尝试点击「拉取模型列表」核对名称`）。
+
+
+
+### 3.3 Web 端与 App 端（Windows / 移动端）双端界面适配规范
+
+* **Web 端 & Windows 桌面端：** 供应商卡片采用 `2 列网格（grid-cols-2）` 并排展示，同屏可直观对比 4–6 个通道的延迟与状态；编辑面板采用右侧滑出抽屉（Drawer），支持 `Ctrl+Enter` 快捷键保存并自动触发一次测速。
+* **手机端 App（iOS / Android）：** 供应商卡片自适应为单列紧凑卡片，支持左滑快捷操作（测速 / 设为备用 / 删除）；密钥输入框右侧内置醒目的「粘贴剪贴板」快捷按钮，解决手机端长字符串输入痛点；底部吸底固定「+ 新增中转站 / 供应商」主操作按钮。
+
+---
+
+## 4. 跨端加密同步与双模网络路由（防 CORS + 低延迟）
+
+由于系统同时覆盖 **Web 端**、**Windows 桌面端**与**移动端 App**，且共享新加坡后端源站，必须同时解决“三端配置漫游同步”**与**“第三方中转站跨域/网络连通性”两个核心工程问题：
+
+### 4.1 双模密钥存储与跨端同步策略
+
+在设置面板右上角提供存储安全模式切换（默认开启云端加密同步）：
+
+1. **云端信封加密同步模式（默认推荐）：**
+* 用户在 Web 端新增一个中转站方案并保存后，前端通过 HTTPS 将配置提交至新加坡后端；
+* 后端使用服务端主密钥派生用户专属数据密钥，采用 **`AES-256-GCM`** 对 `api_keys` 与 `custom_headers` 进行信封加密后存入 PostgreSQL `user_llm_profiles` 表；
+* 新加坡网关通过 WebSocket 向该账号在线的 Windows App 与手机 App 广播 `AI_PROFILE_SYNCED` 增量事件，三端毫秒级同步所有供应商方案，无需在手机端重新手动输入长密钥；
+* 前端展示列表时仅下发脱敏掩码（如 `sk-proj-••••••••8a9f`），除非用户主动点击编辑并验证身份，否则不在网络中明文回传完整密钥。
+
+
+2. **仅本机保险库模式（Local-Only Vault）：**
+* 针对对第三方中转站密钥高度敏感的用户，允许勾选「仅保存在当前设备」：
+* **Web 端：** 使用浏览器 WebCrypto API 加密后存入本地 `IndexedDB`；
+* **Windows 桌面端：** 调用操作系统原生的 **Windows DPAPI（凭据管理器）** 加密存储；
+* **移动端 App：** 存入 iOS Keychain / Android Keystore。
+
+
+
+
+
+### 4.2 请求链路双模路由（解决 Web 跨域与 App 低延迟）
+
+每个供应商方案支持配置请求转发模式（默认**自动智能选择**）：
+
+* **路径 A：经新加坡后端网关转发（Web 端默认）：**
+* 绝大多数第三方 API 中转站未配置浏览器 `Access-Control-Allow-Origin` 跨域头，Web 前端直接 `fetch` 会被浏览器拦截。因此 Web 端默认将对话与图表上下文发往新加坡 FastAPI 网关，由后端统一适配各协议（OpenAI / Anthropic / Gemini）并转发至用户指定的中转站，同时完成流式 SSE 透传与 `Canvas Action` 结构化校验。
+
+
+* **路径 B：App 端侧直连模式（Windows / 移动端可选）：**
+* Windows 桌面端（Tauri / Electron）与移动端 App 不受浏览器 CORS 限制。对于支持本地直连的国内模型（如阿里云百炼、DeepSeek）或中转站，App 可开启「端侧直连」，直接从用户设备发起流式请求，省去绕行新加坡服务器的往返延迟，同时本地解析完响应后再将画布指令应用到图表。
+
+
+
+---
+
+## 5. 数据库表结构与前后端统一契约
+
+### 5.1 PostgreSQL 数据库表结构 DDL
+
+```sql
+-- 1. 用户自定义大模型供应商配置表（支持多方案、多Key轮询与中转站）
+CREATE TABLE user_llm_profiles (
+    profile_id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    profile_name VARCHAR(64) NOT NULL, -- 例如 "主力中转站"
+    protocol VARCHAR(32) NOT NULL DEFAULT 'openai_compatible', -- openai_compatible | anthropic_messages | gemini_native | openai_responses
+    base_url TEXT NOT NULL,
+    encrypted_api_keys TEXT NOT NULL,  -- AES-256-GCM 加密后的密文（支持多 Key 换行分隔）
+    api_key_mask VARCHAR(32) NOT NULL, -- 脱敏显示如 "sk-••••9f2a"
+    custom_headers_encrypted TEXT,     -- 可选自定义请求头密文
+    available_models JSONB NOT NULL DEFAULT '[]'::jsonb, -- 模型列表及能力标签
+    is_active_primary BOOLEAN NOT NULL DEFAULT FALSE,    -- 是否为当前默认主力方案
+    is_fallback_secondary BOOLEAN NOT NULL DEFAULT FALSE,-- 是否为故障转移备用方案
+    route_mode VARCHAR(16) NOT NULL DEFAULT 'AUTO',      -- AUTO | SERVER_PROXY | CLIENT_DIRECT
+    last_latency_ms INT,
+    supports_tool_calling BOOLEAN DEFAULT TRUE,
+    revision BIGINT NOT NULL DEFAULT 1,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_llm_profiles_user ON user_llm_profiles (user_id, is_active_primary);
+
+-- 2. 用户 AI 场景路由与分析偏好表
+CREATE TABLE user_ai_preferences (
+    user_id UUID PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+    routing_mode VARCHAR(16) NOT NULL DEFAULT 'SINGLE', -- SINGLE | ROLE_BASED
+    default_profile_id UUID REFERENCES user_llm_profiles(profile_id) ON DELETE SET NULL,
+    default_model_id VARCHAR(128) NOT NULL DEFAULT 'gpt-4o-mini',
+    role_routing_map JSONB NOT NULL DEFAULT '{}'::jsonb, -- 如 {"chart_agent": {"profile_id": "...", "model": "..."}, "multi_agent_debate": {...}}
+    debate_depth VARCHAR(24) NOT NULL DEFAULT 'SINGLE',  -- SINGLE | STANDARD_3 | DEEP_4
+    report_structure VARCHAR(24) NOT NULL DEFAULT 'STANDARD', -- CONCISE | STANDARD | INSTITUTIONAL
+    auto_apply_drawings BOOLEAN NOT NULL DEFAULT TRUE,
+    inject_personal_playbook BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+```
+
+### 5.2 前端统一状态模型（Web 与 App 共享 TypeScript 契约）
+
+```typescript
+export type LLMProtocol =
+  | 'openai_compatible'
+  | 'anthropic_messages'
+  | 'gemini_native'
+  | 'openai_responses';
+
+export interface ModelItem {
+  id: string;                 // 实际请求发送的模型名，如 "claude-sonnet-4-6"
+  displayName?: string;       // 可选展示别名
+  capabilities?: Array<'tools' | 'reasoning' | 'vision'>;
+}
+
+export interface LLMProviderProfile {
+  profileId: string;
+  profileName: string;
+  protocol: LLMProtocol;
+  baseUrl: string;
+  apiKeyMask: string;         // 列表展示用脱敏 Key
+  keyCount: number;           // 录入的 Key 数量（支持多 Key 轮询）
+  isLocalOnly: boolean;       // 是否仅存本机保险库
+  routeMode: 'AUTO' | 'SERVER_PROXY' | 'CLIENT_DIRECT';
+  models: ModelItem[];
+  isActivePrimary: boolean;
+  isFallbackSecondary: boolean;
+  healthStatus?: {
+    ok: boolean;
+    latencyMs?: number;
+    supportsToolCalling?: boolean;
+    errorMessage?: string;
+    checkedAt?: number;
+  };
+}
+
+```
+
+---
+
+## 6. 双端同步实施路线图与完整开发提示词
+
+### 6.1 研发实施步骤
+
+1. **后端接口与统一协议网关（FastAPI）：** 实现 `/api/v1/ai/providers` 增删改查（含 `AES-256-GCM` 密钥加解密与多 Key 轮询池）、`/api/v1/ai/providers/fetch-models` 远端 `/models` 拉取代理、`/api/v1/ai/providers/test` 首字延迟与 Function Calling 能力探针，以及支持四类协议（OpenAI 兼容 / Anthropic / Gemini / Responses）与 URL 智能补全的 `UniversalLLMRouter`。
+2. **跨端共享 Store（Web + App 复用）：** 抽离 `aiProviderStore` 状态管理（支持云端增量同步与本机保险库双模式），在生产构建中移除 `Mock Provider` 的默认展示。
+3. **双端图形化 GUI 升级：** 同步更新 Web 端（双列网格卡片 + 预设胶囊抽屉 + 实时 URL 预览器 + 图形化测速诊断条）与 App 端（Windows 桌面端复用宽屏布局、移动端单列滑动卡片 + 一键粘贴按钮）。
+
+### 6.2 可直接发给 AI 编程助手的完整执行提示词
+
+```text
+请立即重构设置中心中的「AI 模型与接口配置」模块，并同步更新 Web 端与 App 端（Windows 桌面端 / 移动端）的前后端实现，打造类似 CC-Switch 的自由多供应商/中转站图形化管理体验。
+
+请严格按以下技术与图形界面要求执行：
+
+1. 清理冗余区块与测试残留：
+   - 合并顶部「大模型 API 配置」与下方重复的「AI 模型」两个割裂区块，形成单一清晰的「大模型供应商配置 -> 默认模型与场景路由 -> 图表分析偏好」三段式卡片布局。
+   - 生产构建中移除 `Mock Provider / Aurora Mock Chat` 的界面展示（仅在显式开启本地开发调试环境变量时可见）。
+   - 统一适配系统深浅双色主题（Semantic Tokens），替换掉硬编码的浅色背景框与简陋原生下拉框。
+
+2. 打造图形化、零门槛的「CC-Switch 多供应商配置方案管理器」（支持任意 API 中转站）：
+   - 图形化卡片网格（桌面端 2 列网格，移动端单列紧凑卡片）：每张卡片展示方案名称、协议类型、Base URL 摘要、连通状态呼吸灯、首字延迟（ms）徽章及「支持画布操控」能力标签；提供直观的「设为当前主力」「设为备用」「测试连通性」「编辑」「删除」图形按钮，支持一键热切换主力方案。
+   - 新增/编辑配置抽屉（Drawer/Modal）图形化交互：
+     * 顶部内置一键预设胶囊栏（OpenAI 官方、Anthropic Claude、Google Gemini、DeepSeek、阿里云百炼、OpenRouter、自定义中转站、本地 Ollama），点击自动填充对应协议与默认 URL。
+     * 接口协议分段选择器：`OpenAI 兼容` | `Anthropic 原生` | `Google Gemini 原生` | `OpenAI Responses`。
+     * Base URL 输入框下方实时显示「最终请求完整端点 URL 预览」（支持自动补全 `/v1/chat/completions`，支持以 `#` 结尾强制禁用自动补全）。
+     * API Key 输入框支持显隐切换、多行多 Key 轮询录入（移动端增加一键粘贴剪贴板按钮）。
+     * 自由模型管理：提供「拉取模型列表」按钮调用 `{base_url}/models` 搜索勾选，同时支持输入框回车手动添加任意自定义模型名并标记 `[画布操控]` `[深度推理]` 图标标签。
+   - 图形化连通性与能力诊断：点击「测试连通性」真实发送鉴权探测与 Function Calling 工具调用探测，失败时在卡片内显示中文原因提示（如 401 密钥无效、404 模型不存在）。
+
+3. 模型选择与场景路由（默认极简 + 进阶分派）：
+   - 默认展示全局主力模型下拉选择器；提供可展开的「按场景分派模型 & 备用降级链」，允许为「图表对话操控」「多智能体深度辩论」「盘中异动巡检」分别指定不同方案下的模型，并在主力接口 429/超时时自动切换至备用方案。
+
+4. Web 端与 App 端跨端同步与双模路由：
+   - 后端实现 `user_llm_profiles` 与 `user_ai_preferences` 持久化接口，API Key 使用 AES-256-GCM 加密存储，支持 Web 端与 Windows/移动端 App 登录同一账号自动云端增量同步；同时提供「仅保存于本机保险库（Web 走加密 IndexedDB，Windows 走 DPAPI）」开关。
+   - 请求链路支持「经新加坡后端代理转发（解决 Web 端调用中转站的 CORS 跨域问题）」与「App 端侧直连（降低延迟）」双模式选择。
+
+```

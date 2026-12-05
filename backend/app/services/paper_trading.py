@@ -98,6 +98,13 @@ def executable_price(order, bar):
     return None
 
 
+def conditioned_entry(order, bar):
+    price = executable_price(order, bar)
+    if price is not None and min(order.stop_loss_price, order.take_profit_price) < price < max(order.stop_loss_price, order.take_profit_price):
+        return price
+    return None
+
+
 def position(conn, user_id, order):
     return conn.execute("SELECT * FROM paper_trade_positions WHERE user_id=? AND market=? AND symbol=?",
                         (user_id, order.market, order.symbol)).fetchone()
@@ -134,6 +141,15 @@ def book_fill(conn, owner, order, price, bar, closed_at):
         if cash - 2 * used < size * price + fee:
             save(conn, order.model_copy(update={"status": "REJECTED", "revision": order.revision + 1}))
             return
+    from app.core.config import settings
+    if settings.autopilot_enabled:
+        from app.services import autopilot_risk
+
+        today = autopilot_risk.day_for()
+        autopilot_risk.paper_day(conn, owner, denomination, today)
+        realized = -fee if not order.reduce_only else -sign * size * (price - old_basis) - fee
+        loss_at = autopilot_risk.now_ms() if order.reduce_only and realized < 0 else None
+        autopilot_risk.append_realized(conn, owner, denomination, today, realized, loss_at)
     remaining = quantity + size * sign
     conn.execute("""INSERT INTO paper_trade_balances VALUES (?,?,?) ON CONFLICT(user_id,currency)
                  DO UPDATE SET cash=excluded.cash""", (owner, denomination, updated_cash))
@@ -146,7 +162,11 @@ def book_fill(conn, owner, order, price, bar, closed_at):
                      ON CONFLICT(user_id,market,symbol) DO UPDATE SET quantity=excluded.quantity,
                      average_price=excluded.average_price,mark=excluded.mark""", (owner, order.market, order.symbol, remaining, average, bar.close))
     save(conn, order.model_copy(update={"status": "FILLED", "filled_price": price, "filled_qty": size,
-                                       "revision": order.revision + 1}))
+                                        "revision": order.revision + 1, "filled_at": closed_at}))
+    if settings.autopilot_enabled:
+        from app.services import autopilot_lifecycle
+
+        autopilot_lifecycle.fill(conn, owner, order, size, price, closed_at, fee=fee, bar=bar, timing="CONFIRMED_PAPER_BAR")
     if order.reduce_only:
         cancel_links(conn, owner, order, remaining)
         return
@@ -169,6 +189,9 @@ def bar_priority(order, bar):
 
 
 def apply_bars(market, symbol, eligible):
+    from app.core.config import settings
+    from app.services import autopilot_risk
+
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         cursor = conn.execute("SELECT closed_at FROM paper_trade_observations WHERE market=? AND symbol=?", (market, symbol)).fetchone()
@@ -177,6 +200,19 @@ def apply_bars(market, symbol, eligible):
             if closing <= last_close:
                 continue
             matches = []
+            tracked = set()
+            today = None
+            if settings.autopilot_enabled:
+                today = autopilot_risk.day_for()
+                denomination = currency(market, symbol)
+                stamp = autopilot_risk.now_ms()
+                tracked = {row["user_id"] for row in conn.execute(
+                    "SELECT user_id FROM paper_trade_positions WHERE market=? AND symbol=?", (market, symbol))}
+                for owner in tracked:
+                    autopilot_risk.paper_day(conn, owner, denomination, today)
+                conn.execute("UPDATE paper_trade_positions SET mark=? WHERE market=? AND symbol=?", (bar.close, market, symbol))
+                for owner in tracked:
+                    autopilot_risk.trip_paper(conn, owner, denomination, today, stamp)
             for row in conn.execute("""SELECT user_id,order_json FROM trade_orders
                 WHERE broker='PAPER' AND status='OPEN' AND created_at<=? AND json_extract(order_json,'$.market')=?
                 AND json_extract(order_json,'$.symbol')=?""", (opening, market, symbol)).fetchall():
@@ -184,9 +220,31 @@ def apply_bars(market, symbol, eligible):
                 matches.append((bar_priority(order, bar), row["user_id"], order))
             for _, owner, old in sorted(matches, key=lambda item: (item[0], item[2].created_at, item[2].order_id)):
                 _, order = order_row(conn, owner, old.order_id)
-                if order.status == "OPEN" and (price := executable_price(order, bar)) is not None:
+                if today and not order.reduce_only:
+                    try:
+                        autopilot_risk.check_paper_opening(conn, owner)
+                    except PermissionError:
+                        continue
+                if order.status != "OPEN":
+                    continue
+                if today and not order.reduce_only and order.client_id.startswith("rule_"):
+                    rule = conn.execute("SELECT expires_at,status FROM autopilot_rules WHERE id=? AND user_id=?",
+                                        (order.client_id, owner)).fetchone()
+                    if rule and (rule["status"] != "ORDERED" or stamp >= rule["expires_at"]):
+                        save(conn, order.model_copy(update={"status": "CANCELLED", "revision": order.revision + 1}))
+                        continue
+                    price = conditioned_entry(order, bar) if rule else executable_price(order, bar)
+                else:
+                    price = executable_price(order, bar)
+                if price is not None:
                     book_fill(conn, owner, order, price, bar, closing)
+                    if today:
+                        autopilot_risk.trip_paper(conn, owner, currency(market, symbol), today, stamp)
             conn.execute("UPDATE paper_trade_positions SET mark=? WHERE market=? AND symbol=?", (bar.close, market, symbol))
+            if today:
+                from app.services import autopilot_lifecycle
+
+                autopilot_lifecycle.mark(conn, market, symbol, bar, opening, closing, broker="PAPER")
             last_close = closing
         if last_close:
             conn.execute("""INSERT INTO paper_trade_observations VALUES (?,?,?) ON CONFLICT(market,symbol)

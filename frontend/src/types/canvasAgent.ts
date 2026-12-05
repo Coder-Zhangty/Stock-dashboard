@@ -39,6 +39,8 @@ export type CanvasAction =
   | { action_type: 'SWITCH_VIEW'; view: CanvasView }
 
 export type AgentChartResponse = {
+  route_notice?: string
+  auto_apply_drawings?: boolean
   message_id: string
   analysis_markdown: string
   evidence: {

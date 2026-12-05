@@ -4,16 +4,17 @@ import { useDeltaWorkspace } from '../hooks/useDeltaWorkspace'
 import { cache, cached, diffAssets, projectAssets } from '../services/workspaceSync'
 import type { AlertNotice } from '../services/alertLinks'
 import { getCloudState, openWorkspaceSocket, putAssets, readCloudDraft, writeCloudDraft } from '../services/cloudWorkspace'
-import type { Delta, VersionedAssets, WorkspaceAssets, WorkspaceState } from '../types/cloudWorkspace'
+import { AI_REMOTE_CHANGE, type Delta, type VersionedAssets, type WorkspaceAssets, type WorkspaceState } from '../types/cloudWorkspace'
 
 type Listener = (delta: Delta) => void
-type Sync = { connected: boolean; error: string | null; assetError: string | null; assetsDirty: boolean }
+type Sync = { connected: boolean; error: string | null; assetError: string | null; assetsDirty: boolean; latency?: number }
 type Cloud = {
   userId: string | null
   state?: WorkspaceState
   assets?: VersionedAssets
   sync: Sync
   reload: () => Promise<void>
+  syncNow: () => Promise<void>
   discardAssetDraft: () => Promise<void>
   editAssets: (mutate: (current: WorkspaceAssets) => WorkspaceAssets) => void
   subscribe: (listener: Listener) => () => void
@@ -26,7 +27,7 @@ type Cloud = {
 const initialSync = { connected: false, error: null, assetError: null, assetsDirty: false }
 const idle = async () => {}
 const CloudContext = createContext<Cloud>({
-  userId: null, sync: initialSync, reload: idle, discardAssetDraft: idle, editAssets: () => {}, subscribe: () => () => {},
+  userId: null, sync: initialSync, reload: idle, syncNow: idle, discardAssetDraft: idle, editAssets: () => {}, subscribe: () => () => {},
   delta: null, noticeCount: 0, dismissNotice: () => {},
 })
 
@@ -49,11 +50,13 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
   const draftKey = `${userId}:assets`
   const recovered = useRef(false)
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (strict = false) => {
     if (!userId) return
     const index = ++loading.current
     try {
+      const started = performance.now()
       const result = await getCloudState()
+      const latency = Math.round(performance.now() - started)
       if (!mounted.current || index !== loading.current) return
       if (!recovered.current) {
         recovered.current = true
@@ -67,7 +70,7 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
       latest.current = result
       setState(result)
       if (result.delta_sync) void cache(`${userId}:workspace`, result).catch(() => {})
-      setSync((previous) => ({ ...previous, error: null }))
+      setSync((previous) => ({ ...previous, error: null, latency }))
     } catch (error) {
       if (!latest.current && !(error instanceof ApiError && (error.status === 401 || error.status === 409))) {
         const saved = await cached<WorkspaceState>(`${userId}:workspace`).catch(() => undefined)
@@ -77,6 +80,7 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
         }
       }
       if (mounted.current && index === loading.current) setSync((previous) => ({ ...previous, error: toErrorMessage(error) }))
+      if (strict) throw error
     }
   }, [userId, draftKey])
 
@@ -124,11 +128,22 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
     function connect() {
       if (stopped || !userId) return
       socket = openWorkspaceSocket(cursor, userId, supportsDelta)
-      socket.onopen = () => { setSync((old) => ({ ...old, connected: true })); presence(); delta.refresh() }
+      socket.onopen = () => {
+        setSync((old) => ({ ...old, connected: true }))
+        window.dispatchEvent(new CustomEvent(AI_REMOTE_CHANGE, { detail: userId }))
+        presence()
+        delta.refresh()
+      }
       socket.onmessage = ({ data }) => {
-        const message = JSON.parse(data) as Delta | AlertNotice | { type: 'SYNC_DELTA_AVAILABLE'; cursor: number }
+        const message = JSON.parse(data) as Delta | AlertNotice | { type: 'SYNC_DELTA_AVAILABLE' | 'AI_PROFILE_SYNCED'; cursor: number }
         if ('type' in message) {
           if (message.type === 'SYNC_DELTA_AVAILABLE') delta.refresh()
+          if (message.type === 'AI_PROFILE_SYNCED') {
+            cursor = Math.max(cursor, message.cursor)
+            startAt.current = cursor
+            window.dispatchEvent(new CustomEvent(AI_REMOTE_CHANGE, { detail: userId }))
+            for (const listener of listeners.current) listener({ cursor, kind: 'ai_profiles', resource: '' })
+          }
           if (message.type === 'ALERT_TRIGGERED' && foreground()) {
             if (!seen.has(message.event_id)) {
               seen.add(message.event_id)
@@ -247,7 +262,10 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
   const synchronized = { ...sync, assetsDirty: sync.assetsDirty || delta.store.outbox.some(({ op }) =>
     ['WATCH_GROUP', 'WATCHLIST', 'PREFERENCES'].includes(op.entity_type)) }
   return <CloudContext.Provider value={{ userId, state, assets: draft ?? projected ?? state?.assets, sync: synchronized,
-    reload, discardAssetDraft, editAssets, subscribe, delta: supportsDelta ? delta : null,
+     reload, syncNow: async () => {
+       if (supportsDelta) await delta.syncNow()
+       await reload(true)
+     }, discardAssetDraft, editAssets, subscribe, delta: supportsDelta ? delta : null,
     notice: notices[0], noticeCount: notices.length, dismissNotice: () => setNotices((current) => current.slice(1))
   }}>{children}</CloudContext.Provider>
 }

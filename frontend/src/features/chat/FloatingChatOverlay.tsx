@@ -11,6 +11,8 @@ import type { ChatAttachment, ChatMessage } from '../../types/chat'
 import type { AuthSession } from '../../types/auth'
 import { useCanvasAgentContext } from '../dashboard/useCanvasAgent'
 import CanvasAgentPanel from './CanvasAgentPanel'
+import { useAutopilotContext } from '../dashboard/useAutopilot'
+import AutopilotPanel from '../chart-autopilot/AutopilotPanel'
 
 const LoginForm = lazy(() => import('./AccountSignIn'))
 const GroundedResearchPanel = lazy(() => import('../knowledge/GroundedResearchPanel'))
@@ -76,11 +78,14 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
   const { t } = useI18n()
   const { isSending, permissions, libraryItems } = ctx
   const canvas = useCanvasAgentContext()
+  const autopilot = useAutopilotContext()
   const canvasAvailable = docked && !!canvas
-  const [mode, setMode] = useState<'canvas' | 'chat' | 'research'>(canvasAvailable ? 'canvas' : 'chat')
+  const [mode, setMode] = useState<'canvas' | 'chat' | 'research' | 'autopilot'>(() => canvasAvailable
+    ? new URLSearchParams(location.search).has('autopilot') ? 'autopilot' : 'canvas' : 'chat')
   const inCanvas = canvasAvailable && mode === 'canvas'
   const inResearch = canvasAvailable && mode === 'research'
-  const inChat = !inCanvas && !inResearch
+  const inAutopilot = canvasAvailable && autopilot?.enabled && mode === 'autopilot'
+  const inChat = !inCanvas && !inResearch && !inAutopilot
 
   const conversation = ctx.currentConversation
   const messages = conversation?.messages.filter((m) => m.role !== 'system') ?? []
@@ -275,7 +280,7 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
               {showConversations ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
             </button>}
             <span className="text-xs font-medium text-[rgb(var(--text))] truncate">
-              {inCanvas ? t('agent.title') : inResearch ? t('knowledge.report') : conversation?.title ?? t('workspace.ai')}
+              {inCanvas ? t('agent.title') : inResearch ? t('knowledge.report') : inAutopilot ? 'Autopilot' : conversation?.title ?? t('workspace.ai')}
             </span>
             {inChat && <ContextIndicator context={ctx.marketContext} />}
           </div>
@@ -290,8 +295,9 @@ function OverlayPanel({ onClose, docked }: { onClose: () => void; docked: boolea
           <button type="button" aria-pressed={inCanvas} onClick={() => setMode('canvas')}>{t('agent.title')}</button>
           <button type="button" aria-pressed={inChat} onClick={() => setMode('chat')}>{t('agent.chat')}</button>
           <button type="button" aria-pressed={inResearch} onClick={() => setMode('research')}>{t('knowledge.report')}</button>
+          {autopilot?.enabled && <button type="button" aria-pressed={inAutopilot} onClick={() => setMode('autopilot')}>Autopilot</button>}
         </div>}
-        {inCanvas ? <CanvasAgentPanel /> : inResearch && canvas ? <Suspense fallback={<p role="status">{t('workspace.loadingChart')}</p>}>
+        {inAutopilot ? <AutopilotPanel model={ctx.activeModel} /> : inCanvas ? <CanvasAgentPanel /> : inResearch && canvas ? <Suspense fallback={<p role="status">{t('workspace.loadingChart')}</p>}>
           <GroundedResearchPanel current={canvas.factInput} model={ctx.activeModel} />
         </Suspense> : <>
 

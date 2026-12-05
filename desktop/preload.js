@@ -38,6 +38,14 @@ if (process.isMainFrame && process.argv.includes(`--trade-app-origin=${location.
   // Open external links in default browser
   openExternal: (url) => ipcRenderer.send('desktop:open-external', url),
   ...(location.protocol === 'https:' ? { account: (action) => ipcRenderer.invoke('desktop:account', action) } : {}),
+  llmVault: (owner, content) => ipcRenderer.invoke('desktop:llm-vault', owner, content),
+  llmRequest: (request) => ipcRenderer.invoke('desktop:llm-request', request),
+  cancelLLM: (id) => ipcRenderer.send('desktop:llm-cancel', id),
+  onLLM: (callback) => {
+    const listener = (_event, value) => callback(value)
+    ipcRenderer.on('desktop:llm-event', listener)
+    return () => ipcRenderer.removeListener('desktop:llm-event', listener)
+  },
 
   // App version
   version: process.argv.find((arg) => arg.startsWith('--trade-app-version='))?.split('=')[1] ?? '',

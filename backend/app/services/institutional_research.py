@@ -17,6 +17,7 @@ from app.services import knowledge_store, market_sentiment, research_center_fina
 from app.services import option_walls, research_center_store as cache
 from app.services.workspace_quota import use_deep_agent
 from app.services.indicator_studio import ModelUnavailable
+from app.services.llm_router import ProviderFailure, UniversalLLMRouter
 from app.services.market_gateway import MarketUnavailable
 
 
@@ -111,7 +112,9 @@ def first_release_eps(rows, cutoff):
 async def answer(user, query, evidence, role, selected=None, *, discussion=None, runtime_spec=None):
     if not evidence:
         return {"status": "no_evidence", "role": role, "citations": []}
-    provider, _, model, runtime = runtime_spec or await asyncio.to_thread(canvas_agent._model, user, selected)
+    provider, _, model, runtime = runtime_spec or await asyncio.to_thread(canvas_agent.routed_model, user, selected, "multi_agent_debate")
+    if isinstance(runtime, UniversalLLMRouter):
+        runtime = UniversalLLMRouter(runtime.primary, runtime.fallback)
     if not runtime or not runtime.api_key or provider == "mock":
         return {"status": "deterministic", "role": role, "citations": [evidence[0]["id"]]}
     prompt = (
@@ -137,7 +140,7 @@ async def answer(user, query, evidence, role, selected=None, *, discussion=None,
         if not set(draft.citations) <= offered or grounded_report._numeric_text(draft.text):
             raise ValueError("Unsupported report assertion")
         return {"status": "model", "role": role, **draft.model_dump()}
-    except (TimeoutError, httpx.HTTPError, ValueError, ValidationError, TypeError, KeyError, AttributeError, ModelUnavailable):
+    except (TimeoutError, httpx.HTTPError, ValueError, ValidationError, TypeError, KeyError, AttributeError, ModelUnavailable, ProviderFailure):
         return {"status": "deterministic", "role": role, "citations": [row["id"] for row in evidence[:3]]}
 
 
@@ -242,7 +245,7 @@ async def committee(user, request):
     runtime = None
     if any(work.values()):
         await asyncio.to_thread(use_deep_agent, user)
-        runtime = await asyncio.to_thread(canvas_agent._model, user, request.model)
+        runtime = await asyncio.to_thread(canvas_agent.routed_model, user, request.model, "multi_agent_debate")
     responses = await asyncio.gather(*(answer(user, request.question, rows, role, runtime_spec=runtime)
                                        for role, rows in work.items()))
     discussed = [row for row in responses if row["status"] == "model"]

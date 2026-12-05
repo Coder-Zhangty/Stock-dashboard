@@ -228,7 +228,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
         setTabs({ ...tabs, items: orderTabs(tabs.items.map((item) =>
           item.id === tab.id ? { ...item, pinned: item.pinned ? undefined : true } : item)) }); break
       case 'detach': flush(); void bridge?.command('detach', { tab: tab.id }); break
-      case 'title': onOpenSettings('window'); break
+      case 'title': onOpenSettings('appearance'); break
       case 'close': close(tab.id); break
       case 'others': closeTabs(tabs.items.filter((item) => item.id !== tab.id && !item.pinned).map(({ id }) => id)); break
       case 'right': closeTabs(tabs.items.slice(tabs.items.indexOf(tab) + 1).filter((item) => !item.pinned).map(({ id }) => id)); break
@@ -247,7 +247,6 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
       if ((key === 'w' || key === 'f4') && !event.shiftKey) { event.preventDefault(); close(tabs.active) }
       if (key === 'u' && !event.shiftKey) { event.preventDefault(); duplicate(current) }
       if (key === 'r' && !event.shiftKey) { event.preventDefault(); reload(tabs.active) }
-      if (key === ',' && !event.shiftKey) { event.preventDefault(); onOpenSettings('appearance') }
       if (key === 'q' && event.shiftKey && bridge) { event.preventDefault(); flush(); void bridge.command('quit') }
       if (key === 'tab' || key === 'pagedown' || key === 'pageup') {
         event.preventDefault(); step(event.shiftKey || key === 'pageup' ? -1 : 1, true)
@@ -419,7 +418,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
             <Ellipsis size={19} />
           </summary>
           <div className="desktop-menu-items">
-            <button type="button" onClick={() => run(() => onOpenSettings('appearance'))}><Settings size={16} />{t('terminal.settings')}<kbd>{mod} + ,</kbd></button>
+             <button type="button" onClick={() => run(() => onOpenSettings('appearance'))}><Settings size={16} />{t('terminal.settings')}</button>
             <button type="button" onClick={() => run(() => addPage())} disabled={tabs.items.length >= MAX_TABS}>
               <Plus size={16} />{t('desktop.newTab')}<kbd>{mod} + T</kbd></button>
             <button type="button" onClick={() => run(newWindow)}><PanelsTopLeft size={16} />{t('desktop.newWindow')}<kbd>{mod} + N</kbd></button>

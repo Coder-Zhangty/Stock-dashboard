@@ -9,6 +9,7 @@ const { setTimeout: delay } = require('node:timers/promises')
 const { pathToFileURL } = require('node:url')
 const { Workbench, inBounds } = require('./workbench')
 const { DesktopAccount } = require('./account')
+const { installLLMHandlers } = require('./llm-vault')
 
 const cloud = app.isPackaged
 if (cloud) app.commandLine.appendSwitch('ssl-version-min', 'tls1.3')
@@ -422,6 +423,7 @@ function registerDesktopIpc() {
     const id = desktopWindow(event)
     if (id) notify(...workbench.save(id, revision, state))
   })
+  installLLMHandlers(ipcMain, desktopWindow, safeStorage, app.getPath('userData'))
   ipcMain.handle('desktop:window-command', (event, action, args) => {
     const id = desktopWindow(event)
     if (!id || quitting) return false

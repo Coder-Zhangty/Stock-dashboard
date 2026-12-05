@@ -107,8 +107,14 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
     foreground = False
     sync_cursor = -1
     sent = set()
+    from app.services.llm_profiles import subscribe
+
+    ai_subscription = subscribe(user.id)
+    ai_changed = ai_subscription.__enter__()
+    receive = asyncio.create_task(socket.receive())
     try:
         while True:
+            ai_changed.clear()
             if not await asyncio.to_thread(access_user, socket, token):
                 await socket.close(code=4401)
                 break
@@ -126,13 +132,25 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
                             sent.add(item["event_id"])
             deltas = await asyncio.to_thread(cloud.changes, user.id, after)
             for item in deltas:
-                await socket.send_text(item.model_dump_json())
+                if item.kind == "ai_profiles":
+                    await socket.send_json({"type": "AI_PROFILE_SYNCED", "cursor": item.cursor})
+                else:
+                    await socket.send_text(item.model_dump_json())
                 after = item.cursor
             if len(deltas) < 100:
                 try:
-                    message = await asyncio.wait_for(socket.receive(), timeout=1.25)
+                    wake = asyncio.create_task(ai_changed.wait())
+                    try:
+                        done, _ = await asyncio.wait({receive, wake}, timeout=1.25, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        wake.cancel()
+                        await asyncio.gather(wake, return_exceptions=True)
+                    if receive not in done:
+                        continue
+                    message = receive.result()
                     if message["type"] == "websocket.disconnect":
                         break
+                    receive = asyncio.create_task(socket.receive())
                     raw = message.get("text")
                     if not delta or not raw or len(raw) > 1024:
                         continue
@@ -158,5 +176,8 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
     except (WebSocketDisconnect, OSError):
         pass
     finally:
+        ai_subscription.__exit__(None, None, None)
+        receive.cancel()
+        await asyncio.gather(receive, return_exceptions=True)
         if delta:
             await asyncio.to_thread(alert_routing.close, connection_id)

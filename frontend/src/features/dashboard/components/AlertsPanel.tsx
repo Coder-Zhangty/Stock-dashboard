@@ -56,6 +56,7 @@ export default function AlertsPanel({ symbol, timeframe, engine, generated, pref
   const [name, setName] = useState('')
   const [message, setMessage] = useState('')
   const [webhook, setWebhook] = useState('')
+  const [accountWebhook, setAccountWebhook] = useState(false)
   const [secret, setSecret] = useState('')
   const [ruleIdToDelete, setRuleIdToDelete] = useState('')
   const [rules, setRules] = useState<AlertRecord[]>([])
@@ -138,7 +139,8 @@ export default function AlertsPanel({ symbol, timeframe, engine, generated, pref
       const result = await requestJson<AlertRecord & { webhook_secret: string | null }>(API, {
         method: 'POST', headers: STUDIO_HEADERS, body: JSON.stringify({
           market: symbol.market, symbol: symbol.code, timeframe, condition,
-          name: name.trim(), message: message.trim(), webhook_url: webhook.trim() || null,
+          name: name.trim(), message: message.trim(), webhook_url: accountWebhook ? null : webhook.trim() || null,
+          use_account_webhook: accountWebhook,
         }),
       })
       setRules((old) => [result, ...old])
@@ -188,8 +190,10 @@ export default function AlertsPanel({ symbol, timeframe, engine, generated, pref
         </> : <p>{t('alerts.noSignal')}</p>)}
       <label className="studio-field">{t('alerts.message')}
         <input value={message} maxLength={500} placeholder="{symbol} {timeframe} {close}" onChange={(e) => setMessage(e.target.value)} /></label>
-      <label className="studio-field">{t('alerts.webhook')}
-        <input type="url" value={webhook} maxLength={1800} placeholder="https://" onChange={(e) => setWebhook(e.target.value)} /></label>
+       <label className="studio-field">{t('alerts.webhook')}
+         <input type="url" disabled={accountWebhook} value={webhook} maxLength={1800} placeholder="https://" onChange={(e) => setWebhook(e.target.value)} /></label>
+       <label><input type="checkbox" checked={accountWebhook} onChange={(event) => setAccountWebhook(event.target.checked)} />{' '}
+         {locale.startsWith('zh') ? '使用账户设置中的默认 Webhook' : 'Use my account’s default webhook'}</label>
       <button className="workspace-tool studio-primary" type="submit" disabled={busy || !name.trim()
         || kind === 'drawing' && !line || kind === 'indicator' && !indicator}>
         <BellPlus size={14} />{t('alerts.create')}</button>

@@ -9,9 +9,11 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
   const [error, setError] = useState('')
   const channel = useRef<BroadcastChannel | null>(null)
   const wake = useRef(ignore)
+  const force = useRef<(() => Promise<void>) | undefined>(undefined)
   const active = useRef(false)
   const notify = useCallback((kind: 'queued' | 'updated') => channel.current?.postMessage(kind), [])
   const refresh = useCallback(() => wake.current(), [])
+  const syncNow = useCallback(() => force.current?.() ?? Promise.resolve(), [])
 
   useEffect(() => {
     if (!owner || !enabled) return
@@ -19,33 +21,32 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
     const controller = new AbortController()
     const { signal } = controller
     let timer = 0
-    let busy = false
-    let again = false
+    let flight: Promise<void> | undefined
     const read = () => readSync(owner).then((value) => { if (!signal.aborted) setStore(value) })
       .catch((cause: unknown) => { if (!signal.aborted) setError(toErrorMessage(cause)) })
-    async function run() {
-      if (!navigator.onLine || signal.aborted) return
-      if (busy) { again = true; return }
-      busy = true
-      try {
-        await drain(owner!, signal)
+    function run() {
+      if (!navigator.onLine || signal.aborted) return Promise.reject(new Error('Cloud sync is offline.'))
+      flight ??= drain(owner!, signal).then(() => {
         if (!signal.aborted) setError('')
-      } catch (cause) {
+      }).catch((cause: unknown) => {
         if (!signal.aborted) setError(toErrorMessage(cause))
-      } finally {
-        busy = false
-        if (!signal.aborted) {
-          void read()
-          notify('updated')
-          if (again) { again = false; schedule() }
-        }
-      }
+        throw cause
+      }).finally(async () => {
+        if (!signal.aborted) { await read(); notify('updated') }
+        flight = undefined
+      })
+      return flight
     }
     function schedule() {
       clearTimeout(timer)
-      timer = window.setTimeout(() => void run(), 800)
+      timer = window.setTimeout(() => void run().catch(() => {}), 800)
     }
     wake.current = schedule
+    force.current = async () => {
+      clearTimeout(timer)
+      if (flight) await flight.catch(() => {})
+      await run()
+    }
     if (typeof BroadcastChannel !== 'undefined') {
       channel.current = new BroadcastChannel(`trade-dashboard-sync:${owner}`)
       channel.current.onmessage = ({ data }) => {
@@ -56,10 +57,11 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
     window.addEventListener('online', schedule)
     const poll = window.setInterval(schedule, 15_000)
     void read()
-    void run()
+    void run().catch(() => {})
     return () => {
       active.current = false
       wake.current = ignore
+      force.current = undefined
       controller.abort()
       clearTimeout(timer)
       clearInterval(poll)
@@ -92,6 +94,6 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
   }), [update])
 
   const entities = useMemo(() => visibleEntities(store), [store])
-  return useMemo(() => ({ enabled, store, entities, enqueue, resolve, refresh, error }),
-    [enabled, store, entities, enqueue, resolve, refresh, error])
+  return useMemo(() => ({ enabled, store, entities, enqueue, resolve, refresh, syncNow, error }),
+    [enabled, store, entities, enqueue, resolve, refresh, syncNow, error])
 }

@@ -87,6 +87,10 @@ def sign_in(request: Request, response: Response, row, native: NativeDevice | No
     platform = native.platform if native else "WEB"
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute("SELECT status,deleted_at,security_revision FROM users WHERE id=?", (row["id"],)).fetchone()
+        if (not current or current["status"] != "active" or current["deleted_at"] is not None
+                or current["security_revision"] != row["security_revision"]):
+            raise HTTPException(401, "Account security changed. Sign in again.")
         conn.execute("UPDATE user_sessions SET revoked_at=? WHERE user_id=? AND platform=? AND installation_id=? AND revoked_at IS NULL",
                      (stamp.isoformat(), row["id"], platform, installation))
         conn.execute(

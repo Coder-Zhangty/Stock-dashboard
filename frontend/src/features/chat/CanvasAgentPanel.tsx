@@ -3,6 +3,7 @@ import { Activity, ArrowUp, Bot, RotateCcw, RotateCw, Square } from 'lucide-reac
 import { AssistantMarkdown } from '../../components/chat/MessageBubble'
 import { useChatContext } from '../../contexts/ChatContext'
 import { useI18n } from '../../i18n/I18nProvider'
+import { routedChoice, useAIProviderStore } from '../../services/aiProviderStore'
 import type { CanvasAction } from '../../types/canvasAgent'
 import type { PlotValue } from '../../types/indicator'
 import { useCanvasAgentContext } from '../dashboard/useCanvasAgent'
@@ -16,13 +17,16 @@ function reading(value: PlotValue, no: string, yes: string) {
 
 export default function CanvasAgentPanel() {
   const agent = useCanvasAgentContext()
-  const { modelGroups, activeModel } = useChatContext()
+  const { modelGroups, activeModel, userId } = useChatContext()
+  const { state: { preferences, profiles } } = useAIProviderStore(userId ?? '')
+  const route = routedChoice(preferences, 'chart_agent')
+  const routedProfile = profiles.find((profile) => profile.profileId === route?.profileId)
   const { locale, t } = useI18n()
   const [model, setModel] = useState<string>()
   const [expandedEvidence, setExpandedEvidence] = useState<string>()
   const list = useRef<HTMLDivElement>(null)
   const previousCount = useRef(0)
-  const selected = model === '' ? undefined : model ?? activeModel
+  const selected = route?.model ?? (model === '' ? undefined : model ?? activeModel)
   const models = modelGroups.map(({ providerLabel, providerId, models: items }) => ({
     providerLabel, providerId, items: items.filter((item) => !item.type || item.type === 'chat' || item.type === 'vision'),
   })).filter(({ items }) => items.length > 0)
@@ -52,6 +56,7 @@ export default function CanvasAgentPanel() {
 
   return <section className="canvas-agent" aria-label={t('agent.title')}>
     <div className="canvas-agent-toolbar">
+      {route ? <small className="canvas-agent-target">{routedProfile?.profileName} · {route.model}</small> :
       <label><span>{t('agent.model')}</span><select aria-label={t('agent.model')}
         value={models.some(({ items }) => items.some((item) => item.id === selected)) ? selected : ''}
         onChange={(event) => setModel(event.target.value)}>
@@ -59,7 +64,7 @@ export default function CanvasAgentPanel() {
         {models.map(({ providerId, providerLabel, items }) => <optgroup key={providerId} label={providerLabel}>
           {items.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </optgroup>)}
-      </select></label>
+      </select></label>}
       <button type="button" className="workspace-tool" disabled={agent.busy} onClick={() => submit(t('agent.diagnosePrompt'), true)}>
         <Activity size={15} />{t('agent.diagnose')}
       </button>
@@ -74,6 +79,7 @@ export default function CanvasAgentPanel() {
         <p className="canvas-agent-question">{prompt}</p>
         <small className="canvas-agent-target">#{context.pane + 1} · {context.market}:{context.symbol} · {context.timeframe}</small>
         {reply ? <div className="canvas-agent-answer">
+          {reply.route_notice && <small className="canvas-agent-target">{t('agent.routeFallback')}: {reply.route_notice}</small>}
           <AssistantMarkdown content={reply.analysis_markdown} />
           <details className="canvas-agent-evidence" open={expandedEvidence === id}
             onToggle={(event) => {

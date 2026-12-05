@@ -10,8 +10,9 @@ interface SessionUserDto {
 }
 
 interface AuthResponseDto {
-  user: SessionUserDto
+  user: SessionUserDto | null
   access_token?: string
+  totp_required?: boolean
 }
 
 interface AuthStatusDto {
@@ -35,6 +36,15 @@ const toSession = (user: SessionUserDto): AuthSession => {
     mfaEnabled: false,
     tier: user.tier,
   }
+}
+
+export class AuthenticatorRequired extends Error {}
+
+function completeSignIn(response: AuthResponseDto) {
+  if (response.totp_required) throw new AuthenticatorRequired()
+  if (!response.user) throw new Error('The account could not be loaded.')
+  acceptAccessToken(response.access_token)
+  return toSession(response.user)
 }
 
 export const readStoredToken = () => null
@@ -74,8 +84,7 @@ async function protectedPost<T>(path: string, payload: object) {
 
 export const login = async (input: { email: string; password: string }) => {
   const response = await protectedPost<AuthResponseDto>('/api/auth/login', input)
-  acceptAccessToken(response.access_token)
-  return toSession(response.user)
+  return completeSignIn(response)
 }
 
 export const register = async (input: {
@@ -86,8 +95,7 @@ export const register = async (input: {
   code?: string
 }) => {
   const response = await protectedPost<AuthResponseDto>('/api/auth/register', input)
-  acceptAccessToken(response.access_token)
-  return toSession(response.user)
+  return completeSignIn(response)
 }
 
 export async function passwordAppearedInBreach(password: string) {
@@ -139,8 +147,31 @@ export async function confirmSignInCode(channel: CodeChannel, target: string, co
   const result = await requestJson<AuthResponseDto>('/api/auth/code/verify', {
     method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ channel, target, code, link }),
   })
-  if (!link) acceptAccessToken(result.access_token)
+  if (!link) return completeSignIn(result)
+  if (!result.user) throw new Error('The account could not be loaded.')
   return toSession(result.user)
+}
+
+export const finishAuthenticatorLogin = async (code: string) =>
+  completeSignIn(await authWrite<AuthResponseDto>('totp/login', 'POST', { code }))
+
+function authWrite<T>(path: string, method: string, data: object) {
+  return requestJson<T>(`/api/auth/${path}`, { method, headers: WORKSPACE_HEADERS, body: JSON.stringify(data) })
+}
+
+export type SecuritySettings = { has_password: boolean; password_changed_at: string | null; phone_hint: string | null;
+  totp_enabled: boolean; passkey_count: number; usage: Record<'alerts' | 'analysis' | 'layouts', [number, number]> }
+export const securitySettings = () => requestJson<SecuritySettings>('/api/auth/security-settings', { cache: 'no-store' })
+export const changePassword = (current_password: string, new_password: string, totp: string) =>
+  authWrite<void>('password', 'PUT', { current_password, new_password, totp })
+export const configureAuthenticator = (code: string, enable: boolean) =>
+  authWrite<void>(enable ? 'totp' : 'totp/disable', enable ? 'PUT' : 'POST', { code })
+export async function setupAuthenticator(password?: string) {
+  if (password) return authWrite<{ secret: string; uri: string }>('totp/setup', 'POST', { password })
+  const result = await authWrite<{ challenge: string; options: PublicKeyCredentialRequestOptionsJSON }>('totp/options', 'POST', {})
+  const credential = await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(result.options) })
+  if (!(credential instanceof PublicKeyCredential)) throw new Error('Passkey verification was cancelled.')
+  return authWrite<{ secret: string; uri: string }>('totp/setup', 'POST', { challenge: result.challenge, credential: credential.toJSON() })
 }
 
 export async function startOAuth(provider: SignInProvider, link = false) {
@@ -153,7 +184,14 @@ export async function startOAuth(provider: SignInProvider, link = false) {
 
 export type AuthDevice = { id: string; user_agent: string | null; created_at: string; expires_at: string; last_seen_at: string | null; current: boolean
   platform: 'WEB' | 'DESKTOP' | 'IOS' | 'ANDROID'; device_name: string | null; ip_address: string | null; ip_region: string | null }
-export const fetchDevices = () => requestJson<AuthDevice[]>('/api/auth/devices', { cache: 'no-store' })
+export async function fetchDevices() {
+  const devices = new Map<string, AuthDevice>()
+  for (let offset = 0; ; offset += 50) {
+    const page = await requestJson<AuthDevice[]>(`/api/auth/devices?offset=${offset}`, { cache: 'no-store' })
+    for (const row of page) devices.set(row.id, row)
+    if (page.length < 50) return [...devices.values()]
+  }
+}
 export const revokeDevice = (id: string) => requestJson(`/api/auth/devices/${id}`, { method: 'DELETE', headers: WORKSPACE_HEADERS })
 export const authorizeDevice = (user_code: string) => requestJson('/api/auth/device-authorize',
   { method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ user_code }) })
@@ -177,6 +215,5 @@ export async function usePasskey(mode: 'register' | 'login') {
   const result = await requestJson<AuthResponseDto | undefined>(path, {
     method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ credential: credential.toJSON() }),
   })
-  if (mode === 'login') acceptAccessToken(result?.access_token)
-  return result ? toSession(result.user) : undefined
+  return result ? completeSignIn(result) : undefined
 }

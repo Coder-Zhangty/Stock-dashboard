@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ApiError, requestJson, toErrorMessage } from '../../services/api'
 import type { WorkspaceSymbol } from '../dashboard/workspacePreferences'
+import { viewForFutu } from '../dashboard/futuSymbols'
 
 export const RESEARCH_API = '/api/v1/research-center'
 export const INSTITUTIONAL_API = '/api/v1/institutional'
@@ -58,6 +59,12 @@ export const isTarget = (symbol: WorkspaceSymbol): symbol is WorkspaceSymbol & T
   !symbol.expression && (symbol.market === 'CN' || symbol.market === 'US' || symbol.market === 'HK') && !symbol.code.startsWith('^')
 export const isStockTarget = (symbol: WorkspaceSymbol, kind?: string): symbol is WorkspaceSymbol & Target =>
   isTarget(symbol) && (!kind || kind === 'STOCK')
+export function f10Target(symbol: WorkspaceSymbol, kind?: string): Target | undefined {
+  if (isStockTarget(symbol, kind)) return symbol
+  if (symbol.market !== 'FUTU' || symbol.expression || kind !== 'STOCK') return undefined
+  const mapped = viewForFutu({ code: symbol.code, sec_type: kind })
+  return isStockTarget(mapped, kind) ? mapped : undefined
+}
 export const INSTRUMENT = (symbol: Target) => `${RESEARCH_API}/instruments/${symbol.market}/${encodeURIComponent(symbol.code)}`
 
 export function useResource<T>(url: string | null, revision = 0) {

@@ -2,6 +2,7 @@ import { Activity, Bell, BookOpen, Bot, ChartNoAxesCombined, ChevronRight, ListF
 import { useState } from 'react'
 import { useI18n } from '../../i18n/I18nProvider'
 import { useWatchlist } from '../../hooks/useMarket'
+import { defaultPeriod } from '../../components/settings/terminalPreferences'
 import { chartPeriodLabel } from '../dashboard/chartPeriods'
 import type { WorkspaceSymbol } from '../dashboard/workspacePreferences'
 import SymbolPicker from '../dashboard/components/SymbolPicker'
@@ -44,7 +45,7 @@ export default function DesktopHome({ recent, period, openPrimary, open }: {
         </button>
       </header>
       <div className="desktop-layouts">
-        <button className="desktop-layout-new" type="button" onClick={() => open({ ...chart, period: 'daily' })}>
+        <button className="desktop-layout-new" type="button" onClick={() => open({ ...chart, period: defaultPeriod(recent) })}>
           <Plus size={21} />{t('desktop.createLayout')}
         </button>
         <button className="desktop-layout-recent" type="button" onClick={openPrimary}>
@@ -67,6 +68,6 @@ export default function DesktopHome({ recent, period, openPrimary, open }: {
       </div>
     </section>
     {searching && <SymbolPicker symbol={recent} watchlist={watchlist} onClose={() => setSearching(false)}
-      onSelect={(stock) => open({ view: 'chart', stock, period: 'daily' })} />}
+       onSelect={(stock) => open({ view: 'chart', stock, period: defaultPeriod(stock) })} />}
   </div>
 }

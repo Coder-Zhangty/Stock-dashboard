@@ -11,7 +11,7 @@ Source = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,31}$")]
 Scope = Annotated[str, Field(pattern=r"^(?:US|CN|HK|CRYPTO)(?::[A-Z0-9][A-Z0-9.-]{0,20})?$")]
 Dataset = Literal["segments", "ownership", "pledges", "lockups", "consensus", "ratings", "classifications",
                   "etf_flows", "convertibles", "option_sweeps", "dragon_tiger", "positioning", "sentiment_factors",
-                  "social", "financial_extras"]
+                  "social", "financial_extras", "earnings_schedule"]
 
 
 class Evidence(Contract):
@@ -48,6 +48,9 @@ class Record(Evidence):
                 raise ValueError(f"{key} must be a fraction")
         if self.dataset == "sentiment_factors" and (self.period is None or set(self.numbers) != {"value"}):
             raise ValueError("Factors require one raw value and an observation date")
+        if self.dataset == "earnings_schedule" and (self.event_date is None or self.labels.get("status") not in
+                {"confirmed", "rescheduled", "cancelled"}):
+            raise ValueError("An earnings schedule requires an event date and confirmed status")
         if self.dataset == "social":
             probabilities = {"prob_positive", "prob_neutral", "prob_negative"}
             if probabilities - self.numbers.keys() or abs(sum(self.numbers[key] for key in probabilities) - 1) > Decimal("0.001"):

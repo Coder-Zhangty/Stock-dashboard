@@ -110,25 +110,34 @@ export const useChat = ({ session }: UseChatOptions) => {
       const localConversations = loadConversations(session.userId)
         .map(withoutSystemMessages)
         .filter((conversation) => conversation.messages.length > 0)
+      const deviceConversations = new Map(localConversations.filter(({ messages }) =>
+        messages.some((message) => message.usage?.deviceOnly)).map((conversation) => [conversation.id, conversation]))
+      const pendingMigration = localConversations.filter(({ id, remoteId }) => !remoteId && !deviceConversations.has(id))
       const shouldImport =
         !hasImportedLocalConversations(session.userId) &&
-        localConversations.some((conversation) => !conversation.remoteId)
+        pendingMigration.length > 0
 
       try {
         if (shouldImport) {
-          await importLocalConversationsRemote(
-            localConversations.filter((conversation) => !conversation.remoteId),
-          )
+          await importLocalConversationsRemote(pendingMigration)
           markLocalConversationsImported(session.userId)
         }
-        const remoteConversations = sortConversations(await fetchAccountConversations())
+        const remoteConversations = await fetchAccountConversations()
+        const hydrated = sortConversations([
+          ...remoteConversations.map((remote) => {
+            const local = deviceConversations.get(remote.id)
+            deviceConversations.delete(remote.id)
+            return local && new Date(local.updatedAt) >= new Date(remote.updatedAt) ? local : remote
+          }),
+          ...deviceConversations.values(),
+        ])
         if (cancelled) return
-        if (remoteConversations.length > 0) {
-          setConversations(remoteConversations)
+        if (hydrated.length > 0) {
+          setConversations(hydrated)
           setCurrentConversationId((currentId) =>
-            remoteConversations.some((conversation) => conversation.id === currentId)
+            hydrated.some((conversation) => conversation.id === currentId)
               ? currentId
-              : remoteConversations[0].id,
+              : hydrated[0].id,
           )
           return
         }
@@ -383,6 +392,7 @@ export const useChat = ({ session }: UseChatOptions) => {
 
     try {
       await streamChat({
+        owner: session?.userId,
         messages: requestMessages,
         conversationId: currentConversation.remoteId ?? currentConversation.id,
         model: selectedModelId,

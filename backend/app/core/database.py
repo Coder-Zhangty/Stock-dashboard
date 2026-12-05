@@ -179,6 +179,98 @@ def init_db() -> None:
                 closed_at INTEGER NOT NULL,
                 PRIMARY KEY (market,symbol)
             );
+            CREATE TABLE IF NOT EXISTS autopilot_workspace_transactions (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                workspace_id TEXT, broker TEXT NOT NULL, status TEXT NOT NULL,
+                predecessor TEXT, expected_layout_version INTEGER, applied_layout_version INTEGER,
+                payload_json TEXT NOT NULL, before_json TEXT, created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_autopilot_tx_owner ON autopilot_workspace_transactions(user_id,workspace_id,status);
+            CREATE TABLE IF NOT EXISTS staged_draft_orders (
+                draft_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                transaction_id TEXT REFERENCES autopilot_workspace_transactions(id) ON DELETE CASCADE,
+                status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL,
+                payload_json TEXT NOT NULL, order_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_autopilot_drafts_owner ON staged_draft_orders(user_id,status,expires_at);
+            CREATE TABLE IF NOT EXISTS autopilot_confirmations (
+                token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL, resource TEXT NOT NULL, revision INTEGER NOT NULL, expires_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_rules (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                draft_id TEXT NOT NULL UNIQUE REFERENCES staged_draft_orders(draft_id) ON DELETE CASCADE,
+                market TEXT NOT NULL, symbol TEXT NOT NULL, spec_json TEXT NOT NULL, signature TEXT NOT NULL,
+                armed_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_bar INTEGER NOT NULL,
+                status TEXT NOT NULL, last_error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_autopilot_rules_active ON autopilot_rules(status,market,symbol);
+            CREATE TABLE IF NOT EXISTS paper_autopilot_days (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day TEXT NOT NULL,
+                currency TEXT NOT NULL, opening_equity REAL NOT NULL, opening_unrealized REAL NOT NULL,
+                realized REAL NOT NULL DEFAULT 0, last_loss_at INTEGER, tripped_at INTEGER,
+                PRIMARY KEY (user_id,day,currency)
+            );
+            CREATE TABLE IF NOT EXISTS paper_autopilot_limits (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, loss_limit REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_notices (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, broker TEXT NOT NULL,
+                trade_day TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (user_id,broker,trade_day)
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_notice_delivery (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, broker TEXT NOT NULL, trade_day TEXT NOT NULL,
+                next_at INTEGER NOT NULL, lease TEXT, attempts INTEGER NOT NULL DEFAULT 0, delivered_json TEXT NOT NULL DEFAULT '[]',
+                done INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY(user_id,broker,trade_day) REFERENCES autopilot_notices(user_id,broker,trade_day) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_event_outbox (
+                id TEXT PRIMARY KEY, payload TEXT NOT NULL, occurred_at INTEGER NOT NULL, sent_at INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_autopilot_event_unsent ON autopilot_event_outbox(sent_at,occurred_at);
+            CREATE TABLE IF NOT EXISTS autopilot_event_receipts (
+                event_id TEXT PRIMARY KEY, processed_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_event_cooldowns (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, topic TEXT NOT NULL, scope TEXT NOT NULL,
+                occurred_at INTEGER NOT NULL, severity INTEGER NOT NULL, price REAL,
+                PRIMARY KEY(user_id,topic,scope)
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_intelligence (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                event_id TEXT NOT NULL, kind TEXT NOT NULL, severity INTEGER NOT NULL, occurred_at INTEGER NOT NULL,
+                payload_json TEXT NOT NULL, push_next_at INTEGER, push_lease TEXT, push_attempts INTEGER NOT NULL DEFAULT 0,
+                delivered_json TEXT NOT NULL DEFAULT '[]',
+                UNIQUE(user_id,event_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_autopilot_intel_owner ON autopilot_intelligence(user_id,occurred_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_autopilot_intel_push ON autopilot_intelligence(push_next_at) WHERE push_next_at IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS autopilot_position_lifecycle (
+                position_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                broker TEXT NOT NULL, market TEXT NOT NULL, symbol TEXT NOT NULL, direction INTEGER NOT NULL,
+                quantity REAL NOT NULL, basis REAL NOT NULL, opened_at INTEGER NOT NULL, closed_at INTEGER,
+                opening_value REAL NOT NULL, realized REAL NOT NULL DEFAULT 0, mfe REAL, mae REAL,
+                entry_json TEXT NOT NULL, exit_json TEXT, archive_json TEXT, archive_version INTEGER NOT NULL DEFAULT 0,
+                last_evaluated_at INTEGER, status TEXT NOT NULL DEFAULT 'ACTIVE'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_autopilot_position_open
+                ON autopilot_position_lifecycle(user_id,broker,market,symbol) WHERE closed_at IS NULL;
+            CREATE INDEX IF NOT EXISTS idx_autopilot_position_journal ON autopilot_position_lifecycle(user_id,closed_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_autopilot_position_monitor ON autopilot_position_lifecycle(market,symbol,broker) WHERE closed_at IS NULL;
+            CREATE TABLE IF NOT EXISTS autopilot_observed_fills (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, broker TEXT NOT NULL,
+                order_id TEXT NOT NULL, total_qty REAL NOT NULL, total_value REAL NOT NULL,
+                PRIMARY KEY(user_id,broker,order_id)
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_fill_receipts (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, broker TEXT NOT NULL,
+                execution_id TEXT NOT NULL, occurred_at INTEGER NOT NULL, PRIMARY KEY(user_id,broker,execution_id)
+            );
+            CREATE TABLE IF NOT EXISTS autopilot_local_bias_controls (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, control TEXT NOT NULL,
+                PRIMARY KEY(user_id,control)
+            );
 
             CREATE TABLE IF NOT EXISTS stock_list (
                 code TEXT PRIMARY KEY,
@@ -471,6 +563,26 @@ def init_db() -> None:
                 public_key BLOB NOT NULL, sign_count INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_passkeys_user ON auth_passkeys(user_id);
+            CREATE TABLE IF NOT EXISTS auth_totp (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                secret_enc TEXT NOT NULL, last_step INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_totp_setup (
+                session_id TEXT PRIMARY KEY REFERENCES user_sessions(id) ON DELETE CASCADE,
+                secret_enc TEXT NOT NULL, expires INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_totp_login (
+                digest TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires INTEGER NOT NULL, password_hash TEXT
+            );
+            CREATE TABLE IF NOT EXISTS terminal_connections (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                finnhub_enc TEXT, webhook_enc TEXT
+            );
+            CREATE TABLE IF NOT EXISTS terminal_model_keys (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL, model TEXT NOT NULL, key_enc TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS auth_passkey_challenges (
                 id TEXT PRIMARY KEY, challenge BLOB NOT NULL, purpose TEXT NOT NULL,
                 session_id TEXT REFERENCES user_sessions(id) ON DELETE CASCADE, expires INTEGER NOT NULL
@@ -993,6 +1105,9 @@ def init_db() -> None:
         _ensure_column(conn, "user_sessions", "push_channel", "TEXT")
         _ensure_column(conn, "user_sessions", "push_token_enc", "TEXT")
         _ensure_column(conn, "auth_oauth_states", "session_id", "TEXT")
+        _ensure_column(conn, "users", "password_changed_at", "TEXT")
+        _ensure_column(conn, "users", "phone_hint", "TEXT")
+        _ensure_column(conn, "users", "security_revision", "INTEGER NOT NULL DEFAULT 0")
         legacy_sessions = conn.execute(
             "SELECT id,refresh_token_hash FROM user_sessions WHERE rotation=0 AND length(refresh_token_hash)=43",
         ).fetchall()

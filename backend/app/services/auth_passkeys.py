@@ -94,3 +94,46 @@ def finish(request, key, credential, user=None):
         return account
     except (WebAuthnException, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(401, "Passkey verification failed.") from exc
+
+
+def begin_step_up(request, user, *, purpose="autopilot_stepup"):
+    _, rp_id = _relying_party(request)
+    if not user.session_id:
+        raise HTTPException(403, "A verified device session is required.")
+    with get_db() as conn:
+        credentials = conn.execute("SELECT credential_id FROM auth_passkeys WHERE user_id=?", (user.id,)).fetchall()
+        if not credentials:
+            raise HTTPException(403, "Register a passkey before using passkey verification.")
+        key = token_urlsafe(32)
+        options = generate_authentication_options(rp_id=rp_id, user_verification=UserVerificationRequirement.REQUIRED,
+            allow_credentials=[PublicKeyCredentialDescriptor(id=row[0]) for row in credentials])
+        now = int(time())
+        conn.execute("DELETE FROM auth_passkey_challenges WHERE expires<=?", (now,))
+        conn.execute("INSERT INTO auth_passkey_challenges VALUES(?,?,?,?,?)",
+                     (key, options.challenge, purpose, user.session_id, now + 120))
+    return key, json.loads(options_to_json(options))
+
+
+def finish_step_up(request, user, key, credential, *, purpose="autopilot_stepup"):
+    expected_origin, rp_id = _relying_party(request)
+    with get_db() as conn:
+        row = conn.execute("""DELETE FROM auth_passkey_challenges
+            WHERE id=? AND purpose=? AND session_id=? AND expires>? RETURNING challenge
+        """, (key, purpose, user.session_id, int(time()))).fetchone()
+    if not row:
+        raise HTTPException(400, "Step-up challenge expired or was already used.")
+    try:
+        assertion = parse_authentication_credential_json(credential)
+        with get_db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            account = conn.execute("SELECT public_key,sign_count FROM auth_passkeys WHERE user_id=? AND credential_id=?",
+                                   (user.id, assertion.raw_id)).fetchone()
+            if not account or assertion.response.user_handle not in {None, user.id.encode()}:
+                raise HTTPException(403, "Passkey is not bound to this account.")
+            result = verify_authentication_response(credential=assertion, credential_public_key=account["public_key"],
+                credential_current_sign_count=account["sign_count"], expected_challenge=row["challenge"],
+                expected_origin=expected_origin, expected_rp_id=rp_id, require_user_verification=True)
+            conn.execute("UPDATE auth_passkeys SET sign_count=? WHERE user_id=? AND credential_id=?",
+                         (result.new_sign_count, user.id, assertion.raw_id))
+    except (WebAuthnException, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(403, "Passkey verification failed.") from exc

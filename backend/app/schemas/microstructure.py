@@ -46,6 +46,7 @@ class OptionWall(BaseModel):
     put_wall: FiniteFloat | None
     zero_gamma: FiniteFloat | None
     max_pain: FiniteFloat
+    atm_iv: FiniteFloat | None = None
     net_gex: FiniteFloat
     strikes: list[StrikeExposure]
 
@@ -64,6 +65,7 @@ class AnalogsRequest(ChartContext):
     top_k: int = Field(default=20, ge=3, le=30)
     as_of: int | None = Field(default=None, ge=0, le=4_102_444_800_000)
     adjustment: Adjustment | None = None
+    history_years: int | None = Field(default=None, ge=1, le=10)
 
 
 class AnalogMatch(BaseModel):
@@ -99,6 +101,8 @@ class PatternMatching(BaseModel):
     projection_cone: list[ConePoint]
     horizons: list[AnalogHorizon]
     matches: list[AnalogMatch]
+    earliest_sample: int | None = None
+    requested_history_years: int | None = None
 
 
 class ReviewRequest(ChartContext):

@@ -8,9 +8,12 @@ import type {
 } from '../types/chat'
 import { readStoredToken } from './auth'
 import { requestJson, streamSse } from './api'
+import { deviceRoute } from './aiProviderStore'
+import { directText, ProxyBackup } from './llmDirect'
 
 interface StreamChatOptions {
   messages: ChatRequestMessage[]
+  owner?: string
   conversationId?: string
   model?: string
   mode?: string
@@ -24,6 +27,7 @@ interface StreamChatOptions {
 
 export const streamChat = async ({
   messages,
+  owner,
   conversationId,
   model,
   mode,
@@ -34,6 +38,29 @@ export const streamChat = async ({
   onDone,
   onError,
 }: StreamChatOptions) => {
+  let routeNotice: string | undefined
+  const device = owner ? await deviceRoute(owner, undefined, signal) : undefined
+  let useProxyBackup = false
+  let useDeviceBackup = false
+  async function sendDirect(route: Awaited<ReturnType<typeof deviceRoute>>, backup = false) {
+    if (!route.profile) throw new Error('The device-direct backup is unavailable.')
+    if (attachments.length) throw new Error('Device-direct chat does not send cloud attachments. Use a server-proxy profile for this conversation.')
+    const outgoing = [{ role: 'system', content: 'You are a financial research assistant. Use the supplied market context as evidence; do not invent data.' },
+      ...(marketContext ? [{ role: 'system', content: `Market context:\n${marketContext}` }] : []), ...messages]
+    if (backup) routeNotice = route.profile.profileName
+    for await (const text of directText(route.profile, outgoing, signal, route.fallback,
+      (profile) => { routeNotice = profile }, route.proxyFallback)) onChunk(text)
+    const effective = routeNotice && route.fallback ? route.fallback : route.profile
+    onDone?.({ provider: effective.protocol, model: effective.model, mode: mode ?? 'instant',
+      promptTokens: 0, completionTokens: 0, totalTokens: 0, estimatedCost: 0, requestStatus: 'success', routeNotice, deviceOnly: true })
+  }
+  if (device?.profile) {
+    try { await sendDirect(device); return }
+    catch (cause) {
+      if (!(cause instanceof ProxyBackup)) throw cause
+      useProxyBackup = true
+    }
+  }
   await streamSse(
     '/api/chat',
     {
@@ -43,11 +70,13 @@ export const streamChat = async ({
       mode,
       attachments,
       market_context: marketContext,
+      profile_backup: useProxyBackup,
     },
     {
       token: readStoredToken(),
       signal,
       onChunk,
+      onRoute: (profile) => { routeNotice = profile },
       onDone: (payload) => {
         onDone?.({
           provider: payload.provider ?? '',
@@ -60,11 +89,16 @@ export const streamChat = async ({
           requestStatus: payload.request_status ?? 'success',
           selectedStrategy: payload.selected_strategy ?? undefined,
           conversationId: payload.conversation_id ?? null,
+          routeNotice,
         })
       },
-      onError,
+      onError: (message, payload) => {
+        if (payload.code === 'AI_DEVICE_BACKUP' && owner && !useProxyBackup) useDeviceBackup = true
+        else onError?.(message)
+      },
     },
   )
+  if (useDeviceBackup && owner) await sendDirect(await deviceRoute(owner, undefined, signal, true), true)
 }
 
 interface WorkspaceUsageSummaryDto {

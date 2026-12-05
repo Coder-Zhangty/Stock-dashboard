@@ -208,14 +208,21 @@ async def prepare_from_prompt(user: SessionUser, request: GenerationRequest, his
 
 async def _compile(user: SessionUser, request: GenerationRequest, prior: GeneratedIndicator | None,
                    repair: tuple[GeneratedDraft, str] | None = None):
+    from app.services.llm_profiles import runtime as profile_runtime
+
     catalog = ProviderCatalogService(settings)
     if not catalog.get_catalog_for_user(user).permissions.allow_agent_mode:
         raise PermissionError("AI indicator generation is disabled for this account")
-    provider, model = catalog.resolve_model(request.model, role=user.role, user_id=user.id)
-    runtime = catalog.get_provider_runtime(provider)
+    _, custom = await asyncio.to_thread(profile_runtime, user.id, "chart_agent")
+    if custom:
+        provider, model, runtime = custom.primary["protocol"], custom.primary["model"], custom
+        registry_model = None
+    else:
+        provider, model = catalog.resolve_model(request.model, role=user.role, user_id=user.id)
+        runtime = catalog.get_provider_runtime(provider)
+        registry_model = catalog.registry.get_model(model)
     if provider == "mock" or not runtime or not runtime.api_key or not runtime.base_url:
         raise ModelUnavailable("No configured AI model is selected. Select a configured model or load the built-in example.")
-    registry_model = catalog.registry.get_model(model)
     if registry_model and registry_model.type not in {"chat", "vision"}:
         raise ValueError("Select a model that supports text chat")
     task = {"instruction": request.prompt, "timeframe": request.timeframe, "market": request.market}
@@ -234,21 +241,22 @@ async def _compile(user: SessionUser, request: GenerationRequest, prior: Generat
     }
     if provider == "deepseek" and body["model"].startswith("deepseek-v4"):
         body["thinking"] = {"type": "disabled"}
-    async with httpx.AsyncClient(timeout=httpx.Timeout(min(settings.request_timeout, 50), connect=10)) as client:
-        async with asyncio.timeout(55):
-            async with client.stream(
-                "POST", f"{runtime.base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {runtime.api_key}"},
-                json=body,
-            ) as response:
-                response.raise_for_status()
-                result = bytearray()
-                async for chunk in response.aiter_bytes():
-                    result.extend(chunk)
-                    if len(result) > 96_000:
-                        raise ModelUnavailable("The AI provider returned an oversized response")
     try:
-        reply = json.loads(result)["choices"][0]["message"]["content"]
+        if custom:
+            reply = (await custom.completion(body)).get("content")
+            if custom.effective:
+                provider, model = custom.effective["protocol"], custom.effective["model"]
+        else:
+            async with asyncio.timeout(55), httpx.AsyncClient(timeout=httpx.Timeout(min(settings.request_timeout, 50), connect=10)) as client:
+                async with client.stream("POST", f"{runtime.base_url.rstrip('/')}/chat/completions",
+                                         headers={"Authorization": f"Bearer {runtime.api_key}"}, json=body) as response:
+                    response.raise_for_status()
+                    result = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        result.extend(chunk)
+                        if len(result) > 96_000:
+                            raise ModelUnavailable("The AI provider returned an oversized response")
+            reply = json.loads(result)["choices"][0]["message"]["content"]
         if not isinstance(reply, str) or len(reply) > 40_000:
             raise ValueError("Invalid message content")
     except (ValueError, KeyError, IndexError, TypeError) as exc:

@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import aclosing
+from types import SimpleNamespace
 
 logger = logging.getLogger(__name__)
 from collections.abc import AsyncGenerator
@@ -19,6 +21,8 @@ from app.services.library_service import AttachmentContext, LibraryService
 from app.services.provider_catalog_service import ProviderCatalogService
 from app.services.usage_analytics_service import UsageAnalyticsService
 from app.services.user_memory_service import UserMemoryService
+from app.services import llm_profiles
+from app.services.llm_router import DeviceBackup, ProviderFailure
 
 
 _MODEL_IDENTITY_QUESTION_RE = re.compile(
@@ -81,6 +85,7 @@ class ChatService:
         mode: str | None = None,
         attachments: list[ChatAttachment] | None = None,
         market_context: str | None = None,
+        profile_backup: bool = False,
     ) -> AsyncGenerator[str, None]:
         completion_parts: list[str] = []
         attachment_context = self.library_service.build_attachment_context(
@@ -123,14 +128,24 @@ class ChatService:
             )
         try:
             requested_model = conversation_selected_model
-            provider_id, resolved_model = self.provider_service.resolve_model(
-                conversation_selected_model,
-                role=user.role if user else "user",
-                user_id=user.id if user else None,
-                strategy=conversation_selected_strategy,
-            )
-            registry_model = self.provider_service.registry.get_model(resolved_model)
-            runtime_model = registry_model.internal_name if registry_model else resolved_model
+            _, custom = await asyncio.to_thread(llm_profiles.runtime, user.id, backup_only=profile_backup) if user else (None, None)
+            if profile_backup and custom is None:
+                raise ProviderFailure(422, "No distinct backup model is configured.")
+            if custom:
+                provider_id, resolved_model = custom.primary["protocol"], custom.primary["model"]
+                tags = next((row["capabilities"] for row in custom.primary["models"] if row["id"] == resolved_model), [])
+                registry_model = SimpleNamespace(tags=tags)
+                runtime_model, runtime = resolved_model, None
+            else:
+                provider_id, resolved_model = self.provider_service.resolve_model(
+                    conversation_selected_model,
+                    role=user.role if user else "user",
+                    user_id=user.id if user else None,
+                    strategy=conversation_selected_strategy,
+                )
+                registry_model = self.provider_service.registry.get_model(resolved_model)
+                runtime_model = registry_model.internal_name if registry_model else resolved_model
+                runtime = self.provider_service.get_provider_runtime(provider_id)
             self._validate_attachment_support(attachment_context, registry_model)
             messages_for_model = self._sanitize_messages_for_runtime(
                 messages_for_model,
@@ -141,7 +156,6 @@ class ChatService:
                 resolved_model=resolved_model,
                 provider_id=provider_id,
             )
-            runtime = self.provider_service.get_provider_runtime(provider_id)
             runtime_base_url = runtime.base_url if runtime and runtime.base_url else self.settings.base_url
             runtime_api_key = runtime.api_key if runtime else None
 
@@ -149,7 +163,21 @@ class ChatService:
             if self.settings.mock_mode and provider_id == "mock":
                 use_mock = True
 
-            if use_mock:
+            if custom:
+                sent_notice = False
+                messages = self._to_provider_messages(messages_for_provider, attachment_context)
+                async with aclosing(custom.dispatch({"model": resolved_model, "messages": messages}, stream=True)) as chunks:
+                    async for chunk in chunks:
+                        if (custom.switched or profile_backup) and not sent_notice:
+                            yield _sse_event("route", {"profile": custom.switched or custom.primary["profileName"]})
+                            sent_notice = True
+                        completion_parts.append(chunk)
+                        yield _sse_event("chunk", {"delta": chunk})
+                if custom.effective:
+                    provider_id, resolved_model = custom.effective["protocol"], custom.effective["model"]
+            elif use_mock:
+                if not self.settings.ai_show_mock or self.settings.is_production:
+                    raise ProviderFailure(422, "Select an available model under AI provider settings.")
                 async for chunk in self._stream_mock(
                     messages_for_provider,
                     resolved_model=resolved_model,
@@ -245,8 +273,13 @@ class ChatService:
                     request_status="error",
                     selected_strategy="error",
                 )
-            logger.exception("Chat streaming error")
-            yield _sse_event("error", {"message": "An unexpected error occurred. Please try again."})
+            if not isinstance(exc, ProviderFailure):
+                logger.exception("Chat streaming error")
+            if isinstance(exc, DeviceBackup):
+                yield _sse_event("error", {"code": "AI_DEVICE_BACKUP", "message": str(exc)})
+            else:
+                yield _sse_event("error", {"message": str(exc) if isinstance(exc, ProviderFailure)
+                                          else "An unexpected error occurred. Please try again."})
 
     async def _stream_mock(
         self,

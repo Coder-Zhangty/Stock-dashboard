@@ -142,7 +142,7 @@ class RestoreRevision(Contract):
     target_version: int = Field(gt=0)
 
 
-ChangeKind = Literal["layout", "assets", "drawings", "scripts", "alerts", "tier"]
+ChangeKind = Literal["layout", "assets", "drawings", "scripts", "alerts", "tier", "ai_profiles"]
 
 
 class WorkspaceDelta(Contract):
@@ -152,6 +152,7 @@ class WorkspaceDelta(Contract):
 
 
 class WorkspaceState(Contract):
+    sync_region: str | None = None
     cursor: int
     tier: Tier
     quota: Quota

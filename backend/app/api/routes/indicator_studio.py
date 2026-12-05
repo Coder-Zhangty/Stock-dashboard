@@ -23,6 +23,9 @@ T = TypeVar("T")
 
 
 async def resolve(operation: Awaitable[T]) -> T:
+    from app.services.knowledge_store import KnowledgeUnavailable
+    from app.services.llm_router import DeviceBackup, ProviderFailure
+
     try:
         return await operation
     except studio.IndicatorNotFound as exc:
@@ -31,7 +34,7 @@ async def resolve(operation: Awaitable[T]) -> T:
         raise HTTPException(403, str(exc)) from exc
     except studio.GenerationBusy as exc:
         raise HTTPException(429, str(exc)) from exc
-    except (studio.ModelUnavailable, MarketUnavailable) as exc:
+    except (studio.ModelUnavailable, MarketUnavailable, KnowledgeUnavailable) as exc:
         raise HTTPException(503, str(exc)) from exc
     except SandboxTimeout as exc:
         raise HTTPException(504, str(exc)) from exc
@@ -39,6 +42,10 @@ async def resolve(operation: Awaitable[T]) -> T:
         raise HTTPException(504, "The request timed out. Try again shortly.") from exc
     except httpx.HTTPError as exc:
         raise HTTPException(502, "The upstream provider could not complete the request.") from exc
+    except DeviceBackup as exc:
+        raise HTTPException(422, {"code": "AI_DEVICE_BACKUP", "message": exc.reason}) from exc
+    except ProviderFailure as exc:
+        raise HTTPException(502, str(exc)) from exc
     except (ValueError, OverflowError) as exc:
         raise HTTPException(422, str(exc)[:420]) from exc
 
