@@ -346,6 +346,107 @@ pub struct Engine {
 }
 
 impl Engine {
+    pub fn new(intraday: bool) -> Self {
+        Self {
+            studies: Vec::new(),
+            values: Vec::new(),
+            previous: None,
+            forming: None,
+            index: 0,
+            intraday,
+        }
+    }
+
+    pub fn add(&mut self, kind: u32, source: u32, a: u32, b: u32, c: u32, option: f64) -> i32 {
+        let (a, b, c) = (a as usize, b as usize, c as usize);
+        if self.index != 0
+            || self.forming.is_some()
+            || self.studies.len() == MAX_STUDIES
+            || source > 5
+            || [a, b, c].iter().any(|x| *x == 0 || *x > MAX_WINDOW)
+            || !option.is_finite()
+        {
+            return -1;
+        }
+        let operator = match kind {
+            0 if (0.0..=2.0).contains(&option) && option.fract() == 0.0 => {
+                Operator::Average(Window::new(a, option as u32))
+            }
+            1 => Operator::Rsi {
+                gain: Window::new(a, 4),
+                loss: Window::new(a, 4),
+                flat: if option == 1.0 { 0.0 } else { 50.0 },
+            },
+            2 => Operator::Channel(Extreme::new(a, true), Extreme::new(a, false)),
+            3 if a < b => Operator::Macd {
+                fast: Window::new(a, 1),
+                slow: Window::new(b, 1),
+                signal: Window::new(c, 1),
+                ta_lib_seed: option == 1.0,
+            },
+            4 if option > 0.0 => Operator::Boll(Window::new(a, 0), Window::new(a, 3), option),
+            5 => Operator::Atr(Window::new(a, 4), option == 1.0),
+            6 => Operator::Stochastic(
+                Extreme::new(a, true),
+                Extreme::new(a, false),
+                Window::new(c, 0),
+                Window::new(b, 0),
+            ),
+            7 => Operator::Vwap {
+                weighted: 0.0,
+                size: 0.0,
+            },
+            8 => Operator::Volume,
+            9 if a < b => Operator::Crossover {
+                fast: Window::new(a, 0),
+                slow: Window::new(b, 0),
+                prior: NAN,
+            },
+            _ => return -1,
+        };
+        self.studies.push(Study { source, operator });
+        self.values.push(EMPTY);
+        (self.studies.len() - 1) as i32
+    }
+
+    pub fn apply(&mut self, values: [f64; 6], closed: bool) -> i32 {
+        let [time, open, high, low, close, volume] = values;
+        if !values.iter().all(|x| x.is_finite())
+            || time < 0.0
+            || time > 9_007_199_254_740_991.0
+            || time.fract() != 0.0
+            || volume < 0.0
+            || low > open.min(close)
+            || high < open.max(close)
+        {
+            return -1;
+        }
+        if self.previous.is_some_and(|bar| time <= bar.time)
+            || self.forming.is_some_and(|bar| time < bar.time)
+        {
+            return -2;
+        }
+        if let Some(forming) = self.forming.filter(|bar| time > bar.time) {
+            self.settle(forming);
+        }
+        let bar = Bar {
+            time,
+            prices: [open, high, low, close],
+            volume,
+        };
+        if closed {
+            self.settle(bar);
+        } else {
+            self.evaluate(bar, false);
+            self.forming = Some(bar);
+        }
+        0
+    }
+
+    pub fn values(&self) -> &[[f64; 3]] {
+        &self.values
+    }
+
     fn settle(&mut self, bar: Bar) {
         self.evaluate(bar, true);
         self.previous = Some(bar);
@@ -362,14 +463,7 @@ impl Engine {
 
 #[no_mangle]
 pub extern "C" fn rt_new(intraday: u32) -> *mut Engine {
-    Box::into_raw(Box::new(Engine {
-        studies: Vec::new(),
-        values: Vec::new(),
-        previous: None,
-        forming: None,
-        index: 0,
-        intraday: intraday != 0,
-    }))
+    Box::into_raw(Box::new(Engine::new(intraday != 0)))
 }
 
 /// # Safety
@@ -393,58 +487,9 @@ pub unsafe extern "C" fn rt_add(
     c: u32,
     option: f64,
 ) -> i32 {
-    let Some(engine) = engine.as_mut() else {
-        return -1;
-    };
-    let (a, b, c) = (a as usize, b as usize, c as usize);
-    if engine.index != 0
-        || engine.forming.is_some()
-        || engine.studies.len() == MAX_STUDIES
-        || source > 5
-        || [a, b, c].iter().any(|x| *x == 0 || *x > MAX_WINDOW)
-        || !option.is_finite()
-    {
-        return -1;
-    }
-    let operator = match kind {
-        0 if (0.0..=2.0).contains(&option) && option.fract() == 0.0 => {
-            Operator::Average(Window::new(a, option as u32))
-        }
-        1 => Operator::Rsi {
-            gain: Window::new(a, 4),
-            loss: Window::new(a, 4),
-            flat: if option == 1.0 { 0.0 } else { 50.0 },
-        },
-        2 => Operator::Channel(Extreme::new(a, true), Extreme::new(a, false)),
-        3 if a < b => Operator::Macd {
-            fast: Window::new(a, 1),
-            slow: Window::new(b, 1),
-            signal: Window::new(c, 1),
-            ta_lib_seed: option == 1.0,
-        },
-        4 if option > 0.0 => Operator::Boll(Window::new(a, 0), Window::new(a, 3), option),
-        5 => Operator::Atr(Window::new(a, 4), option == 1.0),
-        6 => Operator::Stochastic(
-            Extreme::new(a, true),
-            Extreme::new(a, false),
-            Window::new(c, 0),
-            Window::new(b, 0),
-        ),
-        7 => Operator::Vwap {
-            weighted: 0.0,
-            size: 0.0,
-        },
-        8 => Operator::Volume,
-        9 if a < b => Operator::Crossover {
-            fast: Window::new(a, 0),
-            slow: Window::new(b, 0),
-            prior: NAN,
-        },
-        _ => return -1,
-    };
-    engine.studies.push(Study { source, operator });
-    engine.values.push(EMPTY);
-    (engine.studies.len() - 1) as i32
+    engine
+        .as_mut()
+        .map_or(-1, |engine| engine.add(kind, source, a, b, c, option))
 }
 
 /// # Safety
@@ -460,42 +505,12 @@ pub unsafe extern "C" fn rt_apply(
     volume: f64,
     closed: u32,
 ) -> i32 {
-    let Some(engine) = engine.as_mut() else {
-        return -1;
-    };
-    if ![time, open, high, low, close, volume]
-        .iter()
-        .all(|x| x.is_finite())
-        || time < 0.0
-        || time > 9_007_199_254_740_991.0
-        || time.fract() != 0.0
-        || volume < 0.0
-        || low > open.min(close)
-        || high < open.max(close)
-        || closed > 1
-    {
+    if closed > 1 {
         return -1;
     }
-    if engine.previous.is_some_and(|bar| time <= bar.time)
-        || engine.forming.is_some_and(|bar| time < bar.time)
-    {
-        return -2;
-    }
-    if let Some(forming) = engine.forming.filter(|bar| time > bar.time) {
-        engine.settle(forming);
-    }
-    let bar = Bar {
-        time,
-        prices: [open, high, low, close],
-        volume,
-    };
-    if closed != 0 {
-        engine.settle(bar);
-    } else {
-        engine.evaluate(bar, false);
-        engine.forming = Some(bar);
-    }
-    0
+    engine.as_mut().map_or(-1, |engine| {
+        engine.apply([time, open, high, low, close, volume], closed != 0)
+    })
 }
 
 /// # Safety
@@ -504,5 +519,5 @@ pub unsafe extern "C" fn rt_apply(
 pub unsafe extern "C" fn rt_values(engine: *const Engine) -> *const f64 {
     engine
         .as_ref()
-        .map_or(std::ptr::null(), |e| e.values.as_ptr().cast())
+        .map_or(std::ptr::null(), |e| e.values().as_ptr().cast())
 }

@@ -1,6 +1,8 @@
 import { Activity, useEffect, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { Bot, ChartCandlestick, ChevronDown, CircleHelp, ClipboardPaste, Ellipsis, ListFilter, Minus, PanelsTopLeft, Plus, Settings, UserRound, X } from 'lucide-react'
 import { useI18n } from '../../i18n/I18nProvider'
+import { platformBridge } from '../../services/platformAccount'
+import { toErrorMessage } from '../../services/api'
 import { clearLocalLayout, copyLocalLayout, readWorkspacePreferences } from '../dashboard/workspacePreferences'
 import InstrumentIcon from '../dashboard/components/InstrumentIcon'
 import DesktopHome from './DesktopHome'
@@ -227,7 +229,17 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
       case 'pin':
         setTabs({ ...tabs, items: orderTabs(tabs.items.map((item) =>
           item.id === tab.id ? { ...item, pinned: item.pinned ? undefined : true } : item)) }); break
-      case 'detach': flush(); void bridge?.command('detach', { tab: tab.id }); break
+      case 'detach': {
+        flush()
+        if (bridge) void bridge.command('detach', { tab: tab.id })
+        else if (tab.page?.view === 'chart') {
+          const { stock, period } = tab.page
+          const query = new URLSearchParams({ symbol: stock.code, market: stock.market })
+          if (period) query.set('period', period)
+          void platformBridge()?.openWindow?.(query.toString()).then(() => close(tab.id)).catch((error: unknown) => setNotice(toErrorMessage(error)))
+        }
+        break
+      }
       case 'title': onOpenSettings('appearance'); break
       case 'close': close(tab.id); break
       case 'others': closeTabs(tabs.items.filter((item) => item.id !== tab.id && !item.pinned).map(({ id }) => id)); break
@@ -466,7 +478,7 @@ export default function DesktopShell({ tabs, setTabs, zoom, preferences, changeP
       </Activity>)}
     </main>
     {context && contextTab && <DesktopTabMenu tab={contextTab} left={context.left} top={context.top}
-      native={!!bridge && tabs.items.length > 1} canDuplicate={tabs.items.length < MAX_TABS}
+      native={!!bridge && tabs.items.length > 1 || contextTab.page?.view === 'chart' && !!platformBridge()?.openWindow} canDuplicate={tabs.items.length < MAX_TABS}
       canCloseOthers={tabs.items.some((item) => item.id !== contextTab.id && !item.pinned)}
       canCloseRight={tabs.items.slice(tabs.items.indexOf(contextTab) + 1).some((item) => !item.pinned)}
       close={() => setContext(undefined)} command={(action) => tabCommand(contextTab, action)}

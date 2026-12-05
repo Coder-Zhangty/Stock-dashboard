@@ -113,6 +113,7 @@ export default defineConfig({
       'Cross-Origin-Embedder-Policy': 'require-corp',
     },
     proxy: {
+      '^/ws$': { target: 'ws://127.0.0.1:8021', ws: true },
       '/api/v1/market/stream': { target: 'ws://127.0.0.1:8021', ws: true },
       '/api/v1/market/study-stream': { target: 'ws://127.0.0.1:8021', ws: true },
       '/api/ws': {

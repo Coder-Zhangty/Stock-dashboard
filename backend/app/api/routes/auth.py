@@ -111,6 +111,18 @@ class DesktopToken(BaseModel):
     port: int = Field(ge=1024, le=65535)
 
 
+class ClientAuthorize(BaseModel):
+    challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    state: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    device: devices.NativeDevice
+
+
+class ClientToken(BaseModel):
+    code: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    verifier: str = Field(pattern=r"^[A-Za-z0-9_-]{43,128}$")
+    state: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
 class DevicePush(BaseModel):
     channel: Literal["APNS", "FCM", "ANDROID_VENDOR"]
     token: str = Field(min_length=8, max_length=2048, pattern=r"^\S+$")
@@ -144,7 +156,7 @@ def require_origin(request: Request):
     if not origin:
         return
     allowed = {f"{request.url.scheme}://{request.url.netloc}", settings.auth_public_url.rstrip("/")}
-    allowed.update(item.strip() for item in settings.cors_origins.split(",") if item.strip() != "*")
+    allowed.update(item for item in settings.client_origins() if item != "*")
     if origin not in allowed:
         raise HTTPException(403, "Untrusted request origin.")
 
@@ -203,8 +215,10 @@ def signed_in(request, response, row, device=None):
 
 
 def require_browser_login(request, device=None):
-    if settings.auth_desktop_pkce_enabled and (request.headers.get("x-trade-client") == "desktop" or
-                                               device and device.platform == "DESKTOP"):
+    if ((settings.auth_desktop_pkce_enabled and (request.headers.get("x-trade-client") == "desktop"
+                                                or device and device.platform == "DESKTOP"))
+        or (settings.auth_native_pkce_enabled and (request.headers.get("x-trade-client") == "native"
+                                                    or device is not None))):
         raise HTTPException(403, "Sign in using the system browser.")
 
 
@@ -397,43 +411,77 @@ def desktop_pkce_enabled():
 def desktop_start(payload: DesktopAuthorize, request: Request, response: Response):
     if payload.device.platform != "DESKTOP":
         raise HTTPException(422, "Expected a desktop device.")
-    identity.throttle(request, "desktop_start", 20)
+    return authorize_client(payload, request, response, payload.port)
+
+
+def authorize_client(payload, request, response, port):
+    identity.throttle(request, "client_pkce_start", 20)
     request_id, stamp = token_urlsafe(32), int(time())
     with get_db() as conn:
         conn.execute("DELETE FROM auth_desktop_grants WHERE expires<=?", (stamp,))
         conn.execute("""INSERT INTO auth_desktop_grants(request_id,challenge,port,state,device_json,expires)
                         VALUES(?,?,?,?,?,?)""",
-                     (request_id, payload.challenge, payload.port, payload.state, payload.device.model_dump_json(), stamp + 300))
+                     (request_id, payload.challenge, port, payload.state, payload.device.model_dump_json(), stamp + 300))
     response.headers["Cache-Control"] = "no-store"
     return {"url": f"{settings.auth_public_url.rstrip('/')}/?desktop_auth={request_id}"}
 
 
-@router.post("/desktop/approve", dependencies=[Depends(desktop_pkce_enabled), *browser_write])
+@router.post("/desktop/approve", dependencies=browser_write)
 def desktop_approve(payload: DesktopApproval, response: Response, user: SessionUser = Depends(get_current_user)):
+    if not settings.auth_native_pkce_enabled:
+        desktop_pkce_enabled()
     code, stamp = token_urlsafe(32), int(time())
     with get_db() as conn:
         row = conn.execute("""UPDATE auth_desktop_grants SET code_hash=?,session_id=?,expires=?
-                              WHERE request_id=? AND code_hash IS NULL AND expires>?
+                              WHERE request_id=? AND code_hash IS NULL AND expires>? AND (port>0 AND ? OR port=0 AND ?)
                               RETURNING port,state""",
-                           (hash_opaque_token(code), user.session_id, stamp + 60, payload.request_id, stamp)).fetchone()
+                           (hash_opaque_token(code), user.session_id, stamp + 60, payload.request_id, stamp,
+                            settings.auth_desktop_pkce_enabled, settings.auth_native_pkce_enabled)).fetchone()
         if not row:
             raise HTTPException(410, "This desktop sign-in request expired. Start again in the app.")
     response.headers["Cache-Control"] = "no-store"
-    return {"callback": f"http://127.0.0.1:{row['port']}/callback?" + urlencode({"code": code, "state": row["state"]})}
+    callback = f"http://127.0.0.1:{row['port']}/callback" if row["port"] else "finapp://auth/callback"
+    query = urlencode({"code": code, "state": row["state"]})
+    result = {"callback": f"{callback}?{query}"}
+    if not row["port"]:
+        result["universal_callback"] = f"{settings.auth_public_url.rstrip('/')}/app/auth/callback?{query}"
+    return result
 
 
 @router.post("/desktop/token", response_model=AuthResponse, dependencies=[Depends(desktop_pkce_enabled), *browser_write])
 def desktop_token(payload: DesktopToken, request: Request, response: Response):
-    identity.throttle(request, "desktop_token", 30)
+    return exchange_client(payload, request, response, payload.port)
+
+
+def native_pkce_enabled():
+    url = urlsplit(settings.auth_public_url)
+    if not settings.auth_native_pkce_enabled or not url.hostname or url.scheme != "https":
+        raise HTTPException(404, "Native browser sign-in is unavailable.")
+
+
+@router.post("/client/start", dependencies=[Depends(native_pkce_enabled), *browser_write])
+def native_start(payload: ClientAuthorize, request: Request, response: Response):
+    return authorize_client(payload, request, response, 0)
+
+
+@router.post("/client/token", response_model=AuthResponse, dependencies=[Depends(native_pkce_enabled), *browser_write])
+def native_token(payload: ClientToken, request: Request, response: Response):
+    return exchange_client(payload, request, response, 0)
+
+
+def exchange_client(payload, request, response, port):
+    identity.throttle(request, "client_pkce_token", 30)
     challenge = urlsafe_b64encode(sha256(payload.verifier.encode()).digest()).rstrip(b"=").decode()
     with get_db() as conn:
         conn.execute("BEGIN IMMEDIATE")
         grant = conn.execute(
             """SELECT g.*, s.user_id, s.expires_at, s.revoked_at FROM auth_desktop_grants g
                JOIN user_sessions s ON s.id=g.session_id WHERE g.code_hash=? AND g.expires>? AND g.port=?""",
-            (hash_opaque_token(payload.code), int(time()), payload.port),
+            (hash_opaque_token(payload.code), int(time()), port),
         ).fetchone()
-        if not grant or not hmac.compare_digest(grant["challenge"], challenge):
+        if not grant or not hmac.compare_digest(grant["challenge"], challenge) or (
+            port == 0 and not hmac.compare_digest(grant["state"], payload.state)
+        ):
             raise HTTPException(400, "Invalid or expired desktop authorization.")
         conn.execute("DELETE FROM auth_desktop_grants WHERE request_id=?", (grant["request_id"],))
         account = conn.execute("SELECT * FROM users WHERE id=?", (grant["user_id"],)).fetchone()

@@ -3,6 +3,7 @@ import { ArrowUpRight, CircleAlert, CircleCheck, Eye, EyeOff, Hash, KeyRound, Lo
 import { AccountCard, AccountHeading } from '../../components/auth/AccountCard'
 import { HumanVerificationField, type HumanVerificationFieldHandle } from '../../components/auth/HumanVerificationField'
 import { useI18n } from '../../i18n/I18nProvider'
+import { nativeAccount, platformBridge } from '../../services/platformAccount'
 import { ApiError, toErrorMessage } from '../../services/api'
 import { AuthenticatorRequired, confirmSignInCode, fetchSession, finishAuthenticatorLogin, login, passwordAppearedInBreach, register, sendSignInCode, signInMethods, startOAuth,
   supportsPasskeys, usePasskey, type CodeChannel, type SignInMethods } from '../../services/auth'
@@ -43,6 +44,9 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
   const challengeAction = secureRegister && codeSent ? 'register' : 'send-code'
   const minPasswordLength = secureRegister ? 15 : registering ? 8 : 1
   const desktop = window.electronAPI?.account
+  const native = nativeAccount()
+  const biometrics = platformBridge()?.biometrics
+  const [deviceLocked, setDeviceLocked] = useState(false)
   const canUsePasskey = methods?.passkey && supportsPasskeys()
 
   useEffect(() => {
@@ -55,6 +59,18 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
   useEffect(() => {
     if (codeSent && !busy) codeInput.current?.focus()
   }, [codeSent, busy])
+
+  useEffect(() => {
+    const failed = (event: Event) => setError((event as CustomEvent<string>).detail)
+    window.addEventListener('trade:native-auth-error', failed)
+    return () => window.removeEventListener('trade:native-auth-error', failed)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void biometrics?.status().then((value) => { if (active) setDeviceLocked(value.locked) }).catch(() => {})
+    return () => { active = false }
+  }, [biometrics])
 
   useEffect(() => {
     entry.current?.querySelector('.account-heading')?.scrollIntoView?.({ block: 'nearest' })
@@ -134,7 +150,7 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
     setRefreshMethods((value) => value + 1)
   }}>{t('account.retryMethods')}</button>
   const errorMessage = error && <p className="account-message" role="alert"><CircleAlert size={15} aria-hidden="true" />{error}</p>
-  const browserSignIn = !!desktop && methods?.desktop_pkce
+  const browserSignIn = !!native || !!desktop && methods?.desktop_pkce
   const TargetIcon = mode === 'sms' ? Phone : Mail
 
   return <div className="account-entry" ref={entry}>
@@ -162,12 +178,19 @@ export default function AccountSignIn({ onSession, desktopApproval = false }: {
       </form> : desktop && !methods ? <div className="account-form">
         {methodsError ? retryMethods : <p className="account-note" role="status">{t('chat.loading')}</p>}
       </div> : browserSignIn ? <div className="account-form" aria-busy={busy}>
-        <div className="account-device"><Monitor size={23} aria-hidden="true" /><div><strong>Windows</strong>
+        <div className="account-device"><Monitor size={23} aria-hidden="true" /><div><strong>{platformBridge()?.platform === 'IOS' ? 'iOS'
+          : platformBridge()?.platform === 'ANDROID' ? 'Android' : 'Windows'}</strong>
           <span className="account-note">{t('account.returnToApp')}</span></div></div>
         {errorMessage}
+        {deviceLocked && <button type="button" className="account-secondary" disabled={busy} onClick={() => void run(async () => {
+          await biometrics?.authenticate()
+          window.dispatchEvent(new Event('trade-dashboard:session-change'))
+          setDeviceLocked(false)
+        })}>{zh ? '使用生物识别解锁' : 'Unlock with biometrics'}</button>}
         <button type="button" className="account-primary" disabled={busy} onClick={() => void run(async () => {
-          const result = await desktop('sign-in')
-          if (!result.ok) throw new Error(result.error || t('account.browserSignInFailed'))
+          if (native) { await native.start(); return }
+          const result = await desktop?.('sign-in')
+          if (!result?.ok) throw new Error(result?.error || t('account.browserSignInFailed'))
           const { user } = await fetchSession()
           if (!user) throw new Error(t('account.browserSignInFailed'))
           complete(user)

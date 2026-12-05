@@ -70,7 +70,9 @@ def asset_entities(assets: WorkspaceAssets):
     result = {("PREFERENCES", "workspace"): {"trading_broker": assets.trading.broker,
               "risk_percent": assets.trading.risk_percent, "favorite_indicators": assets.favorite_indicators}}
     for group in assets.watch_groups:
-        result["WATCH_GROUP", group.id] = group.model_dump(exclude={"id", "items"})
+        result["WATCH_GROUP", group.id] = group.model_dump(exclude={"id", "items"}) | {
+            "watch_order": [f"{item.market}:{item.code}" for item in group.items]
+        }
         for item in group.items:
             result["WATCHLIST", f"{group.id}:{item.market}:{item.code}"] = item.model_dump() | {"group_id": group.id}
     return result

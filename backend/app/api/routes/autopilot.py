@@ -378,9 +378,14 @@ def playbook(user: User):
 
 @router.post("/playbook/rules", dependencies=private + Write)
 def add_rule(body: PlaybookRule, user: User):
+    from app.services import sync_journal
+
     with errors():
         conditions = personal_playbook.conditions(body.content_markdown)
-        return personal_playbook.save(user.id, "IRON_RULE", body.title, body.content_markdown, tags=conditions)
+        value = personal_playbook.save(user.id, "IRON_RULE", body.title, body.content_markdown, tags=conditions)
+        with get_db() as conn:
+            sync_journal.record(conn, user.id, "PLAYBOOK", value["memory_id"], {"memory_id": value["memory_id"]}, device=user.session_id)
+        return value
 
 
 @router.put("/playbook/trades/{position}", dependencies=private + Write)
@@ -391,7 +396,11 @@ def tag_trade(position: UUID, body: PlaybookTag, user: User):
 
 @router.delete("/playbook/{key}", dependencies=private + Write, status_code=204)
 def delete_memory(key: UUID, user: User):
+    from app.services import sync_journal
+
     with errors():
         if not personal_playbook.delete(user.id, key):
             raise LookupError("Playbook memory not found")
+        with get_db() as conn:
+            sync_journal.record(conn, user.id, "PLAYBOOK", str(key), None, device=user.session_id)
     return Response(status_code=204)

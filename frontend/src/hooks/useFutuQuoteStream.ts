@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getApiBaseUrl } from '../services/api'
+import { openClientSocket } from '../services/clientGateway'
 import type { StockQuote } from '../types'
 
 type PushQuote = {
@@ -41,7 +42,7 @@ export function useFutuQuoteStream(codes: string[]) {
       Object.entries(previous?.key === key ? previous.quotes : {}).map(([code, quote]) => [code, { ...quote, disconnected: true }]),
     )
     function connect() {
-      socket = new WebSocket(url)
+      socket = openClientSocket(url)
       socket.onmessage = ({ data }) => {
         if (!active || typeof data !== 'string') return
         try {

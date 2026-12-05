@@ -1,5 +1,6 @@
 import type { AuthSession, WorkspaceTier } from '../types/auth'
 import { acceptAccessToken, fetchWithSession, getApiBaseUrl, refreshSession, requestJson, WORKSPACE_HEADERS } from './api'
+import { nativeAccount } from './platformAccount'
 
 interface SessionUserDto {
   id: string
@@ -125,6 +126,8 @@ export const fetchSession = async () => {
 }
 
 export const logout = async () => {
+  const native = nativeAccount()
+  if (native) { await native.signOut(); return }
   const result = await window.electronAPI?.account?.('logout')
   if (result?.error) throw new Error(result.error)
   if (result?.ok) return
@@ -196,7 +199,7 @@ export const revokeDevice = (id: string) => requestJson(`/api/auth/devices/${id}
 export const authorizeDevice = (user_code: string) => requestJson('/api/auth/device-authorize',
   { method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ user_code }) })
 
-export const approveDesktop = (request_id: string) => requestJson<{ callback: string }>('/api/auth/desktop/approve',
+export const approveDesktop = (request_id: string) => requestJson<{ callback: string; universal_callback?: string }>('/api/auth/desktop/approve',
   { method: 'POST', headers: WORKSPACE_HEADERS, body: JSON.stringify({ request_id }) })
 
 export function supportsPasskeys() {

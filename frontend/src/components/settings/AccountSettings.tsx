@@ -10,6 +10,7 @@ import {
 } from '../../services/auth'
 import type { AuthSession } from '../../types/auth'
 import { HumanVerificationField, type HumanVerificationFieldHandle } from '../auth/HumanVerificationField'
+import { platformBridge } from '../../services/platformAccount'
 
 export default function AccountSettings({ session, logout }: { session: AuthSession; logout: () => Promise<void> }) {
   const { t, locale } = useI18n()
@@ -34,6 +35,8 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
   const challenge = useRef<HumanVerificationFieldHandle>(null)
   const [deviceCode, setDeviceCode] = useState('')
   const [revoke, setRevoke] = useState<string>()
+  const biometrics = platformBridge()?.biometrics
+  const [biometricEnabled, setBiometricEnabled] = useState<boolean>()
   const desktopSignIn = !!(window.electronAPI?.account && methods?.desktop_pkce)
   const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -47,6 +50,12 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
       .catch((cause) => { if (active) setError(toErrorMessage(cause)) })
     return () => { active = false }
   }, [session.userId, revision])
+
+  useEffect(() => {
+    let active = true
+    void biometrics?.status().then((value) => { if (active) setBiometricEnabled(value.enabled) }).catch(() => {})
+    return () => { active = false }
+  }, [biometrics])
 
   async function run(task: () => Promise<void>) {
     if (busy) return
@@ -105,6 +114,16 @@ export default function AccountSettings({ session, logout }: { session: AuthSess
     {notice && <p role="status">{notice}</p>}
 
     <div className="settings-grid">
+      {biometrics && <section className="settings-section">
+        <h3><Fingerprint size={17} />{zh ? '生物识别快捷解锁' : 'Biometric unlock'}</h3>
+        <p>{zh ? '重新启动应用时，使用本机指纹或面容恢复已登录会话。' : 'Use the device fingerprint or face scan to restore your session after restart.'}</p>
+        <button type="button" className="workspace-tool" disabled={busy || biometricEnabled === undefined}
+          onClick={() => void run(async () => {
+            const next = !biometricEnabled
+            await biometrics.authenticate(next)
+            setBiometricEnabled(next)
+          })}>{biometricEnabled ? (zh ? '关闭' : 'Turn off') : (zh ? '开启' : 'Turn on')}</button>
+      </section>}
       <section className="settings-section">
         <h3><KeyRound size={17} />{zh ? '登录密码' : 'Sign-in password'}</h3>
         <p>{overview?.password_changed_at ? `${zh ? '上次修改' : 'Last changed'} · ${date.format(new Date(overview.password_changed_at))}`

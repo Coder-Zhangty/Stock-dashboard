@@ -91,7 +91,8 @@ class MobilePush:
         response = await self.client.post(f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
             headers={"authorization": f"Bearer {access}"}, json={"message": {
                 "token": token, "notification": {"title": notice["title"], "body": notice["message"][:500]},
-                "android": {"priority": "high", "notification": {"sound": "default", "tag": notice["event_id"]}},
+                "android": {"priority": "high", "notification": {
+                    "sound": "default", "tag": notice["event_id"], "channel_id": "trade_alerts"}},
                 "data": {"deep_link": notice["deep_link"], "event_id": notice["event_id"]},
             }})
         error = _response_json(response).get("error", {})

@@ -23,6 +23,8 @@ import type { SettingsPage } from './components/settings/SettingsDrawer'
 import { matchesShortcut } from './components/settings/terminalPreferences'
 import { desktopApprovalId } from './features/desktop/desktopApprovalId'
 import type { EventRow } from './features/researchCenter/contracts'
+import { nativeChartTarget, platformBridge, takeNativeChartLink } from './services/platformAccount'
+import { requestJson, WORKSPACE_HEADERS } from './services/api'
 
 const StockDetail = lazy(() => import('./features/dashboard/StockDetail'))
 const ChartWorkspace = lazy(() => import('./features/dashboard/ChartWorkspace'))
@@ -56,10 +58,12 @@ function WorkspaceNotice({ open }: { open: (page: Page) => void }) {
     <strong>{notice.title}{noticeCount > 1 && ` (${noticeCount})`}</strong><p className="my-2 break-words">{notice.message}</p>
     <button type="button" className="workspace-tool" onClick={() => {
       const url = new URL(notice.deep_link)
-      const target = pageForAlert(url)
+      const chart = nativeChartTarget(url)
+      const target = pageForAlert(url) ?? (chart && pageForLink(chart))
       if (target) {
-        if (new URLSearchParams(location.search).get('desktop') === '1') url.searchParams.set('desktop', '1')
-        window.history.replaceState(null, '', `/${url.search}`)
+        const next = chart ?? url
+        if (new URLSearchParams(location.search).get('desktop') === '1') next.searchParams.set('desktop', '1')
+        window.history.replaceState(null, '', `/${next.search}`)
         open(target)
       }
       dismissNotice()
@@ -161,12 +165,49 @@ function App() {
     const screener = url.searchParams.get('view') === 'screener'
     const chatOpen = url.searchParams.get('panel') === 'ai' || url.searchParams.has('device') || url.searchParams.has('autopilot')
     const page: Page = alert ?? shared ?? { view: screener ? 'screener' : 'chart', stock: readWorkspacePreferences().symbol }
-    return { desktop: !!window.electronAPI?.isElectron || url.searchParams.get('desktop') === '1',
+    return { desktop: platformBridge()?.platform === 'DESKTOP' || !!window.electronAPI?.isElectron || url.searchParams.get('desktop') === '1',
       page, chatOpen, entry: alert || shared || screener || chatOpen ? { page, chatOpen } : undefined }
   })
   const [page, setPage] = useState(launch.page)
   const [chatOpen, setChatOpen] = useState(launch.chatOpen)
   const desktop = useDesktopTabs(launch.desktop, launch.entry)
+  useEffect(() => { window.dispatchEvent(new Event('trade:web-ready')) }, [])
+  useEffect(() => {
+    const openSignIn = () => setSettings('account')
+    window.addEventListener('trade:remote-logout', openSignIn)
+    return () => window.removeEventListener('trade:remote-logout', openSignIn)
+  }, [])
+  useEffect(() => {
+    const bridge = platformBridge()
+    if (!bridge || !session?.userId) return
+    let active = true
+    let stop: (() => void) | undefined
+    let push: { channel: 'APNS' | 'FCM'; token: string } | undefined
+    const controller = new AbortController()
+    const send = () => {
+      if (!push || !active) return
+      void requestJson('/api/v1/devices/register', { method: 'PUT', signal: controller.signal,
+        headers: { ...WORKSPACE_HEADERS, 'X-Workspace-User': session.userId }, body: JSON.stringify(push) }).catch(() => {})
+    }
+    window.addEventListener('online', send)
+    void bridge.pushNotification.register((credential) => {
+      push = credential
+      send()
+    }).then((remove) => { if (active) stop = remove; else remove() }).catch(() => {})
+    return () => { active = false; controller.abort(); stop?.(); window.removeEventListener('online', send) }
+  }, [session?.userId])
+  useEffect(() => {
+    const follow = () => {
+      const link = takeNativeChartLink()
+      if (!link) return
+      const target = new URL(link)
+      if (launch.desktop) target.searchParams.set('desktop', '1')
+      if (target.href !== location.href) location.replace(target)
+    }
+    window.addEventListener('trade:chart-link', follow)
+    follow()
+    return () => window.removeEventListener('trade:chart-link', follow)
+  }, [launch.desktop])
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (!matchesShortcut(event, 'settings')) return

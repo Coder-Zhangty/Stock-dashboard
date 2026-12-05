@@ -1,0 +1,73 @@
+apply plugin: 'com.android.application'
+
+android {
+    sourceSets.main.java.srcDir '../../../../packages/platform-bridge/android/src/main/java'
+    namespace "com.tradedashboard.mobile"
+    compileSdk rootProject.ext.compileSdkVersion
+    buildToolsVersion '35.0.0'
+    defaultConfig {
+        applicationId "com.tradedashboard.mobile"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode((System.getenv('ANDROID_VERSION_CODE') ?: '1002000').toInteger())
+        versionName(System.getenv('FIN_RELEASE_VERSION') ?: '1.2.0')
+        buildConfigField "String", "GATEWAY", groovy.json.JsonOutput.toJson(System.getenv('VITE_API_BASE_URL') ?: 'https://trading.hyeroomy.com')
+        buildConfigField "String", "OTA_PUBLIC_KEY", groovy.json.JsonOutput.toJson(System.getenv('ANDROID_OTA_PUBLIC_KEY') ?: '')
+        buildConfigField "long", "OTA_BASE_REVISION", (System.getenv('ANDROID_OTA_BASE_REVISION') ?: '0') + 'L'
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            def path = System.getenv('ANDROID_KEYSTORE_PATH')
+            if (path) {
+                storeFile file(path)
+                storePassword System.getenv('ANDROID_KEYSTORE_PWD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (System.getenv('ANDROID_KEYSTORE_PATH')) signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation 'androidx.biometric:biometric:1.1.0'
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

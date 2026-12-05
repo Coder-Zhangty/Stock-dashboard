@@ -150,6 +150,16 @@ class Settings(BaseSettings):
     ai_show_mock: bool = False
     auth_hardening_enabled: bool = False
     auth_desktop_pkce_enabled: bool = False
+    auth_native_pkce_enabled: bool = False
+    app_android_sha256: str = ""
+    app_ios_team_id: str = ""
+
+    def client_origins(self):
+        origins = [value.strip() for value in self.cors_origins.split(",") if value.strip()]
+        if self.auth_native_pkce_enabled:
+            origins += ["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost",
+                        "capacitor://trade.localhost", "https://trade.localhost"]
+        return origins
     auth_web_memory_enabled: bool = False
     auth_redis_url: str = ""
     auth_disposable_email_domains: str = ""
@@ -198,8 +208,8 @@ class Settings(BaseSettings):
     # ── External APIs ──
     tushare_token: str = ""
     fmp_api_key: str = ""
-    research_center_features: str = ""
-    research_center_sources: str = ""
+    research_center_features: str | None = None
+    research_center_sources: str | None = None
     research_center_model_sources: str = ""
     research_center_fred_api_key: str = ""
     research_center_auto_audit: bool = False
@@ -296,7 +306,7 @@ class Settings(BaseSettings):
         if self.auth_hardening_enabled and not (self.auth_redis_url and self.turnstile_secret_key and
                 self.turnstile_site_key and self.smtp_host and (self.auth_email_from or self.smtp_username)):
             errors.append("Hardened registration requires Redis, Turnstile keys, and SMTP.")
-        if self.auth_hardening_enabled or self.auth_web_memory_enabled or self.auth_desktop_pkce_enabled:
+        if self.auth_hardening_enabled or self.auth_web_memory_enabled or self.auth_desktop_pkce_enabled or self.auth_native_pkce_enabled:
             if not self.auth_public_url.startswith("https://") or not self.session_cookie_secure or self.session_cookie_samesite != "lax":
                 errors.append("Hardened authentication requires an HTTPS AUTH_PUBLIC_URL and Secure, SameSite=Lax cookies.")
             if not 10 <= self.access_token_expire_minutes <= 15 or not 14 <= self.session_ttl_days <= 30:

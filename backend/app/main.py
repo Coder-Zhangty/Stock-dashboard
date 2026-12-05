@@ -16,6 +16,7 @@ from app.core.logging_config import setup_logging
 from app.core.scheduler import init_scheduler, shutdown_scheduler
 from app.api.deps import access_user
 from app.api.routes import llm_profiles as llm_profile_routes
+from app.api.routes import client_gateway
 from app.api.routes import market, news, watchlist, ws as ws_routes
 from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
 from app.api.routes import cloud_workspace, delta_sync, futu_market, grounded_report, knowledge, realtime_market, research, microstructure, trading
@@ -147,7 +148,7 @@ async def verify_workspace_owner(request: Request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in settings.cors_origins.split(",")],
+    allow_origins=settings.client_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -156,6 +157,7 @@ app.add_middleware(
 
 # Market routes (already prefixed with /api/...)
 app.include_router(market.router)
+app.include_router(client_gateway.router)
 app.include_router(news.router)
 app.include_router(watchlist.router)
 app.include_router(ws_routes.router)

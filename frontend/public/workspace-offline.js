@@ -1,5 +1,6 @@
 const SHELL = 'trade-dashboard-shell-v1'
-const isAsset = (url) => url.origin === self.location.origin && url.pathname.startsWith('/assets/')
+const isAsset = (url) => url.origin === self.location.origin && (url.pathname.startsWith('/assets/') ||
+  ['/realtime_core.wasm', '/manifest.webmanifest', '/pwa-192.png', '/pwa-512.png'].includes(url.pathname))
 
 self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()))
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))

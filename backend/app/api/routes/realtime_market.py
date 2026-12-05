@@ -39,7 +39,7 @@ def allow_socket(socket, *, user=False):
         # Native clients can omit Origin; private sockets still require an access token.
         return not user or socket.headers.get("authorization", "").startswith("Bearer ")
     host = socket.headers.get("host")
-    return origin in {value.strip() for value in settings.cors_origins.split(",")} or (
+    return origin in settings.client_origins() or (
         urlsplit(origin).scheme in ("http", "https") and urlsplit(origin).netloc == host
     )
 

@@ -144,7 +144,7 @@ export function pageLink(page: Page | null) {
 }
 
 export function pageForLink(url: URL): Page | null | undefined {
-  if (url.origin !== location.origin || url.pathname !== '/') return undefined
+  if (url.origin !== location.origin || !['/', '/index.html'].includes(url.pathname)) return undefined
   const view = url.searchParams.get('view')
   const market = url.searchParams.get('market')
   const code = url.searchParams.get('symbol')

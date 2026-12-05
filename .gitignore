@@ -1,58 +1,84 @@
-# Dependencies
+# Dependencies and local environments
 node_modules/
-__pycache__/
-*.pyc
-*.pyo
 .venv/
 venv/
 env/
-
-# Secrets & environment
-.env
-.env.local
-.env.production
-部署命令.txt
-
-# IDE / Editor
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Build output
-dist/
-build/
+__pycache__/
+*.py[cod]
 *.egg-info/
 
-# Database files
+# Local configuration, credentials, and signing material
+.env
+.env.*
+!.env.example
+!.env.*.example
+local.properties
+*.key
+*.pem
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+/apps/desktop/src-tauri/release.conf.json
+/部署命令.txt
+/12.5技术文档2.txt
+
+# Generated builds and installers
+.turbo/
+dist/
+build/
+target/
+.gradle/
+.build/
+DerivedData/
+*.tsbuildinfo
+*.exe
+*.msi
+*.apk
+*.aab
+*.ipa
+*.xcarchive/
+/apps/mobile/ios/App/App/public/
+/apps/desktop/src-tauri/gen/
+
+# Runtime storage and logs
+/backend/storage/
+/backend/data/
+/data/
 *.db
-*.db-shm
-*.db-wal
+*.db-*
 *.sqlite
+*.sqlite-*
 *.sqlite3
-
-# Runtime storage
-backend/storage/
-
-# Claude Code
-.claude/
-
-# Logs
+*.sqlite3-*
+*.mmdb
 *.log
 logs/
 
-# Test cache
+# Tests and tooling
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
 .tox/
+.coverage
+.coverage.*
 coverage/
+playwright-report/
+test-results/
 
-.env.*
-!.env.example
-*.key
-*.pem
-*.p12
-*.pfx
+# Local IDE and OS files
+.claude/
+.vscode/
+.idea/
+xcuserdata/
+*.xcuserstate
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+Desktop.ini

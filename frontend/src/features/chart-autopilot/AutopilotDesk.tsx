@@ -3,6 +3,8 @@ import { useI18n } from '../../i18n/I18nProvider'
 import { toErrorMessage } from '../../services/api'
 import { autopilot, type Analogs, type IntelCard, type Memory, type PlaybookMatch, type Position, type SnapshotChart } from '../../services/autopilot'
 import { useAutopilotContext } from '../dashboard/useAutopilot'
+import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
+import { readPrivate, savePrivate, type PrivateRule } from '../../services/offlinePlaybook'
 
 const percent = (value?: number | null) => value == null ? '—' : `${(value * 100).toFixed(1)}%`
 
@@ -57,6 +59,7 @@ export function PlaybookReadout({ matches }: { matches?: PlaybookMatch[] }) {
 
 export default function AutopilotDesk() {
   const agent = useAutopilotContext()
+  const { userId: owner, delta } = useCloudWorkspace()
   const { locale } = useI18n()
   const zh = locale.startsWith('zh')
   const [view, setView] = useState<'intel' | 'journal' | 'playbook'>('intel')
@@ -69,10 +72,26 @@ export default function AutopilotDesk() {
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
   const [annotation, setAnnotation] = useState<{ id: string; notes: string; kind: 'WINNING_SETUP' | 'LOSING_LESSON' }>()
+  const [cachedPlaybook, setCachedPlaybook] = useState(false)
+  const [queued, setQueued] = useState<(PrivateRule & { key: string; error?: string | null })[]>([])
+  const playbookRevision = Math.max(0, ...Object.values(delta?.store.entities ?? {})
+    .filter((item) => item.entity_type === 'PLAYBOOK').map((item) => item.cursor))
+  const playbookAvailable = !!agent?.capabilities?.playbook_available || cachedPlaybook
+
+  useEffect(() => {
+    if (!owner || view !== 'playbook') return
+    let active = true
+    const edits = (delta?.store.outbox ?? []).filter(({ op }) => op.entity_type === 'PLAYBOOK')
+    void Promise.all(edits.map(async ({ op, failure }) => {
+      const value = await readPrivate<PrivateRule>(owner, op.entity_id)
+      return value && { ...value, key: op.entity_id, error: failure?.reason }
+    })).then((values) => { if (active) setQueued(values.filter((value) => value !== undefined)) }).catch(() => {})
+    return () => { active = false }
+  }, [owner, view, delta?.store.outbox])
 
   useEffect(() => {
     const abort = new AbortController()
-    const available = view !== 'playbook' || agent?.capabilities?.playbook_available
+    const available = view !== 'playbook' || owner
     let timer: number
     async function load() {
       try {
@@ -82,7 +101,17 @@ export default function AutopilotDesk() {
             autopilot<Position[]>('positions?closed=true', 'GET', undefined, abort.signal)])
           if (!abort.signal.aborted) setPositions([...active, ...closed])
         }
-        if (view === 'playbook') setMemories(await autopilot<Memory[]>('playbook', 'GET', undefined, abort.signal))
+        if (view === 'playbook' && owner) {
+          const local = await readPrivate<Memory[]>(owner, 'known').catch(() => undefined)
+          if (local && !abort.signal.aborted) { setMemories(local); setCachedPlaybook(true) }
+          if (!navigator.onLine || !agent?.capabilities?.playbook_available) return
+          const latest = await autopilot<Memory[]>('playbook', 'GET', undefined, abort.signal)
+          if (!abort.signal.aborted) {
+            setMemories(latest)
+            setCachedPlaybook(true)
+            void savePrivate(owner, 'known', latest).catch(() => {})
+          }
+        }
       } catch (cause) {
         if (!abort.signal.aborted) setError(toErrorMessage(cause))
       } finally {
@@ -92,7 +121,7 @@ export default function AutopilotDesk() {
     setError('')
     if (available) void load()
     return () => { abort.abort(); clearTimeout(timer) }
-  }, [view, reload, agent?.capabilities?.playbook_available])
+  }, [view, reload, owner, playbookRevision, agent?.capabilities?.playbook_available])
 
   async function write(action: () => Promise<unknown>) {
     setSaving(true)
@@ -190,10 +219,21 @@ export default function AutopilotDesk() {
         </form>}
       </details>
     </article>))}
-    {view === 'playbook' && (agent?.capabilities?.playbook_available ? <>
+    {view === 'playbook' && (playbookAvailable ? <>
       <form className="space-y-2" onSubmit={(event) => {
         event.preventDefault()
-        void write(async () => { await autopilot('playbook/rules', 'POST', { title, content_markdown: text }); setTitle(''); setText('') })
+        void write(async () => {
+          const rule = { title: title.trim(), content_markdown: text.trim() }
+          if (!rule.title || !rule.content_markdown) return
+          if (owner && delta?.enabled) {
+            const id = crypto.randomUUID()
+            await savePrivate(owner, id, rule)
+            try {
+              await delta.enqueue([{ kind: 'PLAYBOOK', id, value: { queued: true }, before: null }])
+            } catch (error) { await savePrivate(owner, id, null); throw error }
+          } else await autopilot('playbook/rules', 'POST', rule)
+          setTitle(''); setText('')
+        })
       }}>
         <label className="studio-field">{zh ? '交易铁律标题' : 'Trading rule title'}
           <input value={title} required maxLength={128} onChange={(event) => setTitle(event.target.value)} /></label>
@@ -201,6 +241,15 @@ export default function AutopilotDesk() {
           aria-label={zh ? '交易铁律正文' : 'Trading rule text'} placeholder={zh ? '例如：财报前 3 日不新开仓，量比至少 2.0' : 'Example: avoid new positions within 3 days of earnings'} onChange={(event) => setText(event.target.value)} />
         <button className="workspace-tool" disabled={saving}>{zh ? '保存交易铁律' : 'Save trading rule'}</button>
       </form>
+      {queued.map((rule) => <article key={rule.key} className="rounded border border-border-color p-2">
+        <strong>{rule.title}</strong><p>{rule.content_markdown}</p>
+        <small>{rule.error || (zh ? '待同步' : 'Pending sync')}</small>
+        {rule.error && owner && delta && <button type="button" className="workspace-tool ml-2" disabled={saving}
+          onClick={() => void write(async () => {
+            await delta.resolve('PLAYBOOK', rule.key, false)
+            await savePrivate(owner, rule.key, null)
+          })}>{zh ? '移除失败的草稿' : 'Discard failed draft'}</button>}
+      </article>)}
       {memories.map((memory) => <article key={memory.memory_id} className="rounded border border-border-color p-2">
         <strong>{memory.title}</strong> · {memory.memory_type}<p>{memory.content_markdown}</p>
         {Object.entries(memory.structured_conditions).map(([key, value]) => <p key={key}>{key}: {String(value ?? '—')}</p>)}

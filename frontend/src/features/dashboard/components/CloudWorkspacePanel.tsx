@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Cloud, X } from 'lucide-react'
+import { Cloud, ChevronUp, ChevronDown, X } from 'lucide-react'
 import { useCloudWorkspace } from '../../../contexts/CloudWorkspaceContext'
 import { useI18n } from '../../../i18n/I18nProvider'
 import { requestJson, toErrorMessage, WORKSPACE_HEADERS } from '../../../services/api'
@@ -184,8 +184,19 @@ export default function CloudWorkspacePanel({ session, layout, instrument, close
                 }) }))
               })}>{t('cloud.importLocal')}</button>
             </div>
-            <ul className="cloud-rows">{selectedGroup.items.map((item) =>
-              <li key={`${item.market}:${item.code}`}><span>{item.code} · {item.name} <small>{item.market}</small></span>
+             <ul className="cloud-rows">{selectedGroup.items.map((item, index) =>
+               <li key={`${item.market}:${item.code}`}><span>{item.code} · {item.name} <small>{item.market}</small></span>
+                 {[-1, 1].map((direction) => <button type="button" key={direction} className="workspace-tool"
+                   aria-label={`${direction < 0 ? '↑' : '↓'} ${item.code}`}
+                   disabled={index + direction < 0 || index + direction >= selectedGroup.items.length}
+                   onClick={() => cloud.editAssets((assets) => ({ ...assets, watch_groups: assets.watch_groups.map((group) => {
+                     if (group.id !== selectedGroup.id) return group
+                     const at = group.items.findIndex((value) => value.code === item.code && value.market === item.market)
+                     if (at < 0 || !group.items[at + direction]) return group
+                     const items = [...group.items]
+                     ;[items[at], items[at + direction]] = [items[at + direction], items[at]]
+                     return { ...group, items }
+                   }) }))}>{direction < 0 ? <ChevronUp size={14} /> : <ChevronDown size={14} />}</button>)}
                 <button type="button" className="workspace-tool" aria-label={`${t('cloud.remove')} ${item.code}`} onClick={() =>
                   cloud.editAssets((assets) => ({ ...assets, watch_groups: assets.watch_groups.map((group) => group.id === selectedGroup.id
                     ? { ...group, items: group.items.filter((value) => value.market !== item.market || value.code !== item.code) } : group) }))

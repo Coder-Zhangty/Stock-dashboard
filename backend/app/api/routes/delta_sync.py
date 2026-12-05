@@ -38,5 +38,7 @@ def push(user: User, batch: Annotated[Push, Depends(read_batch)]):
 
 
 @router.get("/pull", response_model=PullResult)
-def pull(user: User, after: int = Query(0, ge=0, le=9_007_199_254_740_991), limit: int = Query(100, ge=1, le=250)):
-    return delta_sync.pull(user.id, after, limit)
+def pull(user: User, after: int = Query(0, ge=0, le=9_007_199_254_740_991),
+         since_rev: int | None = Query(None, ge=0, le=9_007_199_254_740_991),
+         limit: int = Query(100, ge=1, le=250)):
+    return delta_sync.pull(user.id, since_rev if since_rev is not None else after, limit)

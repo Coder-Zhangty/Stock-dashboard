@@ -1,0 +1,14 @@
+{
+  "name": "@fin/sync-client",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./account": "./src/account.ts",
+    "./delta": "./src/delta.ts",
+    "./gateway": "./src/gateway.ts"
+  },
+  "dependencies": {
+    "@fin/platform-bridge": "workspace:*",
+    "@msgpack/msgpack": "^3.1.3"
+  }
+}

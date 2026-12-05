@@ -1,7 +1,7 @@
+import type { KernelConfig } from '../../../../packages/core-engine/src/contracts'
 import type { PlotSpec, PlotValue } from '../../types/indicator'
 import type { Bar, Study } from './protocol'
 
-type KernelConfig = [kind: number, source: number, a: number, b: number, c: number, option: number]
 type Exports = {
   memory: WebAssembly.Memory
   rt_new(intraday: number): number
@@ -11,7 +11,7 @@ type Exports = {
   rt_values(engine: number): number
 }
 
-function configuration({ manifest, params: p }: Study): KernelConfig | null {
+export function configuration({ manifest, params: p }: Study): KernelConfig | null {
   const source = ['close', 'open', 'high', 'low', 'hl2', 'hlc3'].indexOf(String(p.source ?? 'close'))
   if (source < 0) return null
   const length = Number(p.length ?? p.timeperiod ?? 1)

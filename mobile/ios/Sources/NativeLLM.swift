@@ -8,6 +8,8 @@ final class NativeLLM: NSObject, WKScriptMessageHandler, URLSessionDataDelegate 
     private static let reserved: Set<String> = ["host", "cookie", "connection", "content-length", "transfer-encoding",
                                                 "origin", "referer"]
     weak var page: WKWebView?
+    var originScheme = "https"
+    var originHost = "trading.hyeroomy.com"
     private let vaultWorker = DispatchQueue(label: "trade.mobile.vault")
     private var requests: [Int: Transfer] = [:]
     private lazy var session: URLSession = {
@@ -33,8 +35,8 @@ final class NativeLLM: NSObject, WKScriptMessageHandler, URLSessionDataDelegate 
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let origin = message.frameInfo.securityOrigin
-        guard message.frameInfo.isMainFrame, origin.protocol == "https", origin.host == Workbench.host,
-              origin.port == 0 || origin.port == 443, let raw = message.body as? String,
+        guard message.frameInfo.isMainFrame, origin.protocol == originScheme, origin.host == originHost,
+              origin.port == 0 || originScheme == "https" && origin.port == 443, let raw = message.body as? String,
               raw.utf8.count <= Self.limit + 100_000, let bytes = raw.data(using: .utf8),
               let input = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
               let id = input["id"] as? String, UUID(uuidString: id) != nil else { return }
@@ -52,8 +54,8 @@ final class NativeLLM: NSObject, WKScriptMessageHandler, URLSessionDataDelegate 
         guard let json = try? JSONSerialization.data(withJSONObject: value),
               let text = String(data: json, encoding: .utf8) else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let page = self?.page, page.url?.scheme == "https", page.url?.host == Workbench.host,
-                  page.url?.port == nil || page.url?.port == 443 else { return }
+            guard let self, let page = self.page, page.url?.scheme == self.originScheme, page.url?.host == self.originHost,
+                  page.url?.port == nil || self.originScheme == "https" && page.url?.port == 443 else { return }
             page.callAsyncJavaScript("window.__tradeNativeLLM?.(message)", arguments: ["message": text],
                                      in: nil, in: .page, completionHandler: nil)
         }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { AlarmClock, BarChart3, Bookmark, BookOpen, Camera, ChartCandlestick, ChartLine, CirclePlay, Cloud, Grid2X2, Maximize2, Menu, Minimize2, Plus, SlidersHorizontal, X } from 'lucide-react'
 import { PriceScaleMode, type IChartApi } from 'lightweight-charts'
 import KLineChart, { toChartTime, type ChartViewport, type ReadLiveSnapshot } from '../../components/KLineChart'
@@ -10,7 +10,7 @@ import { useChatContext } from '../../contexts/ChatContext'
 import { useCloudWorkspace } from '../../contexts/CloudWorkspaceContext'
 import { useAppearance } from '../../contexts/AppearanceContext'
 import MarketColorSettings from '../../components/settings/MarketColorSettings'
-import { matchesShortcut } from '../../components/settings/terminalPreferences'
+import { chartDefaults, matchesShortcut } from '../../components/settings/terminalPreferences'
 import { createDrawing, drawingPointCount, isFreehandDrawing, validPosition, type DrawingPoint, type DrawingTool } from '../../lib/chartDrawings'
 import { ChartSync, normalizedComparisons, type ChartCursor } from '../../lib/chartSync'
 import type { MarketContext } from '../../types'
@@ -329,7 +329,8 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   const realtime = useChartStream(symbol, timeframe, !snapshot, series?.adjustment === 'forward' ? 'forward' : canAdjust ? adjustment : undefined)
   const [collapsedIndicators, setCollapsedIndicators] = useState(false)
   const [marketDataOpen, setMarketDataOpen] = useState(false)
-  const capabilities = useResearchCapabilities()
+  const researchCapabilities = useResearchCapabilities()
+  const capabilities = researchCapabilities?.data
   const researchName = locale.startsWith('zh') ? '投研中心' : 'Research center'
   const [researchModal, setResearchModal] = useState<{ initial: Module; symbol?: Target } | undefined>(() =>
     initialResearch ? { initial: initialResearch, symbol: f10Target(symbol) } : undefined)
@@ -432,25 +433,35 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   const [controller] = useState(() => new ChartSync())
   const count = focusMode ? 1 : Math.min(grid.count, paneLimit)
   const stacked = grid.sharedAxis && count > 1 && (loading || data.length > 0)
-   const sync = (grid.crosshair && !stacked || syncAcrossWindows) ? controller : undefined
-    const targetPane = activePane < count ? activePane : 0
-    const activeSymbol = grid.linked || targetPane === 0 ? symbol : grid.panes[targetPane - 1]?.symbol ?? symbol
-    const activeStock = f10Target(activeSymbol, activeSymbol === symbol ? identity.kind : undefined)
-    const stockMarket = activeStock?.market
-    const stockCode = activeStock?.code
-    const activeScope = activeStock ? `${activeStock.market}:${activeStock.code}` :
-      activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ? `${activeSymbol.market}:${activeSymbol.code}` : null
-    const [positioningRevision, refreshPositioning] = useState(0)
-    const positioning = useResource<{ crowded_trade_warning?: boolean; source?: string }>(
-      capabilities?.features.sentiment && activeScope ? `${INSTITUTIONAL_API}/sentiment/positioning/${encodeURIComponent(activeScope)}` : null,
-      positioningRevision)
-    const entry = capabilities && MODULES.find((module) => capabilities.features[module] &&
-      (!['f10', 'institutional'].includes(module) || !!activeStock))
-    const openF10 = capabilities?.features.f10 ? (item: WorkspaceSymbol, kind?: string) => {
-      const target = f10Target(item, kind)
-      if (target) setResearchModal({ initial: 'f10', symbol: target })
-    } : undefined
+  const sync = (grid.crosshair && !stacked || syncAcrossWindows) ? controller : undefined
+  const targetPane = activePane < count ? activePane : 0
+  const activeSymbol = grid.linked || targetPane === 0 ? symbol : grid.panes[targetPane - 1]?.symbol ?? symbol
+  const activeStock = f10Target(activeSymbol, activeSymbol === symbol ? identity.kind : undefined)
+  const stockMarket = activeStock?.market
+  const stockCode = activeStock?.code
+  const activeScope = activeStock ? `${activeStock.market}:${activeStock.code}` :
+    activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ? `${activeSymbol.market}:${activeSymbol.code}` : null
+  const [positioningRevision, refreshPositioning] = useState(0)
+  const positioning = useResource<{ crowded_trade_warning?: boolean; source?: string }>(
+    capabilities?.features.sentiment && activeScope ? `${INSTITUTIONAL_API}/sentiment/positioning/${encodeURIComponent(activeScope)}` : null,
+    positioningRevision)
+  const f10Enabled = capabilities?.features.f10
+  const entry = (!activeStock || !f10Enabled) && capabilities && MODULES.find((module) =>
+    module !== 'f10' && capabilities.features[module] && (module !== 'institutional' || !!activeStock))
+  const openF10 = useCallback((item: WorkspaceSymbol, kind?: string) => {
+    const target = f10Target(item, kind)
+    if (target) setResearchModal({ initial: 'f10', symbol: target })
+  }, [])
+  const shortcuts = chartDefaults().shortcuts
+  const f10Hint = shortcuts.research === 'off' ? '' : ` (${shortcuts.research.replace('Mod', 'Ctrl/⌘')})`
+  const symbolHint = shortcuts.symbol === 'off' ? '' : ` (${shortcuts.symbol.replace('Mod', 'Ctrl/⌘')})`
   const completedCalendarJump = useRef<EventRow | undefined>(undefined)
+
+  useEffect(() => {
+    if (researchModal?.initial !== 'f10' || !researchCapabilities || f10Enabled) return
+    setResearchModal(undefined)
+    toast(t('workspace.companyF10Unavailable'), 'error')
+  }, [researchModal, researchCapabilities, f10Enabled, toast, t])
 
   useEffect(() => { controller.setLocalEnabled(grid.crosshair && !stacked) }, [controller, grid.crosshair, stacked])
   useEffect(() => {
@@ -460,9 +471,9 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
   }, [activeScope, capabilities?.features.sentiment])
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (stockMarket && stockCode && capabilities?.features.f10 && matchesShortcut(event, 'research')) {
+      if (stockMarket && stockCode && matchesShortcut(event, 'research')) {
         event.preventDefault()
-        setResearchModal({ initial: 'f10', symbol: { market: stockMarket, code: stockCode } })
+        openF10({ market: stockMarket, code: stockCode })
       } else if (stockMarket && stockCode && capabilities?.features.institutional && matchesShortcut(event, 'institutional')) {
         event.preventDefault()
         setResearchModal({ initial: 'institutional', symbol: { market: stockMarket, code: stockCode } })
@@ -473,7 +484,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [stockMarket, stockCode, capabilities?.features.f10, capabilities?.features.institutional, setPickerOpen])
+  }, [stockMarket, stockCode, openF10, capabilities?.features.institutional, setPickerOpen])
   useEffect(() => {
     if (calendarEvent?.status === 'released') setPanel('events')
   }, [calendarEvent, setPanel])
@@ -835,7 +846,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
         {onOpenHome && <button type="button" className="workspace-tool" onClick={onOpenHome}
           aria-label={t('desktop.home')} title={t('desktop.home')}><Menu size={19} /></button>}
         <button className="workspace-ticker" type="button" onClick={() => setPickerOpen(true)}
-           aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={`${t('workspace.symbolSearch')} (Ctrl/⌘+K)`}>
+           aria-label={`${t('workspace.symbolSearch')} (${symbol.code})`} title={`${t('workspace.symbolSearch')}${symbolHint}`}>
            <InstrumentIcon symbol={symbol} venue={identity.exchange} {...identity} size={19} eager />
            <strong>{title}</strong>{title !== symbol.code && <small>{displayCode}</small>}
         </button>
@@ -863,10 +874,13 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
           aria-pressed={sidebarOpen && !chatPanel && panel === 'research'} aria-label={t('workspace.research')} title={t('workspace.research')}>
            <BarChart3 size={16} /> <span className="workspace-toolbar-label">{t('workspace.research')}</span>
           </button>
-           {entry && <button type="button" className="workspace-tool" aria-label={entry === 'f10' ? t('workspace.companyF10') : researchName}
-             title={entry === 'f10' ? t('workspace.companyF10') : researchName}
-             onClick={() => setResearchModal({ initial: entry, symbol: activeStock })}>
-            <BookOpen size={16} /><span className="workspace-toolbar-label">{entry === 'f10' ? 'F10' : researchName}</span>
+          {activeStock && <button type="button" className="workspace-tool" aria-label={t('workspace.companyF10')}
+            title={`${t('workspace.companyF10')}${f10Hint}`} onClick={() => openF10(activeStock)}>
+            <BookOpen size={16} /><span>F10</span>
+          </button>}
+          {entry && <button type="button" className="workspace-tool" aria-label={researchName} title={researchName}
+            onClick={() => setResearchModal({ initial: entry, symbol: activeStock })}>
+            <BookOpen size={16} /><span className="workspace-toolbar-label">{researchName}</span>
           </button>}
           <div className="workspace-toolbar-group workspace-toolbar-end">
             <button type="button" className="workspace-tool" aria-label={t('knowledge.title')} title={t('knowledge.title')}

@@ -1,26 +1,31 @@
 import { decode } from '@msgpack/msgpack'
-import { customStudy, Kernel, loadKernel, nativeStudy } from './kernel'
+import { configuration, customStudy, Kernel, loadKernel, nativeStudy } from './kernel'
+import { nativeReadout } from './nativeKernel'
 import { isBar, readFrame, type Bar, type Frame, type LiveRequest, type Snapshot, type Study, type StudyPacket, type WorkerReply } from './protocol'
 import { SharedWriter } from './ring'
+import { workerSockets } from '../../../../packages/sync-client/src/gateway'
 
-type Start = { request: LiveRequest; base: string; wasm: string; buffer?: SharedArrayBuffer; access?: string | null }
+type Start = { request: LiveRequest; base: string; wasm: string; buffer?: SharedArrayBuffer; access?: string | null;
+  port?: MessagePort; replayViaSocket?: boolean; indicatorPort?: MessagePort }
 const emit = (message: WorkerReply, transfer: Transferable[] = []) => self.postMessage(message, { transfer })
 const BACKLOG = 4096
-
-function websocket(base: string, path: string, params: URLSearchParams) {
-  const address = new URL(`${base}${path}?${params}`, self.location.origin)
-  address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:'
-  return new WebSocket(address.href)
-}
 
 self.onmessage = ({ data }: MessageEvent<Start>) => {
   self.onmessage = null
   void run(data).catch(() => emit({ type: 'status', status: 'snapshot' }))
 }
 
-async function run({ request, base, wasm, buffer, access }: Start) {
+async function run({ request, base, wasm, buffer, access, port, replayViaSocket, indicatorPort }: Start) {
+  const connectSocket = port ? workerSockets(port) : (url: URL) => new WebSocket(url)
+  function websocket(path: string, params: URLSearchParams) {
+    const address = new URL(`${base}${path}?${params}`, self.location.origin)
+    address.protocol = address.protocol === 'https:' ? 'wss:' : 'ws:'
+    return connectSocket(address)
+  }
   const studies = request.studies.filter(nativeStudy)
-  const engine = await loadKernel(wasm)
+  let native = indicatorPort
+  let engine = native ? undefined : await loadKernel(wasm)
+  let nativeQueue = Promise.resolve()
   const stride = 6 + studies.length * 3
   const writer = buffer ? new SharedWriter(buffer, stride) : undefined
   const queries = () => new URLSearchParams({ symbol: request.symbol, market: request.market, timeframe: request.timeframe })
@@ -56,7 +61,7 @@ async function run({ request, base, wasm, buffer, access }: Start) {
     if (generation !== studyGeneration) return
     const args = queries()
     if (request.owner) args.set('owner', request.owner)
-    const socket = websocket(base, '/api/v1/market/study-stream', args)
+    const socket = websocket('/api/v1/market/study-stream', args)
     customSockets.push(socket)
     socket.onopen = () => {
       if (access) socket.send(new TextEncoder().encode(JSON.stringify({ type: 'AUTH', token: access })))
@@ -86,12 +91,12 @@ async function run({ request, base, wasm, buffer, access }: Start) {
     }
   }
 
-  function sample(bar: Bar, closed: boolean, target?: Float64Array, offset = 0) {
+  function sample(bar: Bar, closed: boolean, target?: Float64Array, offset = 0, nativeValues?: Float64Array) {
     const stamp = bar[0]
     if (stamp < latest || stamp === latest && settled || stamp > latest && latest !== -1 && !settled) {
       throw new Error('Invalid market bar transition')
     }
-    const values = kernel!.sample(bar, closed)
+    const values = nativeValues ?? kernel!.sample(bar, closed)
     if (stamp !== latest) length++
     latest = stamp
     settled = closed
@@ -110,14 +115,29 @@ async function run({ request, base, wasm, buffer, access }: Start) {
     }
   }
 
-  function reset(snapshot: Snapshot) {
+  async function reset(snapshot: Snapshot, signal: AbortSignal) {
     const { bars, forming, seq, epoch, symbol_id: id, timeframe_s: seconds } = snapshot
     if (!/^[a-f0-9]{32}$/.test(epoch) || !Number.isSafeInteger(seq) || seq < 0 || !Number.isSafeInteger(id) || id < 1
       || ![300, 900, 1800, 3600, 86400].includes(seconds) || !Array.isArray(bars) || bars.length < 1 || bars.length > 10_000
       || !bars.every((bar, index) => isBar(bar) && (!index || bar[0] > bars[index - 1][0]))
       || forming !== null && forming !== bars.at(-1)?.[0]) throw new Error('Invalid market snapshot')
+    let values: Float64Array | undefined
+    const width = studies.length * 3
+    if (native) {
+      try {
+        values = await nativeReadout(native, {
+          type: 'reset', intraday: !['1D', '1W', '1M'].includes(request.timeframe),
+          settings: studies.map((study) => configuration(study)!), bars, forming,
+        }, bars.length * width)
+      } catch {
+        native.close()
+        native = undefined
+      }
+    }
+    if (!values && !engine) engine = await loadKernel(wasm)
+    if (signal.aborted) return
     kernel?.destroy()
-    kernel = new Kernel(engine, studies, request.timeframe)
+    kernel = values ? undefined : new Kernel(engine!, studies, request.timeframe)
     latest = -1
     settled = false
     length = 0
@@ -127,7 +147,9 @@ async function run({ request, base, wasm, buffer, access }: Start) {
     writer?.begin()
     const generation = writer?.reset()
     try {
-      for (let index = 0; index < bars.length; index++) sample(bars[index], bars[index][0] !== forming, rows, index * stride)
+      for (let index = 0; index < bars.length; index++) {
+        sample(bars[index], bars[index][0] !== forming, rows, index * stride, values?.subarray(index * width, (index + 1) * width))
+      }
       emit({ type: 'fence', epoch, generation, basis: {
         source: snapshot.source, adjustment: snapshot.adjustment, volume_unit: snapshot.volume_unit,
       } })
@@ -137,17 +159,22 @@ async function run({ request, base, wasm, buffer, access }: Start) {
     restartStudies()
   }
 
-  function advance(frame: Frame) {
+  function canAdvance(frame: Frame) {
     if (frame.id !== cursor.id || frame.seconds !== cursor.seconds
       || request.market === 'CRYPTO' && frame.bar[0] % (cursor.seconds * 1000)) {
       throw new Error('Market frame belongs to a different stream')
     }
-    if (frame.seq <= cursor.seq) return
+    if (frame.seq <= cursor.seq) return false
     if (frame.seq !== cursor.seq + 1) throw new Error('Market replay gap')
+    return true
+  }
+
+  function advance(frame: Frame, values?: Float64Array) {
+    if (!canAdvance(frame)) return
     const data = writer ? undefined : new Float64Array(stride)
     writer?.begin()
     try {
-      sample(frame.bar, frame.closed, data)
+      sample(frame.bar, frame.closed, data, 0, values)
       cursor.seq = frame.seq
     } finally {
       publish(data)
@@ -157,7 +184,7 @@ async function run({ request, base, wasm, buffer, access }: Start) {
   function open() {
     const args = queries()
     if (cursor.epoch) { args.set('epoch', cursor.epoch); args.set('after', String(cursor.seq)) }
-    const socket = websocket(base, '/api/v1/market/stream', args)
+    const socket = websocket('/api/v1/market/stream', args)
     const abort = new AbortController()
     socket.binaryType = 'arraybuffer'
     status(cursor.epoch ? 'recovering' : 'connecting')
@@ -166,9 +193,11 @@ async function run({ request, base, wasm, buffer, access }: Start) {
 
     function replace() {
       cursor.epoch = ''
+      abort.abort()
       socket.close(4000)
     }
     async function backfill(frame?: Frame) {
+      if (replayViaSocket) { abort.abort(); socket.close(4000); return }
       recovering = true
       if (frame) queued.push(frame)
       status('recovering')
@@ -196,13 +225,14 @@ async function run({ request, base, wasm, buffer, access }: Start) {
       }
     }
 
-    socket.onmessage = ({ data }) => {
+    async function receive({ data }: MessageEvent) {
       if (abort.signal.aborted) return
       try {
         if (typeof data === 'string') {
           const message = JSON.parse(data)
           if (message.type === 'snapshot') {
-            reset(message)
+            await reset(message, abort.signal)
+            if (abort.signal.aborted) return
             delay = 500
             status('live')
           } else if (message.type === 'waiting') {
@@ -221,15 +251,38 @@ async function run({ request, base, wasm, buffer, access }: Start) {
         }
         if (!cursor.epoch) { replace(); return }
         if (frame.seq > cursor.seq + 1) { void backfill(frame); return }
-        advance(frame)
+        let values: Float64Array | undefined
+        if (native && canAdvance(frame)) {
+          try {
+            values = await nativeReadout(native, { type: 'sample', bar: frame.bar, closed: frame.closed }, studies.length * 3)
+          } catch (error) {
+            native.close()
+            native = undefined
+            throw error
+          }
+          if (abort.signal.aborted) return
+        }
+        advance(frame, values)
         delay = 500
         status('live')
       } catch {
-        replace()
+        if (!abort.signal.aborted) replace()
       }
     }
+    let pending = 0
+    if (indicatorPort) {
+      socket.onmessage = (event) => {
+        if (abort.signal.aborted) return
+        if (pending >= BACKLOG) { replace(); return }
+        pending++
+        nativeQueue = nativeQueue.then(() => receive(event)).finally(() => { pending-- })
+      }
+    } else socket.onmessage = receive
     socket.onclose = () => {
       abort.abort()
+      // An in-flight native call may finish after this socket closes. Start from a
+      // new snapshot rather than replaying a bar the Rust engine already consumed.
+      if (native && pending) cursor.epoch = ''
       status(cursor.epoch ? 'recovering' : 'snapshot')
       self.setTimeout(open, delay)
       delay = Math.min(15_000, delay * 2)

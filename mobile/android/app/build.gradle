@@ -2,6 +2,7 @@ plugins {
     id 'com.android.application' version '8.9.2'
 }
 android {
+    sourceSets.main.java.srcDir '../../../packages/platform-bridge/android/src/main/java'
     namespace 'com.tradedashboard.mobile'
     compileSdk 35
     compileOptions {

@@ -46,7 +46,7 @@ def access_user(connection: HTTPConnection, first_frame_token: str = "") -> Sess
     authorization = connection.headers.get("authorization", "")
     scheme, _, bearer = authorization.partition(" ")
     header_access = connection.headers.get("x-trade-access-token", "") if (
-        settings.auth_desktop_pkce_enabled or settings.auth_web_memory_enabled
+        settings.auth_desktop_pkce_enabled or settings.auth_web_memory_enabled or settings.auth_native_pkce_enabled
     ) else ""
     if first_frame_token or header_access:
         token = first_frame_token or header_access
@@ -74,7 +74,7 @@ def access_user(connection: HTTPConnection, first_frame_token: str = "") -> Sess
 async def authenticate_socket(socket):
     """Called after accept; browser memory sessions authenticate in the first frame."""
     existing = await asyncio.to_thread(access_user, socket)
-    if existing or not settings.auth_web_memory_enabled:
+    if existing or not (settings.auth_web_memory_enabled or settings.auth_native_pkce_enabled):
         return existing, ""
     try:
         frame = await asyncio.wait_for(socket.receive(), timeout=5)

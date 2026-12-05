@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toErrorMessage } from '../services/api'
 import { appendEdits, drain, emptySync, entityKey, readSync, visibleEntities, type Edit, type EntityType, type SyncStore } from '../services/workspaceSync'
+import { pushDebounceMs } from '../../../packages/sync-client/src/delta'
 
 const ignore = () => {}
 
@@ -9,10 +10,12 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
   const [error, setError] = useState('')
   const channel = useRef<BroadcastChannel | null>(null)
   const wake = useRef(ignore)
+  const pullNow = useRef(ignore)
   const force = useRef<(() => Promise<void>) | undefined>(undefined)
   const active = useRef(false)
   const notify = useCallback((kind: 'queued' | 'updated') => channel.current?.postMessage(kind), [])
   const refresh = useCallback(() => wake.current(), [])
+  const catchUp = useCallback(() => pullNow.current(), [])
   const syncNow = useCallback(() => force.current?.() ?? Promise.resolve(), [])
 
   useEffect(() => {
@@ -39,9 +42,10 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
     }
     function schedule() {
       clearTimeout(timer)
-      timer = window.setTimeout(() => void run().catch(() => {}), 800)
+      timer = window.setTimeout(() => void run().catch(() => {}), pushDebounceMs)
     }
     wake.current = schedule
+    pullNow.current = () => { void run().catch(() => {}) }
     force.current = async () => {
       clearTimeout(timer)
       if (flight) await flight.catch(() => {})
@@ -61,6 +65,7 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
     return () => {
       active.current = false
       wake.current = ignore
+      pullNow.current = ignore
       force.current = undefined
       controller.abort()
       clearTimeout(timer)
@@ -94,6 +99,6 @@ export function useDeltaWorkspace(owner: string | null, enabled: boolean) {
   }), [update])
 
   const entities = useMemo(() => visibleEntities(store), [store])
-  return useMemo(() => ({ enabled, store, entities, enqueue, resolve, refresh, syncNow, error }),
-    [enabled, store, entities, enqueue, resolve, refresh, syncNow, error])
+  return useMemo(() => ({ enabled, store, entities, enqueue, resolve, refresh, catchUp, syncNow, error }),
+    [enabled, store, entities, enqueue, resolve, refresh, catchUp, syncNow, error])
 }

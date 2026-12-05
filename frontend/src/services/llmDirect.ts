@@ -1,5 +1,6 @@
 import type { LLMProtocol, ProfileDraft, SecretValues } from './aiProviderStore'
 import { mobileCancel, mobileLLM, mobileRequest } from './mobileLLM'
+import { platformBridge } from './platformAccount'
 
 export type DirectProfile = ProfileDraft & SecretValues & { model?: string }
 type Chunk = { status?: number; type?: string; chunk?: string; done?: boolean; error?: string }
@@ -50,6 +51,7 @@ async function* exchange(profile: DirectProfile, address: string, method: 'GET' 
     throw new LLMError(422, 'Use HTTPS or loopback HTTP.')
   const native = window.electronAPI
   const mobile = mobileLLM()
+  const providerFetch = platformBridge()?.providerFetch
   const keys = profile.apiKeys.length ? profile.apiKeys : ['']
   for (const [index, key] of keys.entries()) {
     signal?.throwIfAborted()
@@ -61,6 +63,29 @@ async function* exchange(profile: DirectProfile, address: string, method: 'GET' 
       if (profile.protocol === 'anthropic_messages') headers['x-api-key'] = key
       else if (profile.protocol === 'gemini_native') headers['x-goog-api-key'] = key
       else headers.authorization = `Bearer ${key}`
+    }
+    if (providerFetch) {
+      const transfer = new AbortController()
+      const timeout = AbortSignal.timeout(profile.timeoutSeconds * 1000)
+      const requestSignal = AbortSignal.any(signal ? [transfer.signal, timeout, signal] : [transfer.signal, timeout])
+      try {
+        const response = await providerFetch(address, { method, headers, body: data ? JSON.stringify(data) : undefined, signal: requestSignal })
+        if (response.status === 429 && index < keys.length - 1) continue
+        if (!response.ok) throw new LLMError(response.status, 'Provider rejected the request.')
+        if (!response.body) return
+        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) return
+            yield value
+          }
+        } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+      } catch (cause) {
+        signal?.throwIfAborted()
+        if (cause instanceof LLMError) throw cause
+        throw new LLMError(timeout.aborted ? 504 : 502, 'Device-direct request failed.')
+      } finally { transfer.abort() }
     }
     const id = crypto.randomUUID()
     const request = { id, url: address, method, headers, body: data ? JSON.stringify(data) : undefined,

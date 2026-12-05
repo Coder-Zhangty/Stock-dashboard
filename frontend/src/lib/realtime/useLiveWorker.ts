@@ -1,6 +1,9 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { currentAccessToken, getApiBaseUrl, refreshSession } from '../../services/api'
+import { linkMarketWorker } from '../../services/clientGateway'
+import { platformBridge } from '../../services/platformAccount'
 import { nativeStudy } from './kernel'
+import { connectNativeKernel } from './nativeKernel'
 import type { LiveBasis, LiveRequest, Study, StudyPacket, VenueStatus, WorkerReply } from './protocol'
 import { CAPACITY, createBuffer, SharedReader } from './ring'
 import { cancelFrame, queueFrame } from './frameQueue'
@@ -140,12 +143,18 @@ export function useLiveWorker(
       schedule()
     }
     worker.onerror = () => callbacks.current.onStatus?.({ status: 'snapshot' })
+    const connection = linkMarketWorker()
+    const platform = platformBridge()
+    const calculation = platform?.indicators && native.length ? connectNativeKernel(platform.indicators) : undefined
     worker.postMessage({
       request, buffer: shared, base: getApiBaseUrl(), wasm: `${import.meta.env.BASE_URL}realtime_core.wasm`,
-      access: currentAccessToken(),
-    })
+      replayViaSocket: platform?.platform === 'DESKTOP',
+      access: currentAccessToken(), port: connection.port, indicatorPort: calculation?.port,
+    }, calculation ? [connection.port, calculation.port] : [connection.port])
     return () => {
       closed = true
+      connection.close()
+      calculation?.close()
       worker.terminate()
       cancelFrame(render)
       observer?.disconnect()

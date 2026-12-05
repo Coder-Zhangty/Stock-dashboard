@@ -1,0 +1,16 @@
+{
+  "name": "@fin/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --dir ../../frontend exec vite build --outDir ../apps/web/dist --emptyOutDir",
+    "test": "pnpm --dir ../../frontend test",
+    "dev": "pnpm --dir ../../frontend dev"
+  },
+  "dependencies": {
+    "@fin/app-shell": "workspace:*",
+    "@fin/core-engine": "workspace:*",
+    "@fin/platform-bridge": "workspace:*",
+    "@fin/sync-client": "workspace:*"
+  }
+}

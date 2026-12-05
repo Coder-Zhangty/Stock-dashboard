@@ -1,4 +1,5 @@
-import { authenticateWebSocket, getApiBaseUrl, requestJson, WORKSPACE_HEADERS } from './api'
+import { getApiBaseUrl, requestJson, WORKSPACE_HEADERS } from './api'
+import { openClientSocket } from './clientGateway'
 import type { WorkspaceLayout, Snapshot, VersionedAssets, WorkspaceState, HistoryEntry, ObjectVersion } from '../types/cloudWorkspace'
 
 const ROOT = '/api/cloud-workspace'
@@ -31,18 +32,10 @@ export function openWorkspaceSocket(cursor: number, owner: string, delta = false
   server.pathname = `${server.pathname.replace(/\/$/, '')}${ROOT}/socket`
   server.search = new URLSearchParams({ after: String(cursor), owner }).toString()
   if (delta) server.searchParams.set('delta', 'true')
-  const socket = new WebSocket(server)
-  socket.addEventListener('open', () => authenticateWebSocket(socket), { once: true })
-  return socket
+  return openClientSocket(server)
 }
 
-// Stable fingerprints compare server data with the same draft written from React state.
-export function fingerprint(value: unknown): string {
-  return JSON.stringify(value, (_, item: unknown) =>
-    item && typeof item === 'object' && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item,
-  )
-}
+export { fingerprint } from '../../../packages/sync-client/src/delta'
 
 export function readCloudDraft<T>(key: string): T | undefined {
   try { return JSON.parse(sessionStorage.getItem(`trade-dashboard:cloud-draft:${key}`) ?? 'null') ?? undefined }

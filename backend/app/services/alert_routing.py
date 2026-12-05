@@ -66,6 +66,14 @@ def _foreground(conn, owner, stamp):
     ).fetchone() is not None
 
 
+def desktop_foreground(conn, owner, stamp):
+    return conn.execute(
+        """SELECT 1 FROM device_presence p JOIN user_sessions s ON s.id=p.session_id
+           WHERE s.user_id=? AND s.platform='DESKTOP' AND s.revoked_at IS NULL AND s.expires_at>?
+             AND p.foreground=1 AND p.expires_at>? LIMIT 1""", (owner, now().isoformat(), stamp),
+    ).fetchone() is not None
+
+
 def enqueue(conn, owner, event_id):
     stamp = now_ms()
     delay = FOREGROUND_GRACE_MS if _foreground(conn, owner, stamp) else 0
@@ -97,6 +105,31 @@ def acknowledge(user, connection_id, event_id):
             """UPDATE alert_notifications SET state='foreground',lease=NULL
                WHERE user_id=? AND event_id=? AND state='waiting'
                  AND EXISTS (SELECT 1 FROM device_presence WHERE connection_id=? AND session_id=? AND foreground=1 AND expires_at>?)""",
+            (user.id, event_id, connection_id, user.session_id, now_ms()),
+        )
+
+
+def waiting_intel(user):
+    stamp = now_ms()
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT * FROM autopilot_intelligence
+               WHERE user_id=? AND severity>=3 AND push_attempts=0 AND push_lease IS NULL
+                 AND push_next_at>? AND occurred_at>=?
+                 AND EXISTS (SELECT 1 FROM user_sessions WHERE id=? AND platform='DESKTOP')
+               ORDER BY occurred_at DESC LIMIT 30""",
+            (user.id, stamp, stamp - FOREGROUND_GRACE_MS, user.session_id),
+        ).fetchall()
+    return [_intel_notice(row) | {"type": "AUTOPILOT_NOTICE"} for row in rows]
+
+
+def acknowledge_intel(user, connection_id, event_id):
+    with get_db() as conn:
+        conn.execute(
+            """UPDATE autopilot_intelligence SET push_next_at=NULL
+               WHERE user_id=? AND id=? AND push_attempts=0 AND push_lease IS NULL
+                 AND EXISTS (SELECT 1 FROM device_presence p JOIN user_sessions s ON s.id=p.session_id
+                     WHERE p.connection_id=? AND p.session_id=? AND s.platform='DESKTOP' AND p.foreground=1 AND p.expires_at>?)""",
             (user.id, event_id, connection_id, user.session_id, now_ms()),
         )
 
@@ -214,12 +247,18 @@ def _claim_intel():
             (uuid4().hex, stamp + 60_000, stamp, stamp - 30 * 60_000)).fetchall()
 
 
-async def _deliver_intel(client, job, provider):
+def _intel_notice(job):
     data = json.loads(job["payload_json"])
     payload = {"type": job["kind"].split(":", 1)[0], "event_id": job["id"], "title": data["headline"], "severity": "CRITICAL" if job["severity"] == 4 else "HIGH",
                "message": data.get("summary") or "；".join(data.get("current_deviations", [])), "deep_link": "app://chart"}
     if data.get("market") and data.get("symbol"):
-        payload["deep_link"] += "?" + urlencode({"market": data["market"], "symbol": data["symbol"], "autopilot": 1})
+        payload["deep_link"] += "?" + urlencode({"market": data["market"], "symbol": data["symbol"],
+                                                 "timeframe": data.get("timeframe") or "1D", "autopilot": 1})
+    return payload
+
+
+async def _deliver_intel(client, job, provider):
+    payload = _intel_notice(job)
     delivered, retry = await _deliver_to_devices(client, job["user_id"], payload, set(json.loads(job["delivered_json"])), provider)
     attempts = job["push_attempts"] + 1
     with get_db() as conn:

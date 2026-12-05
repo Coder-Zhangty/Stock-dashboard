@@ -1,0 +1,281 @@
+name: Sign and release clients
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+concurrency:
+  group: client-release
+  cancel-in-progress: false
+
+env:
+  VITE_API_BASE_URL: https://trading.hyeroomy.com
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      semver: ${{ steps.version.outputs.semver }}
+      android: ${{ steps.version.outputs.android }}
+    steps:
+      - id: version
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]
+          IFS=. read -r major minor patch <<< "${GITHUB_REF_NAME#v}"
+          echo "semver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          echo "android=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))" >> "$GITHUB_OUTPUT"
+  web:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @fin/web test
+      - name: Build same-origin Web/PWA bundle
+        env: { VITE_API_BASE_URL: '' }
+        run: pnpm build:web
+      - uses: actions/upload-artifact@v4
+        with: { name: web, path: apps/web/dist, if-no-files-found: error }
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      FIN_GATEWAY_ORIGIN: https://trading.hyeroomy.com
+      FIN_GATEWAY_SPKI_PINS: ${{ vars.FIN_GATEWAY_SPKI_PINS }}
+      FIN_RELEASE_VERSION: ${{ needs.version.outputs.semver }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+      TAURI_UPDATER_PUBLIC_KEY: ${{ vars.TAURI_UPDATER_PUBLIC_KEY }}
+      WIN_PFX_B64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+      WIN_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: 'apps/desktop/src-tauri' }
+      - run: pnpm install --frozen-lockfile
+      - name: Sign NSIS and MSI and generate signed updater artifacts
+        shell: pwsh
+        run: |
+          foreach ($name in 'WIN_PFX_B64','WIN_PFX_PASSWORD','TAURI_SIGNING_PRIVATE_KEY','TAURI_UPDATER_PUBLIC_KEY','FIN_GATEWAY_SPKI_PINS') {
+            if (![Environment]::GetEnvironmentVariable($name)) { throw "$name is required for a release" }
+          }
+          $pins = @($env:FIN_GATEWAY_SPKI_PINS.Split(',') | ForEach-Object { $_.Trim() } | Sort-Object -CaseSensitive -Unique)
+          if ($pins.Count -lt 2) { throw 'Supply distinct current and backup SPKI pins.' }
+          foreach ($pin in $pins) {
+            if ([Convert]::FromBase64String($pin).Length -ne 32) { throw 'Each SPKI pin must be a Base64 SHA-256 hash.' }
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'windows-release.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WIN_PFX_B64))
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:WIN_PFX_PASSWORD -AsPlainText -Force)
+            $env:WINDOWS_SIGN_THUMBPRINT = $cert.Thumbprint
+            $script = (Resolve-Path scripts/sign-windows.ps1).Path
+            $config = @{
+              version = $env:FIN_RELEASE_VERSION
+              bundle = @{ createUpdaterArtifacts = $true; windows = @{ signCommand = @{
+                cmd = 'pwsh'; args = @('-NoProfile', '-File', $script, '%1')
+              }}}
+              plugins = @{ updater = @{ pubkey = $env:TAURI_UPDATER_PUBLIC_KEY; windows = @{ installMode = 'passive' } } }
+            }
+            $config | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 'apps/desktop/src-tauri/release.conf.json'
+            pnpm --filter @fin/desktop bundle --config src-tauri/release.conf.json --bundles nsis,msi
+            if ($LASTEXITCODE -ne 0) { throw 'Tauri bundle failed' }
+            $root = 'apps/desktop/src-tauri/target/release/bundle'
+            New-Item windows-release -ItemType Directory
+            Copy-Item "$root/nsis/*.exe","$root/nsis/*.sig","$root/msi/*.msi","$root/msi/*.sig" windows-release -ErrorAction Stop
+            $exe = Get-ChildItem windows-release -Filter '*.exe' | Select-Object -First 1
+            $signature = Get-Content "$($exe.FullName).sig" -Raw
+            $url = "$env:FIN_GATEWAY_ORIGIN/releases/windows-x86_64/$([uri]::EscapeDataString($exe.Name))"
+            @{
+              version = $env:FIN_RELEASE_VERSION
+              pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+              platforms = @{ 'windows-x86_64' = @{ url = $url; signature = $signature.Trim() } }
+            } | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 windows-release/latest.json
+          } finally {
+            if (Test-Path $pfx) { Remove-Item $pfx -Force }
+          }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: windows-release, if-no-files-found: error }
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      FIN_RELEASE_VERSION: ${{ needs.version.outputs.semver }}
+      ANDROID_VERSION_CODE: ${{ needs.version.outputs.android }}
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PWD: ${{ secrets.ANDROID_KEYSTORE_PWD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      ANDROID_OTA_PUBLIC_KEY: ${{ vars.ANDROID_OTA_PUBLIC_KEY }}
+      ANDROID_OTA_PRIVATE_KEY: ${{ secrets.ANDROID_OTA_PRIVATE_KEY }}
+      ANDROID_OTA_TARGET_VERSION_CODE: ${{ vars.ANDROID_OTA_TARGET_VERSION_CODE }}
+      GOOGLE_SERVICES_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @fin/mobile build:web
+      - name: Sign Android APK and App Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PWD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}" \
+            "${GOOGLE_SERVICES_BASE64:?}" "${ANDROID_OTA_PUBLIC_KEY:?}" "${ANDROID_OTA_PRIVATE_KEY:?}"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/android.keystore"
+          export ANDROID_OTA_BASE_REVISION="$GITHUB_RUN_NUMBER"
+          trap 'rm -f "$ANDROID_KEYSTORE_PATH" "$RUNNER_TEMP/android-ota.pem" apps/mobile/android/app/google-services.json' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          printf '%s' "$GOOGLE_SERVICES_BASE64" | base64 --decode > apps/mobile/android/app/google-services.json
+          pnpm --filter @fin/mobile exec cap sync android
+          (cd apps/mobile/android && bash gradlew --no-daemon assembleRelease bundleRelease)
+          ota_target="${ANDROID_OTA_TARGET_VERSION_CODE:-$ANDROID_VERSION_CODE}"
+          [[ "$ota_target" =~ ^[1-9][0-9]{0,8}$ ]]
+          ota_dir="android-release/ota/$ota_target"
+          mkdir -p "$ota_dir"
+          cp apps/mobile/android/app/build/outputs/apk/release/*.apk android-release/
+          cp apps/mobile/android/app/build/outputs/bundle/release/*.aab android-release/
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android-release/*.apk
+          jarsigner -verify android-release/*.aab | grep 'jar verified'
+          python scripts/release-web-bundle.py apps/mobile/dist "$ota_dir" "$GITHUB_RUN_NUMBER" "$ota_target"
+          printf '%s\n' "$ANDROID_OTA_PRIVATE_KEY" > "$RUNNER_TEMP/android-ota.pem"
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/android-ota.pem" -out "$ota_dir/latest.json.sig" "$ota_dir/latest.json"
+          printf '%s' "$ANDROID_OTA_PUBLIC_KEY" | base64 --decode > "$RUNNER_TEMP/android-ota.der"
+          openssl dgst -sha256 -keyform DER -verify "$RUNNER_TEMP/android-ota.der" -signature "$ota_dir/latest.json.sig" "$ota_dir/latest.json"
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: android-release, if-no-files-found: error }
+
+  ios:
+    needs: version
+    runs-on: macos-latest
+    env:
+      FIN_VERSION: ${{ needs.version.outputs.semver }}
+      APPLE_TEAM: ${{ vars.APP_IOS_TEAM_ID }}
+      IOS_P12: ${{ secrets.IOS_P12_BASE64 }}
+      IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+      IOS_PROFILE: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @fin/mobile build:web && pnpm --filter @fin/mobile exec cap sync ios
+      - name: Archive and export signed IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${APPLE_TEAM:?}" "${IOS_P12:?}" "${IOS_P12_PASSWORD:?}" "${IOS_PROFILE:?}"
+          KEYCHAIN="$RUNNER_TEMP/trade-release.keychain-db"
+          KC_PASSWORD="$(openssl rand -hex 24)"
+          trap 'security delete-keychain "$KEYCHAIN"; rm -f "$RUNNER_TEMP/ios.p12" "$RUNNER_TEMP/profile.mobileprovision"' EXIT
+          security create-keychain -p "$KC_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 18000 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN"
+          printf '%s' "$IOS_P12" | base64 -D > "$RUNNER_TEMP/ios.p12"
+          security import "$RUNNER_TEMP/ios.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" "$HOME/Library/Keychains/login.keychain-db"
+          printf '%s' "$IOS_PROFILE" | base64 -D > "$RUNNER_TEMP/profile.mobileprovision"
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' "$RUNNER_TEMP/profile.plist")"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$UUID.mobileprovision"
+          python - <<'PY'
+          import os, plistlib
+          with open(os.path.join(os.environ['RUNNER_TEMP'], 'export.plist'), 'wb') as stream:
+              profile = plistlib.load(open(os.path.join(os.environ['RUNNER_TEMP'], 'profile.plist'), 'rb'))
+              plistlib.dump({'method': 'app-store-connect', 'signingStyle': 'manual', 'teamID': os.environ['APPLE_TEAM'],
+                  'provisioningProfiles': {'com.tradedashboard.mobile': profile['Name']}}, stream)
+          PY
+          xcodebuild -project apps/mobile/ios/App/App.xcodeproj -scheme App -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/TradeDashboard.xcarchive" \
+            "DEVELOPMENT_TEAM=$APPLE_TEAM" CODE_SIGN_STYLE=Manual "PROVISIONING_PROFILE=$UUID" \
+            CODE_SIGN_IDENTITY='Apple Distribution' "MARKETING_VERSION=$FIN_VERSION" "CURRENT_PROJECT_VERSION=$GITHUB_RUN_NUMBER" archive
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/TradeDashboard.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath ios-release
+      - uses: actions/upload-artifact@v4
+        with: { name: ios, path: 'ios-release/*.ipa', if-no-files-found: error }
+
+  publish:
+    needs: [version, web, windows, android, ios]
+    runs-on: macos-latest
+    permissions: { contents: write }
+    environment: client-production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: release }
+      - name: Deploy Web and client update manifests to CDN storage
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_BUCKET_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_BUCKET_SECRET_KEY }}
+          AWS_DEFAULT_REGION: auto
+          CDN_ENDPOINT: ${{ vars.RELEASE_BUCKET_ENDPOINT }}
+          CDN_BUCKET: ${{ vars.RELEASE_BUCKET_NAME }}
+          CLOUDFLARE_ZONE: ${{ vars.RELEASE_CLOUDFLARE_ZONE }}
+          CLOUDFLARE_TOKEN: ${{ secrets.RELEASE_CLOUDFLARE_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}" "${CDN_ENDPOINT:?}" "${CDN_BUCKET:?}"
+          aws --endpoint-url "$CDN_ENDPOINT" s3 sync release/web/assets "s3://$CDN_BUCKET/assets" --cache-control 'public,max-age=31536000,immutable'
+          aws --endpoint-url "$CDN_ENDPOINT" s3 sync release/web "s3://$CDN_BUCKET" --exclude 'assets/*' --cache-control 'no-cache'
+          aws --endpoint-url "$CDN_ENDPOINT" s3 sync release/windows "s3://$CDN_BUCKET/releases/windows-x86_64" --exclude latest.json
+          aws --endpoint-url "$CDN_ENDPOINT" s3 cp release/windows/latest.json "s3://$CDN_BUCKET/releases/windows-x86_64/latest.json" --cache-control 'no-store'
+          aws --endpoint-url "$CDN_ENDPOINT" s3 cp release/android/ "s3://$CDN_BUCKET/releases/android/$GITHUB_REF_NAME/" --recursive --exclude 'ota/*'
+          for ota in release/android/ota/*; do
+            target="s3://$CDN_BUCKET/releases/android/web/${ota##*/}"
+            aws --endpoint-url "$CDN_ENDPOINT" s3 sync "$ota" "$target" --exclude 'latest.json*'
+            for file in latest.json.sig latest.json; do
+              aws --endpoint-url "$CDN_ENDPOINT" s3 cp "$ota/$file" "$target/$file" --cache-control 'no-store'
+            done
+          done
+          if [ -n "${CLOUDFLARE_ZONE:-}" ] && [ -n "${CLOUDFLARE_TOKEN:-}" ]; then
+            result="$(curl --fail-with-body -sS -X POST "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE/purge_cache" \
+              -H "Authorization: Bearer $CLOUDFLARE_TOKEN" -H 'Content-Type: application/json' \
+              --data '{"files":["https://trading.hyeroomy.com/","https://trading.hyeroomy.com/index.html","https://trading.hyeroomy.com/workspace-offline.js"]}')"
+            jq -e '.success' <<< "$result"
+          fi
+      - name: Upload iOS to TestFlight
+        env:
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ vars.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${ASC_KEY_ID:?}" "${ASC_ISSUER:?}" "${ASC_PRIVATE_KEY:?}"
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          file="$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+          trap 'rm -f "$file"' EXIT
+          printf '%s\n' "$ASC_PRIVATE_KEY" > "$file"
+          chmod 600 "$file"
+          ipa=(release/ios/*.ipa)
+          xcrun altool --upload-app --type ios --file "${ipa[0]}" --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER"
+      - name: Upload AAB to the configured Play track
+        if: vars.ANDROID_PLAY_TRACK != ''
+        uses: r0adkll/upload-google-play@v1
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT }}
+          packageName: com.tradedashboard.mobile
+          releaseFiles: release/android/*.aab
+          track: ${{ vars.ANDROID_PLAY_TRACK }}
+      - name: Publish signed installers on GitHub
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes release/windows/*.exe release/windows/*.msi release/android/*.apk release/android/*.aab release/ios/*.ipa

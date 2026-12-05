@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local-workbench",
+  "description": "The bundled workbench can listen to window events. No remote page receives this capability.",
+  "windows": ["main", "chart-*"],
+  "permissions": ["core:event:default"]
+}

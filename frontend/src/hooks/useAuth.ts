@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { fetchSession, login, logout, register } from '../services/auth'
 import { acceptAccessToken, ApiError, bindApiSession, SESSION_CHANGE } from '../services/api'
 import type { AuthSession } from '../types/auth'
+import { platformBridge } from '../services/platformAccount'
 
 const OFFLINE_ACCOUNT = 'trade-dashboard:offline-account'
 
@@ -30,6 +31,11 @@ export const useAuth = () => {
     const bootstrap = async () => {
       const version = ++generation.current
       try {
+        const lock = await platformBridge()?.biometrics?.status()
+        if (lock?.locked) {
+          if (generation.current === version) { setOffline(false); setSession(null); bindApiSession(null) }
+          return
+        }
         const next = await fetchSession()
         if (generation.current === version) {
           setOffline(false)
@@ -37,8 +43,7 @@ export const useAuth = () => {
         }
       } catch (cause) {
         if (generation.current !== version) return
-        const unavailable = !navigator.onLine ||
-          (window.electronAPI?.isElectron && (!(cause instanceof ApiError) || cause.status >= 500))
+        const unavailable = !navigator.onLine || !(cause instanceof ApiError) || cause.status >= 500
         // Offline display identity only; the server still checks live credentials on every request.
         if (unavailable) {
           setOffline(true)
@@ -77,7 +82,7 @@ export const useAuth = () => {
   }, [])
 
   useEffect(() => {
-    if (!offline || !window.electronAPI?.isElectron) return
+    if (!offline || !(platformBridge() || window.electronAPI?.isElectron)) return
     const timer = window.setInterval(() => {
       if (navigator.onLine && !document.hidden) window.dispatchEvent(new Event(SESSION_CHANGE))
     }, 15_000)

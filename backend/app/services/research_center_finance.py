@@ -44,11 +44,17 @@ METRIC_KEYS.update(AUDIT_KEYS)
 
 
 def features():
-    return set(settings.research_center_features.lower().replace(" ", "").split(","))
+    value = settings.research_center_features
+    if value is None:
+        return {"f10"} if settings.app_env.lower() in {"development", "dev"} else set()
+    return {item.strip().lower() for item in value.split(",") if item.strip()}
 
 
 def sources():
-    return set(settings.research_center_sources.lower().replace(" ", "").split(","))
+    value = settings.research_center_sources
+    if value is None:
+        return {"eastmoney", "sec", "hkex", "tencent", "yahoo"} if settings.app_env.lower() in {"development", "dev"} else set()
+    return {item.strip().lower() for item in value.split(",") if item.strip()}
 
 
 def code_for(market, code):

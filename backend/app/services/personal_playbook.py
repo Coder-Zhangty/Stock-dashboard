@@ -107,18 +107,18 @@ def connection(owner):
         yield conn
 
 
-def save(owner, kind, title, content, tags=None, context=None, origin=None):
+def save(owner, kind, title, content, tags=None, context=None, origin=None, memory_id=None):
     context = context or {}
     payload = {"title": title, "content_markdown": content, "structured_conditions": tags or {},
                "market_context_snapshot": context}
     embedding = vector(owner, title, content, context)
     with connection(owner) as conn:
         row = conn.execute("""INSERT INTO personal_playbook_memories
-            (user_id,memory_type,sealed_payload,embedding,embedding_version,origin_id)
-            VALUES(%s,%s,%s,%s::vector,%s,%s)
+            (memory_id,user_id,memory_type,sealed_payload,embedding,embedding_version,origin_id)
+            VALUES(COALESCE(%s,gen_random_uuid()),%s,%s,%s,%s::vector,%s,%s)
             ON CONFLICT(user_id,memory_type,origin_id) DO UPDATE SET sealed_payload=excluded.sealed_payload,
                 embedding=excluded.embedding,embedding_version=excluded.embedding_version,updated_at=now()
-            RETURNING memory_id,created_at""", (owner, kind, seal(owner, payload), embedding, VERSION, origin)).fetchone()
+            RETURNING memory_id,created_at""", (memory_id, owner, kind, seal(owner, payload), embedding, VERSION, origin)).fetchone()
     return {"memory_id": str(row["memory_id"]), "memory_type": kind, "created_at": row["created_at"], **payload}
 
 

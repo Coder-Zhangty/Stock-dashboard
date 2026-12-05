@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { fetchBatchQuotes } from '../services/api'
+import { fetchBatchQuotes, getApiBaseUrl } from '../services/api'
+import { openClientSocket } from '../services/clientGateway'
 import type { StockQuote } from '../types'
 import { chooseNewerQuote } from '../lib/quoteSnapshot'
 
@@ -57,9 +58,8 @@ export function useRealtimeQuotes(codes: string[]) {
     }
 
     const connect = () => {
-      const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
       try {
-        socket = new WebSocket(`${scheme}//${location.host}/api/ws/quotes`)
+        socket = openClientSocket(new URL('/api/ws/quotes', getApiBaseUrl() || location.origin))
       } catch {
         return
       }

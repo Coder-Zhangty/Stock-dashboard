@@ -84,5 +84,5 @@ export function useResource<T>(url: string | null, revision = 0) {
 }
 
 export function useResearchCapabilities() {
-  return useResource<Capabilities>(`${RESEARCH_API}/capabilities`)?.data
+  return useResource<Capabilities>(`${RESEARCH_API}/capabilities`)
 }

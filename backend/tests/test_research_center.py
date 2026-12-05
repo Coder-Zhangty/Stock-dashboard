@@ -30,6 +30,25 @@ def reading(value, end, known, accession, start=None, metric="revenue"):
                        revision=accession, method="reported")
 
 
+@pytest.mark.parametrize(("environment", "features", "sources", "enabled"), [
+    ("development", None, None, True),
+    ("development", "", "", False),
+    ("staging", None, None, False),
+    ("production", None, None, False),
+    ("production", "f10", "eastmoney", True),
+])
+def test_f10_capability_defaults_and_explicit_override(monkeypatch, environment, features, sources, enabled):
+    monkeypatch.setattr(settings, "app_env", environment)
+    monkeypatch.setattr(settings, "research_center_features", features)
+    monkeypatch.setattr(settings, "research_center_sources", sources)
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        capabilities = client.get("/api/v1/research-center/capabilities").json()
+    assert capabilities["features"]["f10"] is enabled
+    assert capabilities["markets"]["CN"]["financials"] is enabled
+
+
 def test_cumulative_statements_and_time_point_revisions():
     jan = date(2024, 1, 1)
     q1, q2 = date(2024, 3, 31), date(2024, 6, 30)

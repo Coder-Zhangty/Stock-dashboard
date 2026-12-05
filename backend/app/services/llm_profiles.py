@@ -156,9 +156,19 @@ def read(owner, profile_id):
 
 def publish(owner):
     from app.services.cloud_workspace import publish as cloud_publish
+    from app.services import sync_journal
 
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = {item["profileId"]: item for item in list_profiles(owner)["profiles"]}
         cloud_publish(conn, owner, "ai_profiles")
+        previous = {row[0] for row in conn.execute(
+            "SELECT entity_id FROM sync_entities WHERE user_id=? AND entity_type='AI_PROFILE' AND payload_json IS NOT NULL",
+            (owner,))}
+        for key, profile in current.items():
+            sync_journal.record(conn, owner, "AI_PROFILE", key, profile)
+        for key in previous - current.keys():
+            sync_journal.record(conn, owner, "AI_PROFILE", key, None)
     with _listener_lock:
         listeners = tuple(_listeners.get(owner, ()))
     for loop, event in listeners:

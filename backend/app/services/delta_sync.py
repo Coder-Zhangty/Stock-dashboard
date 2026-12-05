@@ -3,17 +3,20 @@ import json
 import re
 from datetime import datetime, timezone
 from hashlib import sha256
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.database import get_db
+from app.core.config import settings
+from app.schemas.autopilot_daemon import PlaybookRule
 from app.schemas.cloud_workspace import LayoutWrite, TradePreferences, WatchGroup, WatchSymbol, WorkspaceAssets, WorkspaceLayout
 from app.schemas.delta_sync import OperationResult, PullResult, PushResult
 from app.schemas.drawings import DrawingObject
 from app.schemas.indicator import IndicatorManifest
 from app.schemas.indicator_studio import GENERATED_ID, GeneratedDraft, GeneratedIndicator
-from app.services import cloud_workspace as cloud, indicator_studio, sync_journal as journal
+from app.services import cloud_workspace as cloud, indicator_studio, personal_playbook, sync_journal as journal
 from app.services.indicator_engine import validate_params
 from app.services.indicator_sandbox import SandboxError, validate_program
 
@@ -36,13 +39,22 @@ def _asset_write(conn, user, kind, key, value):
             if index is not None:
                 groups.pop(index)
         else:
-            group = WatchGroup.model_validate(value | {"id": key, "items": []}).model_dump()
-            if set(value) - {"name", "color"}:
+            fields = dict(value)
+            order = fields.pop("watch_order", None)
+            group = WatchGroup.model_validate(fields | {"id": key, "items": []}).model_dump()
+            if set(fields) - {"name", "color"}:
                 raise ValueError("Invalid watch group fields")
             if index is None:
                 groups.append(group)
             else:
-                groups[index] = group | {"items": groups[index]["items"]}
+                items = groups[index]["items"]
+                if order is not None:
+                    if (not isinstance(order, list) or len(order) > 260 or any(not isinstance(item, str) for item in order)
+                            or len(order) != len(set(order))):
+                        raise ValueError("Invalid watchlist order")
+                    by_key = {f"{item['market']}:{item['code']}": item for item in items}
+                    items = [by_key.pop(item) for item in order if item in by_key] + list(by_key.values())
+                groups[index] = group | {"items": items}
     else:
         group_id, market, code = key.split(":", 2)
         group = next((group for group in groups if group["id"] == group_id), None)
@@ -71,6 +83,19 @@ def _asset_write(conn, user, kind, key, value):
 
 def _write(conn, user, kind, key, value, previous):
     owner, device = user.id, user.session_id
+    if kind == "AI_PROFILE":
+        raise ValueError("Use the protected AI profile endpoint")
+    if kind == "PLAYBOOK":
+        if not settings.autopilot_enabled or not personal_playbook.available():
+            raise HTTPException(503, "Playbook is unavailable")
+        if value is None or previous:
+            raise ValueError("Use sync to add a new Playbook rule")
+        memory = UUID(key)
+        body = PlaybookRule.model_validate(value)
+        personal_playbook.save(owner, "IRON_RULE", body.title, body.content_markdown,
+            tags=personal_playbook.conditions(body.content_markdown), origin=f"device-rule:{memory}", memory_id=memory)
+        journal.record(conn, owner, kind, key, {"memory_id": key}, device=device)
+        return
     if kind == "WORKSPACE":
         if not re.fullmatch(r"[A-Za-z0-9-]{1,72}", key):
             raise ValueError("Invalid layout ID")
@@ -199,6 +224,8 @@ def push(user, batch):
                 try:
                     result = _apply(conn, user, op)
                 except (HTTPException, ValidationError, SandboxError, ValueError, RecursionError) as exc:
+                    if isinstance(exc, HTTPException) and exc.status_code == 503:
+                        raise
                     conn.execute("ROLLBACK TO sync_operation")
                     reason = exc.detail if isinstance(exc, HTTPException) else (
                         exc.errors()[0]["msg"] if isinstance(exc, ValidationError) else str(exc))

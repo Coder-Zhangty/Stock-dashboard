@@ -4,7 +4,7 @@ from pydantic import Field, JsonValue, model_validator
 
 from app.schemas.cloud_workspace import Contract
 
-EntityType = Literal["WORKSPACE", "DRAWING", "WATCHLIST", "WATCH_GROUP", "SCRIPT", "PREFERENCES"]
+EntityType = Literal["WORKSPACE", "DRAWING", "WATCHLIST", "WATCH_GROUP", "SCRIPT", "PREFERENCES", "AI_PROFILE", "PLAYBOOK"]
 
 
 class Operation(Contract):

@@ -1,0 +1,6 @@
+{
+  "name": "@fin/core-engine",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts"
+}

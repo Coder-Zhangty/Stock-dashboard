@@ -1,21 +1,35 @@
 # Trade Dashboard · 交易仪表盘
 
-[简体中文](#简体中文) · [English](#english)
+**简体中文** · [English](README.en.md)
 
-## 简体中文
+一个工作台，看行情、画图、筛选股票，并带着当前标的和图表上下文继续向 AI 提问。
 
-Trade Dashboard 是一个覆盖 A 股、港股和美股的个人投研工作台。它把行情、技术指标、策略筛选和组合分析放在同一界面，并可接入大模型生成结构化的个股分析。
+**[浏览产品介绍 ↗](https://trading.hyeroomy.com/intro/)** · **[打开网页版 ↗](https://trading.hyeroomy.com/)** · **[下载 Windows 安装包 ↓](https://github.com/Coder-Zhangty/Stock-dashboard/releases)**
 
-| 功能 | 说明 |
-|---|---|
-| 行情与图表 | 查看报价、K 线及 MA、BOLL、MACD、KDJ、RSI 等指标 |
-| 策略研究 | 使用 YAML 策略筛选标的，追踪分析结果和预测表现 |
-| 投资组合 | 管理持仓、资金流水和公司事件，查看收益与风险指标 |
-| 告警 | 配置价格、指标、成交量或盈亏条件，按需接入通知服务 |
+[![Trade Dashboard 产品介绍页：看懂行情，做出自己的判断](docs/images/intro.webp)](https://trading.hyeroomy.com/intro/)
 
-### 本地运行
+## 能做什么
 
-需要 Python 3.11+ 和 Node.js 22.12+。
+| 功能 | 用途 |
+| --- | --- |
+| 多市场行情 | 查看 A 股、港股、美股及支持的加密货币品种，管理分组自选。 |
+| 专业图表 | 切换周期、多图联动、叠加指标、画线和 K 线回放。 |
+| 个股 F10 | 从股票图表工具栏点击 **F10**，或按 **Ctrl+K**（macOS：**⌘K**），查看财务、估值、公告和同业对比。实际覆盖视市场和数据源而定。 |
+| AI 辅助投研 | 在图表旁提问、运行结构化分析，并配置多个模型服务与备用路由。 |
+| 筛选、组合与告警 | 筛选关注品种，记录持仓并监控价格、指标和其他已配置的触发条件。 |
+| 跨端工作区 | Web/PWA、Tauri 桌面端与 Capacitor 移动端共享应用；登录后可同步自选、画线和工作区。 |
+
+## 安装与使用
+
+- **Web/PWA**：[打开网页版](https://trading.hyeroomy.com/)，在支持的浏览器中可安装为应用。
+- **Windows 10/11（x64）**：从 [GitHub Releases](https://github.com/Coder-Zhangty/Stock-dashboard/releases) 下载 `*-setup.exe` 或 `.msi`。当前公开包为预发行版，以对应 Release 的说明为准。
+- **Android / iOS**：仓库包含两个原生工程；正式安装包需平台签名。
+
+## 本地开发
+
+需要 **Python 3.11+**、**Node.js 22.12+** 和 **pnpm 10.15.1**。
+
+克隆仓库，复制环境模板并启动后端：
 
 ```bash
 git clone https://github.com/Coder-Zhangty/Stock-dashboard.git
@@ -29,33 +43,23 @@ python -m pip install -r requirements.txt
 python -m uvicorn app.main:app --reload --port 8021
 ```
 
-从项目根目录另开一个终端。
+从仓库根目录另开终端，启动 Web：
 
 ```bash
-cd frontend
-npm ci
-npm run dev
+pnpm install --frozen-lockfile
+pnpm --filter @fin/web dev
 ```
 
-打开 `http://localhost:5174`。后端 API 文档位于 `http://localhost:8021/docs`。AI 相关配置使用 `AI_PROVIDER`、`AI_MODEL`、`AI_BASE_URL` 和 `AI_API_KEY`，见 [环境模板](.env.example)。
+访问 [Web 工作台](http://localhost:5174/)、[本地 Intro](http://localhost:5174/intro/) 或 [API 文档](http://localhost:8021/docs)。模型、账号及可选数据源配置见 [.env.example](.env.example)。
 
-## English
+## 项目结构
 
-Trade Dashboard is a personal research workspace for mainland Chinese, Hong Kong and US stocks. It brings together quotes, technical indicators, screening and portfolio analytics. An optional language model integration produces structured stock research.
+| 路径 | 内容 |
+| --- | --- |
+| [`frontend/`](frontend/) | React、TypeScript、交互式图表与共享界面 |
+| [`backend/`](backend/) | FastAPI、SQLite、行情和账号同步 API |
+| [`apps/`](apps/) | Web、Tauri Windows 和 Capacitor Android/iOS 入口 |
+| [`packages/`](packages/) | 应用外壳、指标内核接口、同步客户端和平台桥 |
+| [`realtime-core/`](realtime-core/) | WebAssembly 与 Windows 共享的 Rust 实时指标内核 |
 
-| Feature | What you can do |
-|---|---|
-| Quotes and charts | View quotes, candlesticks and MA, BOLL, MACD, KDJ and RSI indicators |
-| Strategy research | Screen symbols with YAML strategies and track forecast performance |
-| Portfolio | Record positions, cash flows and corporate actions and review risk metrics |
-| Alerts | Monitor price, technical indicators, volume or profit and loss through configured notification channels |
-
-### Run locally
-
-Use Python 3.11+ and Node.js 22.12+. Follow the backend and frontend commands above in separate terminals. Open `http://localhost:5174`; interactive API documentation is at `http://localhost:8021/docs`. The [environment template](.env.example) shows provider and account settings.
-
-## 项目目录 / Project layout
-
-- [backend](backend) — FastAPI、SQLite、行情和策略服务 / FastAPI, SQLite, market data and strategy services
-- [frontend](frontend) — React、TypeScript 和交互式图表 / React, TypeScript and interactive charts
-- [desktop](desktop) — Electron 桌面入口 / Electron desktop entry point
+`pnpm build:web` 生成 Web/PWA 构建产物。装好 Rust 和 Windows 构建工具后，可用 `pnpm --filter @fin/desktop bundle --debug --bundles nsis,msi` 生成本地预览安装包。正式发布配置见 [客户端发布工作流](.github/workflows/release-clients.yml)。

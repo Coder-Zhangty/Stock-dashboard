@@ -1,7 +1,9 @@
 import type { KLineItem, StockQuote, StockSearchResult } from '../types'
+import { nativeAccount, platformBridge } from './platformAccount'
+import { rotateGatewayIdentity } from './clientGateway'
 
 const configuredBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim() ?? ''
-const fallbackBaseUrls = ['']
+const fallbackBaseUrls = import.meta.env.VITE_NATIVE_TARGET ? [] : ['']
 
 const getCandidateBaseUrls = () => {
   const values = [configuredBaseUrl, ...fallbackBaseUrls].filter(
@@ -95,22 +97,26 @@ let expectedUser: string | null = null
 let refreshFlight: Promise<boolean> | undefined
 let accessToken: string | null = null
 
-export const currentAccessToken = () => accessToken
+export const currentAccessToken = () => nativeAccount()?.token ?? accessToken
 export function acceptAccessToken(token?: string | null) {
   accessToken = token ?? null
 }
 
-export function authenticateWebSocket(socket: WebSocket, token = accessToken) {
+export function authenticateWebSocket(socket: Pick<WebSocket, 'send'>, token = currentAccessToken()) {
   if (token) socket.send(new TextEncoder().encode(JSON.stringify({ type: 'AUTH', token })))
 }
 
 export function bindApiSession(userId: string | null) {
+  const changed = expectedUser !== userId
   expectedUser = userId
+  rotateGatewayIdentity(changed)
 }
 
 export function refreshSession(baseUrl = configuredBaseUrl) {
   if (!refreshFlight) {
     async function recover() {
+      const native = nativeAccount()
+      if (native) return !!(await native.renew(true))
       const desktop = await window.electronAPI?.account?.('refresh')
       if (desktop?.error) throw new Error(desktop.error)
       if (desktop?.ok) return true
@@ -147,7 +153,18 @@ export async function fetchWithSession(baseUrl: string, path: string, init: Requ
   const headers = new Headers(init.headers)
   const owner = expectedUser
   if (!anonymous && owner && !headers.has('X-Workspace-User')) headers.set('X-Workspace-User', owner)
-  const send = () => {
+  const send = async () => {
+    const native = nativeAccount()
+    const platform = platformBridge()
+    if (native && platform) {
+      if (!baseUrl || new URL(baseUrl).origin !== new URL(configuredBaseUrl).origin) throw new Error('Unexpected API gateway.')
+      const token = await native.renew()
+      if (token) headers.set('Authorization', `Bearer ${token}`)
+      else headers.delete('Authorization')
+      headers.set('X-Trade-Client', 'native')
+      const request = { ...init, redirect: 'error' as const, credentials: 'omit' as const, headers }
+      return platform.gatewayFetch ? platform.gatewayFetch(`${baseUrl}${path}`, request) : fetch(`${baseUrl}${path}`, request)
+    }
     if (accessToken) headers.set('X-Trade-Access-Token', accessToken)
     else headers.delete('X-Trade-Access-Token')
     return fetch(`${baseUrl}${path}`, { ...init, ...(accessToken ? { redirect: 'error' } : {}), credentials: 'include', headers })

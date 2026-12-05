@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { toErrorMessage } from '../../services/api'
+import { ApiError, toErrorMessage } from '../../services/api'
 import { autopilot, type AppliedPlan, type Capabilities, type Draft, type DraftPrice, type PolicyState, type Receipt, type RulePreview } from '../../services/autopilot'
+import { cache, cached } from '../../services/workspaceSync'
 import type { Snapshot } from '../../types/cloudWorkspace'
 import type { Broker, TradingLine } from '../../types/trading'
 import type { WorkspaceSymbol } from './workspacePreferences'
@@ -39,9 +40,26 @@ export function useAutopilot(owner: string | null, active: Snapshot | undefined,
     setCanArm(false)
     setDrag(undefined)
     setError('')
-    if (owner) void autopilot<Capabilities>('capabilities', 'GET', undefined, abort.signal)
-      .then((state) => { if (!abort.signal.aborted) { setEnabled(state.enabled); setCapabilities(state) } }).catch(() => {})
-    return () => abort.abort()
+    const key = `autopilot-capabilities:${owner}`
+    async function load() {
+      if (!owner) return
+      let state: Capabilities | undefined
+      try {
+        state = await autopilot<Capabilities>('capabilities', 'GET', undefined, abort.signal)
+        void cache(key, state).catch(() => {})
+      } catch (error) {
+        if (abort.signal.aborted || error instanceof ApiError && error.status < 500) return
+        const saved = await cached<Capabilities>(key).catch(() => undefined)
+        if (saved?.playbook_available) state = { ...saved, daemon_available: false }
+      }
+      if (state && !abort.signal.aborted) {
+        setEnabled(state.enabled)
+        setCapabilities(state)
+      }
+    }
+    void load()
+    window.addEventListener('online', load)
+    return () => { window.removeEventListener('online', load); abort.abort() }
   }, [owner])
 
   useEffect(() => {

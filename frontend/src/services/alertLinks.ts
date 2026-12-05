@@ -2,7 +2,7 @@ import { TIMEFRAMES } from '../features/dashboard/chartPeriods'
 import { parseWorkspaceSymbol } from '../features/dashboard/workspacePreferences'
 
 export type AlertNotice = {
-  type: 'ALERT_TRIGGERED'
+  type: 'ALERT_TRIGGERED' | 'AUTOPILOT_NOTICE'
   event_id: string
   title: string
   message: string

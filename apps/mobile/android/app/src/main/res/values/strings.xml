@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="trade_alerts_channel">Trading and Autopilot alerts</string>
+    <string name="app_name">Trade Dashboard</string>
+    <string name="title_activity_main">Trade Dashboard</string>
+    <string name="package_name">com.tradedashboard.mobile</string>
+    <string name="custom_url_scheme">com.tradedashboard.mobile</string>
+</resources>

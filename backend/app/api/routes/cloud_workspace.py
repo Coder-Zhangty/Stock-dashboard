@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import suppress
 import json
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -94,7 +95,7 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
     origin = socket.headers.get("origin")
     http = "https" if socket.url.scheme == "wss" else "http"
     allowed = {f"{http}://{socket.url.netloc}", settings.auth_public_url.rstrip("/")}
-    allowed.update(item.strip() for item in settings.cors_origins.split(",") if item.strip() != "*")
+    allowed.update(item for item in settings.client_origins() if item != "*")
     await socket.accept()
     try:
         user, token = await authenticate_socket(socket) if not origin or origin in allowed else (None, "")
@@ -121,10 +122,15 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
             if delta:
                 cursor = await asyncio.to_thread(sync_journal.user_clock, user.id)
                 if cursor != sync_cursor:
-                    await socket.send_json({"type": "SYNC_DELTA_AVAILABLE", "cursor": cursor})
+                    if socket.scope.get("client_multiplex"):
+                        await socket.send_json({"type": "SYNC_DELTA", "latest_rev": cursor})
+                    else:
+                        await socket.send_json({"type": "SYNC_DELTA_AVAILABLE", "cursor": cursor})
                     sync_cursor = cursor
                 if foreground:
                     notices = await asyncio.to_thread(alert_routing.waiting, user.id)
+                    if socket.scope.get("client_multiplex") and settings.autopilot_enabled:
+                        notices += await asyncio.to_thread(alert_routing.waiting_intel, user)
                     sent.intersection_update(item["event_id"] for item in notices)
                     for item in notices:
                         if item["event_id"] not in sent:
@@ -141,7 +147,8 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
                 try:
                     wake = asyncio.create_task(ai_changed.wait())
                     try:
-                        done, _ = await asyncio.wait({receive, wake}, timeout=1.25, return_when=asyncio.FIRST_COMPLETED)
+                        interval = 0.5 if socket.scope.get("client_multiplex") else 1.25
+                        done, _ = await asyncio.wait({receive, wake}, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
                     finally:
                         wake.cancel()
                         await asyncio.gather(wake, return_exceptions=True)
@@ -171,13 +178,17 @@ async def sync(socket: WebSocket, after: int = Query(default=0, ge=0), owner: st
                             sent.clear()
                     elif data.get("type") == "ALERT_ACK" and isinstance(data.get("event_id"), str) and data["event_id"] in sent:
                         await asyncio.to_thread(alert_routing.acknowledge, user, connection_id, data["event_id"])
+                    elif data.get("type") == "AUTOPILOT_ACK" and isinstance(data.get("event_id"), str) and data["event_id"] in sent:
+                        await asyncio.to_thread(alert_routing.acknowledge_intel, user, connection_id, data["event_id"])
                 except TimeoutError:
                     continue
-    except (WebSocketDisconnect, OSError):
+    except (WebSocketDisconnect, OSError, asyncio.CancelledError):
         pass
     finally:
         ai_subscription.__exit__(None, None, None)
         receive.cancel()
-        await asyncio.gather(receive, return_exceptions=True)
+        with suppress(asyncio.CancelledError):
+            await asyncio.gather(receive, return_exceptions=True)
         if delta:
-            await asyncio.to_thread(alert_routing.close, connection_id)
+            with suppress(asyncio.CancelledError):
+                await asyncio.to_thread(alert_routing.close, connection_id)

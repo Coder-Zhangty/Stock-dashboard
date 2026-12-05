@@ -137,7 +137,7 @@ final class NativeLLM {
             if (host == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null ||
                 !("https".equals(uri.getScheme()) || loopback && "http".equals(uri.getScheme())) ||
                 !("GET".equals(method) || "POST".equals(method))) throw new IllegalArgumentException();
-            var connection = (HttpURLConnection) uri.toURL().openConnection();
+            var connection = (HttpURLConnection) uri.toURL().openConnection(java.net.Proxy.NO_PROXY);
             transfer.connection = connection;
             if (transfer.cancelled) throw new SocketTimeoutException();
             connection.setInstanceFollowRedirects(false);

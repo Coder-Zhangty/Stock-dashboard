@@ -4,6 +4,8 @@ import { ApiError, requestJson, SESSION_CHANGE, WORKSPACE_HEADERS } from './api'
 import { readAIStyle } from '../components/settings/terminalPreferences'
 import { AI_REMOTE_CHANGE } from '../types/cloudWorkspace'
 import { mobileLLM, mobileVault } from './mobileLLM'
+import { platformBridge } from './platformAccount'
+import { cache, cached } from './workspaceSync'
 
 export type LLMProtocol = 'openai_compatible' | 'anthropic_messages' | 'gemini_native' | 'openai_responses'
 export type Capability = 'tools' | 'reasoning' | 'vision'
@@ -87,7 +89,18 @@ async function stored<T>(id: string, value?: T) {
 }
 
 export async function readVault(owner: string): Promise<Vault> {
+  const platform = platformBridge()
   const mobile = mobileLLM()
+  if (platform) {
+    const key = `llm-${owner}`
+    const content = await platform.secureStorage.get(key)
+    if (content) return JSON.parse(content) as Vault
+    if (mobile) {
+      const legacy = await mobileVault(mobile, owner)
+      if (legacy) return JSON.parse(legacy) as Vault
+    }
+    return emptyVault()
+  }
   if (mobile) {
     const content = await mobileVault(mobile, owner)
     return content ? JSON.parse(content) as Vault : emptyVault()
@@ -104,6 +117,12 @@ export async function readVault(owner: string): Promise<Vault> {
 
 async function saveVault(owner: string, vault: Vault) {
   const content = JSON.stringify(vault)
+  const platform = platformBridge()
+  if (platform) {
+    await platform.secureStorage.set(`llm-${owner}`, content)
+    changed(owner)
+    return
+  }
   const mobile = mobileLLM()
   if (mobile) {
     await mobileVault(mobile, owner, content)
@@ -185,7 +204,15 @@ export function useAIProviderStore(owner: string) {
     try {
       let next = useLocal ? await readVault(owner).then(({ profiles, preferences }) =>
         ({ cloudAvailable: false, profiles: profiles.map((profile) => publicProfile(profile, preferences)), preferences }))
-        : await providerRequest<State>('', 'GET', undefined, owner)
+        : await providerRequest<State>('', 'GET', undefined, owner).then((metadata) => {
+          void cache(`ai-profiles:${owner}`, metadata).catch(() => {})
+          return metadata
+        }).catch(async (failure: unknown) => {
+          if (failure instanceof ApiError && failure.status < 500) throw failure
+          const saved = await cached<State>(`ai-profiles:${owner}`)
+          if (!saved) throw failure
+          return { ...saved, cloudAvailable: false }
+        })
       if (!next.preferences.analysisConfigured) next = { ...next, preferences: legacyPreferences(owner, next.preferences) }
       if (version !== reloadVersion.current || useLocal !== localMode(owner)) return
       setState(next)

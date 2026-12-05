@@ -6,6 +6,7 @@ from fastapi.encoders import jsonable_encoder
 
 from app.core.database import get_db
 from app.services.autopilot_events import enqueue, now_ms
+from app.services.alert_routing import desktop_foreground, FOREGROUND_GRACE_MS
 
 COOLDOWN = 30 * 60_000
 LABELS = {1: "LOW", 2: "MEDIUM", 3: "HIGH", 4: "CRITICAL"}
@@ -35,10 +36,14 @@ def publish(owner, event, topic, scope, severity, payload, *, price=None, cooldo
             return False
         identifier = str(uuid5(NAMESPACE_URL, f"trade-autopilot:{owner}:{event.id}:{topic}"))
         payload = jsonable_encoder(payload)
+        stamp = now_ms()
+        push_at = None
+        if severity >= 3:
+            push_at = stamp + FOREGROUND_GRACE_MS if desktop_foreground(conn, owner, stamp) else stamp
         added = conn.execute("""INSERT OR IGNORE INTO autopilot_intelligence
             (id,user_id,event_id,kind,severity,occurred_at,payload_json,push_next_at) VALUES(?,?,?,?,?,?,?,?)""",
             (identifier, owner, f"{event.id}:{topic}", topic, severity, event.occurred_at,
-             json.dumps(payload, ensure_ascii=False), now_ms() if severity >= 3 else None)).rowcount
+             json.dumps(payload, ensure_ascii=False), push_at)).rowcount
         if not added:
             return False
         conn.execute("""INSERT INTO autopilot_event_cooldowns VALUES(?,?,?,?,?,?)

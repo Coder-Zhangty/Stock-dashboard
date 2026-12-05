@@ -1,0 +1,23 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": [
+    "frontend/src/**",
+    "frontend/public/**",
+    "frontend/intro/**",
+    "frontend/*.{html,json,ts,js,cjs,mjs}",
+    "frontend/.env*",
+    "packages/*/src/**",
+    "scripts/build-client.mjs"
+  ],
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "env": ["VITE_API_BASE_URL", "VITE_NATIVE_TARGET"]
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    }
+  }
+}

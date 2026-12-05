@@ -1,0 +1,21 @@
+{
+  "name": "@fin/desktop",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "pnpm run build:web",
+    "build:web": "node ../../scripts/build-client.mjs desktop",
+    "bundle": "tauri build",
+    "dev": "tauri dev"
+  },
+  "dependencies": {
+    "@fin/app-shell": "workspace:*",
+    "@fin/core-engine": "workspace:*",
+    "@fin/platform-bridge": "workspace:*",
+    "@fin/sync-client": "workspace:*"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0"
+  }
+}

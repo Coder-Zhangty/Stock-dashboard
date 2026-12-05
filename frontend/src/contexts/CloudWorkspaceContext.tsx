@@ -3,6 +3,7 @@ import { ApiError, refreshSession, SESSION_CHANGE, toErrorMessage } from '../ser
 import { useDeltaWorkspace } from '../hooks/useDeltaWorkspace'
 import { cache, cached, diffAssets, projectAssets } from '../services/workspaceSync'
 import type { AlertNotice } from '../services/alertLinks'
+import { platformBridge } from '../services/platformAccount'
 import { getCloudState, openWorkspaceSocket, putAssets, readCloudDraft, writeCloudDraft } from '../services/cloudWorkspace'
 import { AI_REMOTE_CHANGE, type Delta, type VersionedAssets, type WorkspaceAssets, type WorkspaceState } from '../types/cloudWorkspace'
 
@@ -132,23 +133,34 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
         setSync((old) => ({ ...old, connected: true }))
         window.dispatchEvent(new CustomEvent(AI_REMOTE_CHANGE, { detail: userId }))
         presence()
-        delta.refresh()
+        delta.catchUp()
       }
       socket.onmessage = ({ data }) => {
         const message = JSON.parse(data) as Delta | AlertNotice | { type: 'SYNC_DELTA_AVAILABLE' | 'AI_PROFILE_SYNCED'; cursor: number }
+          | { type: 'SYNC_DELTA'; latest_rev: number }
         if ('type' in message) {
-          if (message.type === 'SYNC_DELTA_AVAILABLE') delta.refresh()
+          if (message.type === 'SYNC_DELTA_AVAILABLE' || message.type === 'SYNC_DELTA') delta.catchUp()
           if (message.type === 'AI_PROFILE_SYNCED') {
             cursor = Math.max(cursor, message.cursor)
             startAt.current = cursor
             window.dispatchEvent(new CustomEvent(AI_REMOTE_CHANGE, { detail: userId }))
             for (const listener of listeners.current) listener({ cursor, kind: 'ai_profiles', resource: '' })
           }
-          if (message.type === 'ALERT_TRIGGERED' && foreground()) {
+          if ((message.type === 'ALERT_TRIGGERED' || message.type === 'AUTOPILOT_NOTICE') && foreground()) {
             if (!seen.has(message.event_id)) {
               seen.add(message.event_id)
               if (seen.size > 100) seen.delete(seen.values().next().value!)
               setNotices((current) => [...current.slice(-199), message])
+              const bridge = platformBridge()
+              if (bridge) {
+                const delivery = socket
+                void bridge.pushNotification.show(message).then((shown) => {
+                  if (shown && delivery.readyState === WebSocket.OPEN)
+                    delivery.send(JSON.stringify({ type: message.type === 'AUTOPILOT_NOTICE' ? 'AUTOPILOT_ACK' : 'ALERT_ACK', event_id: message.event_id }))
+                }).catch(() => {})
+              } else if (message.type === 'ALERT_TRIGGERED') {
+                socket.send(JSON.stringify({ type: 'ALERT_ACK', event_id: message.event_id }))
+              }
               const context = audio.current
               if (context?.state === 'running') {
                 const tone = context.createOscillator()
@@ -161,7 +173,6 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
                 tone.stop(context.currentTime + .36)
               }
             }
-            socket.send(JSON.stringify({ type: 'ALERT_ACK', event_id: message.event_id }))
           }
           return
         }
@@ -177,7 +188,7 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
         if (code === 4401) void refreshSession().then((valid) => {
           if (!valid) window.dispatchEvent(new Event(SESSION_CHANGE))
         }).catch(() => {})
-        timer = window.setTimeout(connect, Math.min(20_000, 1_500 * 2 ** Math.min(attempts++, 4)))
+        timer = window.setTimeout(connect, Math.min(15_000, 1_000 * 2 ** Math.min(attempts++, 4)))
       }
     }
     const heartbeat = window.setInterval(presence, 12_000)
@@ -194,7 +205,7 @@ export function CloudWorkspaceProvider({ userId, children }: { userId: string | 
       window.removeEventListener('blur', presence)
       socket?.close()
     }
-  }, [userId, ready, reload, supportsDelta, delta.refresh])
+  }, [userId, ready, reload, supportsDelta, delta.catchUp])
 
   const subscribe = useCallback((listener: Listener) => {
     listeners.current.add(listener)

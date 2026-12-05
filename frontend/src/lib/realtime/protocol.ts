@@ -1,9 +1,10 @@
 import { decode } from '@msgpack/msgpack'
+import type { Bar } from '../../../../packages/core-engine/src/contracts'
 import type { IndicatorManifest, IndicatorParams, IndicatorPayload, PlotValue } from '../../types/indicator'
 
+export type { Bar }
 export type Study = { id: string; manifest: IndicatorManifest; params: IndicatorParams }
 export type LiveRequest = { symbol: string; market: 'CRYPTO' | 'CN' | 'HK' | 'US'; timeframe: string; owner?: string; studies: Study[] }
-export type Bar = [stamp: number, open: number, high: number, low: number, close: number, volume: number]
 export type Frame = { id: number; seconds: number; seq: number; closed: boolean; bar: Bar }
 export type Snapshot = {
   type: 'snapshot'; epoch: string; seq: number; symbol_id: number; timeframe_s: number; forming: number | null;
