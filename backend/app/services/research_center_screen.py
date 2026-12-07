@@ -1,6 +1,6 @@
 """Cross-market selection over fixed snapshots and the existing causal scan runner."""
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from operator import ge, gt, le, lt
 
@@ -11,11 +11,13 @@ from app.core.database import get_db
 from app.schemas.research import ScanRequest
 import httpx
 
-from app.services import market_gateway, research_center as center, research_center_finance as finance
+from app.services import cloud_workspace, market_gateway, research_center as center, research_center_finance as finance
 from app.services import research_center_store as store, research_scan, research_store
 from app.services.indicator_clock import confirmed_bars
+from app.services.research_workflow import portfolios
 
 OPS = {"gt": gt, "gte": ge, "lt": lt, "lte": le}
+EXPLAIN_TECHNICAL_LIMIT = 200
 
 
 def catalog(market):
@@ -24,7 +26,7 @@ def catalog(market):
             f"SELECT code,name FROM {finance.TABLES[market]} ORDER BY code")]
 
 
-async def universe(request):
+async def universe(request, user_id=None):
     members = {}
     details = []
     for pool in dict.fromkeys(request.universes):
@@ -32,12 +34,24 @@ async def universe(request):
             rows = [(item.market, finance.code_for(item.market, item.code), item.code) for item in request.symbols]
         elif pool in {"cn_all", "hk_listed"}:
             rows = await asyncio.to_thread(catalog, "CN" if pool == "cn_all" else "HK")
+        elif pool == "watchlist":
+            if not user_id:
+                raise PermissionError
+            items = await asyncio.to_thread(cloud_workspace.flatten_watchlist, user_id)
+            rows = [(item["market"], item["code"], item.get("name") or item["code"])
+                    for item in items if item["market"] in finance.CURRENCIES]
+        elif pool == "holdings":
+            if not user_id or not request.portfolio_id:
+                raise PermissionError
+            book = await asyncio.to_thread(portfolios.view, user_id, request.portfolio_id, limit=0)
+            rows = [(row["market"], row["code"], row["code"]) for row in book["positions"]]
         else:
             rows = await research_scan.universe(ScanRequest.model_construct(pool=pool))
         details.append({"id": pool, "count": len(rows), "source": {"sp500": "S&P 500 component table",
-                        "nasdaq100": "Nasdaq-100 component table", "custom": "Selected symbols"}.get(pool, "Trade Dashboard stock directory")})
+                         "nasdaq100": "Nasdaq-100 component table", "custom": "Selected symbols",
+                         "watchlist": "Account watchlist", "holdings": "Confirmed ledger positions"}.get(pool, "Trade Dashboard stock directory")})
         members.update({(market, code): name for market, code, name in rows})
-    if not members:
+    if not members and not set(request.universes) & {"watchlist", "holdings"}:
         raise ValueError("empty_universe")
     return members, details
 
@@ -94,6 +108,103 @@ async def setup(request):
         "as_of": as_of.isoformat(), "pools": pools, "universe_total": len(members), "matched": 0,
         "unavailable": unavailable, "excluded_by_filter": excluded, "missing_metrics": issues,
     }
+
+
+def check(key, metric, value, matched, *, comparison=None, threshold=None, source=None, available_at=None, reason=None):
+    return {"id": key, "metric_id": metric, "value": str(value) if isinstance(value, Decimal) else value,
+            "state": "unknown" if matched is None else "pass" if matched else "fail",
+            "operator": comparison, "threshold": str(threshold) if isinstance(threshold, Decimal) else threshold,
+            "source": source, "available_at": available_at, "reason": reason}
+
+
+def fundamental_checks(request, members, cached):
+    rows = []
+    for (market, code), name in members.items():
+        dataset = cached.get((market, code), {})
+        identity, metrics = dataset.get("instrument", {}), dataset.get("metrics", {})
+        industry = identity.get("industry_id")
+        checks = []
+        if request.industry_ids:
+            checks.append(check("industry", "industry", industry, industry in request.industry_ids if industry else None,
+                                threshold=request.industry_ids, source=identity.get("industry_system"),
+                                reason=None if industry else "industry_unavailable"))
+        for index, flt in enumerate(request.fundamental_filters):
+            observation = metrics.get(flt.metric_id, {})
+            value = finance.num(observation.get("value"))
+            checks.append(check(f"fundamental:{index}", flt.metric_id, value,
+                                OPS[flt.operator](value, flt.value) if value is not None else None,
+                                comparison=flt.operator, threshold=flt.value, source=observation.get("source"),
+                                available_at=observation.get("available_at"), reason=None if value is not None else "metric_unavailable"))
+        rows.append({"market": market, "code": code, "name": identity.get("name", name), "industry": identity.get("industry"),
+                     "currency": identity.get("currency", finance.CURRENCIES[market]), "metrics": metrics,
+                     "checks": checks, "confirmed_at": None, "values": []})
+    return rows
+
+
+async def technical_checks(request, user_id, rows, as_of):
+    if len(rows) > EXPLAIN_TECHNICAL_LIMIT:
+        raise ValueError("explain_technical_universe_limit")
+    command = ScanRequest(timeframe=request.timeframe, factors=request.technical_factors, refresh_missing=False)
+    factors = await asyncio.to_thread(research_scan.resolve_factors, command, user_id)
+    cutoff = finance.millis(as_of) - 60_000
+    stamp = finance.millis(as_of)
+    freshness = (90 if request.timeframe == "1D" else 10) * 60_000
+    expected = {market: research_scan.latest_expected_close(market, request.timeframe, cutoff)
+                for market in {row["market"] for row in rows}}
+    keys = [(row["market"], row["code"]) for row in rows]
+    entries = await asyncio.to_thread(research_store.get, keys, request.timeframe, stamp - freshness, stamp)
+    prepared = {}
+    for key, history in entries.items():
+        close = confirmed_bars(history, (key[0],), cutoff)
+        if close and expected[key[0]] is not None and close[-1][1][1] >= expected[key[0]]:
+            prepared[key] = history.model_copy(update={"bars": [bar for bar, _ in close]}), close[-1][1][1]
+    matrix = await asyncio.to_thread(research_scan.builtin_matrix, factors, [item[0] for item in prepared.values()])
+    indexes = {key: index for index, key in enumerate(prepared)}
+    workers = asyncio.Semaphore(3)
+
+    async def evaluate(row):
+        key = row["market"], row["code"]
+        history, confirmed_at = prepared.get(key, (None, None))
+        readings = []
+        if history is not None:
+            try:
+                async with workers:
+                    readings = [item async for item in research_scan.factor_readings(history, factors, matrix, indexes[key])]
+            except (ValueError, LookupError, RuntimeError, ArithmeticError, TypeError):
+                pass
+        row["confirmed_at"] = confirmed_at
+        for index, factor in enumerate(request.technical_factors):
+            value, matched = readings[index] if index < len(readings) else (None, None)
+            row["checks"].append(check(f"technical:{index}", f"{factor.indicator_id}/{factor.plot_id}", value, matched,
+                                       comparison=factor.operator, threshold=factor.threshold, source=history.source if history else None,
+                                       available_at=datetime.fromtimestamp(confirmed_at / 1000, UTC).isoformat() if confirmed_at else None,
+                                       reason=None if matched is not None else "confirmed_indicator_unavailable"))
+    await asyncio.gather(*(evaluate(row) for row in rows))
+
+
+async def explain(request, owner, user_id):
+    as_of = finance.utcnow()
+    members, pools = await universe(request, user_id)
+    cached = await asyncio.to_thread(store.fundamentals, center.source_scope(), as_of.timestamp())
+    rows = await asyncio.to_thread(fundamental_checks, request, members, cached)
+    if request.technical_factors:
+        async with research_scan.ACTIVE_SCANS:
+            await technical_checks(request, user_id, rows, as_of)
+    totals = {"pass": 0, "fail": 0, "unknown": 0}
+    missing = {}
+    for row in rows:
+        states = {item["state"] for item in row["checks"]}
+        state = "fail" if "fail" in states else "unknown" if "unknown" in states else "pass"
+        row["result"] = state
+        totals[state] += 1
+        for metric in {item["metric_id"] for item in row["checks"] if item["state"] == "unknown"}:
+            missing[metric] = missing.get(metric, 0) + 1
+    order = {"pass": 0, "unknown": 1, "fail": 2}
+    rows.sort(key=lambda row: (order[row["result"]], row["market"], row["code"]))
+    stats = {"as_of": as_of.isoformat(), "pools": pools, "universe_total": len(rows), "matched": totals["pass"],
+             "unavailable": totals["unknown"], "excluded_by_filter": totals["fail"], "missing_metrics": missing, "explain": True}
+    key = await asyncio.to_thread(store.save_snapshot, "screen", owner, {"rows": rows, "stats": stats})
+    return {"status": "done", "snapshot_id": key, **stats, **center.page_slice(rows, key, 0, 50)}
 
 
 async def search(request, owner, user_id):

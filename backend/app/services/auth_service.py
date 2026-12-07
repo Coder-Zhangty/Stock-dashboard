@@ -827,6 +827,8 @@ class AuthService:
                 (now, now, user_id),
             )
             changed = cursor.rowcount > 0
+            if changed:
+                connection.execute("INSERT OR IGNORE INTO research_owner_purges(owner_id,requested_at) VALUES(?,?)", (user_id, now))
         if changed:
             self.revoke_all_sessions_for_user(user_id=user_id)
         return changed

@@ -86,6 +86,22 @@ def test_exact_endpoint_and_failover_after_two_errors(monkeypatch):
     assert times[2][2] - times[1][2] <= .2
 
 
+def test_research_probe_checks_a_synthetic_citation_and_then_its_correction(monkeypatch):
+    prompts = []
+
+    async def completion(self, body):
+        prompts.append(body["messages"])
+        assert self.primary["model"] == "relay/model" and self.fallback is None
+        answer = "amber" if len(prompts) == 1 else "violet"
+        return {"content": json.dumps({"answer": answer, "citation": "probe-fact"})}
+
+    monkeypatch.setattr(llm_router.UniversalLLMRouter, "completion", completion)
+    result = asyncio.run(llm_router.UniversalLLMRouter(profile()).research_probe("relay/model"))
+    assert result["checks"] == {"structured": True, "correction": True}
+    assert len(prompts[0]) == 2 and len(prompts[1]) == 4
+    assert prompts[1][-1]["content"].startswith("Correction to probe-fact")
+
+
 def test_switch_to_device_does_not_send_backup_keys_from_server(monkeypatch):
     attempted = []
 
@@ -130,6 +146,10 @@ def test_postgres_owner_migration_and_secret_lifecycle(tmp_path, monkeypatch):
         raw = llm_profiles.row_for(conn, owner, route.profileId)
         assert "private" not in raw["encrypted_api_keys"]
         assert llm_profiles.secrets_for(owner, raw)["apiKeys"] == ["some-migrated-private-key"]
+    research = llm_profiles.research_health(owner, route.profileId, row["revision"], {"model": route.model, "method": "fixture"})
+    llm_profiles.health(owner, route.profileId, row["revision"], {"ok": True, "latencyMs": 5, "model": route.model})
+    refreshed = llm_profiles.list_profiles(owner)["profiles"][0]["healthStatus"]
+    assert refreshed["research"] == research and refreshed["ok"]
     data = ProfileInput(profileName="Backup", baseUrl="https://backup.example.org", apiKeys=["example-token"],
                         models=[{"id": "arbitrary/provider/model", "capabilities": ["tools"]}])
     backup = llm_profiles.save(owner, data)

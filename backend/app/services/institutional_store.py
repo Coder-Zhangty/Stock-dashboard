@@ -33,8 +33,11 @@ def insert_records(records):
         """, [(row.dataset, row.scope, row.source, row.record_id, row.available_at, Jsonb(row.model_dump(mode="json"))) for row in records])
 
 
-def records(dataset, scope, cutoff, limit=100, history=False, *, since=None):
-    if not settings.knowledge_database_url or not approved():
+def records(dataset, scope, cutoff, limit=100, history=False, *, since=None, allowed_sources=None):
+    allowed = approved()
+    if allowed_sources is not None:
+        allowed = sorted(set(allowed) & set(allowed_sources))
+    if not settings.knowledge_database_url or not allowed:
         return []
     distinct = "" if history else "DISTINCT ON (source,record_id)"
     order = "available_at DESC" if history else "source,record_id,available_at DESC"
@@ -46,7 +49,7 @@ def records(dataset, scope, cutoff, limit=100, history=False, *, since=None):
                   AND available_at >= COALESCE(%s, '-infinity'::timestamptz)
                 ORDER BY {order}
             ) AS versions ORDER BY available_at DESC LIMIT %s
-        """, (dataset, scope, approved(), cutoff, since, limit)).fetchall()
+        """, (dataset, scope, allowed, cutoff, since, limit)).fetchall()
     return [row["payload"] for row in rows]
 
 

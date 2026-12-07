@@ -326,10 +326,25 @@ def runtime(owner, role=None, *, backup_only=False):
 def health(owner, id_, revision, result):
     result = result | {"checkedAt": int(datetime.now(UTC).timestamp() * 1000)}
     with connection(owner, write=True) as conn:
-        saved = conn.execute("""UPDATE user_llm_profiles SET health_status=%s,last_latency_ms=%s,supports_tool_calling=%s
+        saved = conn.execute("""UPDATE user_llm_profiles
+            SET health_status=%s || CASE WHEN health_status ? 'research' THEN jsonb_build_object('research',health_status->'research')
+                ELSE '{}'::jsonb END,last_latency_ms=%s,supports_tool_calling=%s
             WHERE user_id=%s AND profile_id=%s AND revision=%s""",
             (Jsonb(result), result.get("latencyMs"), result.get("supportsToolCalling"), owner_uuid(owner), id_, revision)).rowcount
     if not saved:
         raise Conflict("Profile changed while the test was running")
+    publish(owner)
+    return result
+
+
+def research_health(owner, id_, revision, result):
+    checked = int(datetime.now(UTC).timestamp() * 1000)
+    result = result | {"checkedAt": checked, "expiresAt": checked + 30*86_400_000, "profileRevision": revision}
+    with connection(owner, write=True) as conn:
+        saved = conn.execute("""UPDATE user_llm_profiles SET health_status=jsonb_set(COALESCE(health_status,'{}'),'{research}',%s)
+            WHERE user_id=%s AND profile_id=%s AND revision=%s""",
+            (Jsonb(result), owner_uuid(owner), id_, revision)).rowcount
+    if not saved:
+        raise Conflict("Profile changed while the research test was running")
     publish(owner)
     return result

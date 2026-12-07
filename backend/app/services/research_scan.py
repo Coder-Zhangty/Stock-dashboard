@@ -154,12 +154,12 @@ def scan_resident_tensor(members, timeframe, factors, cutoff, as_of, freshness, 
         return match_tensor(snapshot, members, timeframe, factors, cutoff, as_of, freshness, oldest_bar, expected)
 
 
-async def factor_match(history, factors, matrix, index):
-    values = []
+async def factor_readings(history, factors, matrix, index):
     computed = {}
     for factor, manifest, custom, params, marker in factors:
         if manifest.needs_volume and history.volume_unit not in {"shares", "base_asset"}:
-            return None
+            yield None, None
+            continue
         key = (manifest.indicator_id, tuple(sorted(params.items())))
         if key in matrix:
             value = matrix[key][factor.plot_id][index]
@@ -168,19 +168,26 @@ async def factor_match(history, factors, matrix, index):
                 computed[key] = (await indicator_studio.evaluate_definition(custom, history, params) if custom
                                  else await asyncio.to_thread(compute_builtin, manifest.indicator_id, history, params))
             plot = computed[key].get(factor.plot_id)
-            if plot is None:
-                return None
-            value = plot[-1]
+            value = plot[-1] if plot is not None and len(plot) else None
         if value is None or not np.isfinite(value):
-            return None
+            yield None, None
+            continue
         if marker:
             value = bool(value)
         else:
             value = float(value)
         op, target = factor.operator, factor.threshold
-        matches = {"gt": value > target, "gte": value >= target, "lt": value < target, "lte": value <= target,
-                   "true": value is True, "false": value is False}
-        if not matches[op]:
+        matched = {"gt": value > target, "gte": value >= target, "lt": value < target, "lte": value <= target,
+                   "true": value is True, "false": value is False}[op]
+        yield value, matched
+
+
+async def factor_match(history, factors, matrix, index):
+    values = []
+    async for value, matched in factor_readings(history, factors, matrix, index):
+        if matched is None:
+            return None
+        if not matched:
             return False
         values.append(value)
     return values

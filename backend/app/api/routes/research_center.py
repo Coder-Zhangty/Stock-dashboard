@@ -4,7 +4,7 @@ from datetime import date, timedelta
 import json
 import re
 from typing import Annotated, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfoNotFoundError
 
 import httpx
@@ -15,9 +15,12 @@ from starlette.background import BackgroundTask
 from app.api.deps import SessionUser, get_optional_user
 from app.api.routes.drawings import require_workspace_header
 from app.schemas.research_center import CompareRequest, FilingKind, FinancialPeriod, ResearchMarket, ScreenRequest, Statement
-from app.services import cloud_workspace, research_center as center, research_center_calendar as calendar
+from app.services import cloud_workspace, knowledge_store, research_center as center, research_center_calendar as calendar
 from app.services import research_center_finance as finance, research_center_macro as macro, research_center_screen as screen, research_center_store as store
 from app.services.workspace_quota import acquire_scan, release_scan
+from app.services.research_workflow import backtest, daily, delivery, document_vectors, documents, earnings, industry, portfolios
+from app.services.research_workflow import events as event_study
+from app.services.research_workflow import policy as workflow_policy, store as workflow_store
 
 router = APIRouter(prefix="/api/v1/research-center", tags=["research center"])
 OptionalUser = Annotated[SessionUser | None, Depends(get_optional_user)]
@@ -39,9 +42,11 @@ async def result():
         raise HTTPException(409, str(exc), headers={"Cache-Control": "no-store"}) from exc
     except store.NoDataset as exc:
         raise HTTPException(404, "instrument_not_found") from exc
+    except LookupError as exc:
+        raise HTTPException(404, "research_record_not_found", headers={"Cache-Control": "private, no-store"}) from exc
     except (ValueError, ZoneInfoNotFoundError) as exc:
         raise HTTPException(422, str(exc)) from exc
-    except (httpx.HTTPError, TimeoutError) as exc:
+    except (httpx.HTTPError, TimeoutError, knowledge_store.KnowledgeUnavailable, workflow_store.Unavailable) as exc:
         raise HTTPException(503, "research_source_unavailable") from exc
 
 
@@ -71,7 +76,32 @@ def set_screen_cookie(response, request, key):
 @router.get("/capabilities")
 def capabilities(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return {"features": {key: key in finance.features() for key in ("f10", "calendar", "screen", "macro", "institutional", "sentiment")},
+    configured = workflow_policy.enabled()
+    markets = workflow_policy.markets() if configured else []
+    ready = bool(markets and workflow_store.ready())
+    return {"features": {key: key in finance.features() for key in ("f10", "calendar", "screen", "macro", "institutional", "sentiment")}
+                        | {"portfolio": ready and "portfolio_ledger" in finance.features(),
+                           "research_library": ready and "research_library" in finance.features(), "daily_review": daily.enabled()},
+             "industry_workflow": "industry_workflow" in finance.features(),
+             "earnings_preview": "earnings_preview" in finance.features(),
+              "workflow": {"api_version": 1, "enabled": ready, "markets": markets if ready else [],
+                          "archive": ready,
+                           "backtest_model": ready and {"research_backtest", "research_backtest_model"} <= finance.features(),
+                          "model_analysis": ready and "workflow_model" in finance.features() and bool(workflow_policy.model_sources()),
+                          "debate": ready and {"workflow_model", "workflow_debate"} <= finance.features() and bool(workflow_policy.model_sources()),
+                          "share_cards": ready and "workflow_export" in finance.features() and bool(workflow_policy.export_sources()),
+                          "document_model": ready and {"research_library", "research_document_model"} <= finance.features(),
+                          "document_ocr": ready and "research_library" in finance.features() and documents.ocr_enabled(),
+                          "document_embeddings": ready and "research_library" in finance.features() and bool(document_vectors.model()),
+                          "criteria": ready and "research_criteria" in finance.features(),
+                          "criteria_push": ready and "research_criteria" in finance.features() and delivery.enabled(),
+                         "backtest_markets": [market for market in markets if backtest.permitted(market)]
+                         if ready and "research_backtest" in finance.features() else [],
+                          "event_study_markets": [market for market in markets if event_study.permitted(market)]
+                          if ready and "event_studies" in finance.features() else [],
+                          "unlock_study": ready and "CN" in markets and event_study.unlock_enabled(),
+                         "reason": None if ready else "not_configured" if not markets else "research_storage_unavailable"},
+            "screen_explain": "screen_explain" in finance.features(),
             "markets": {region: {"financials": key in finance.sources() and region != "HK", "filings": key in finance.sources(),
                                  "availability": "source_enabled" if key in finance.sources() else "not_verified"}
                         for region, key in (("CN", "eastmoney"), ("US", "sec"), ("HK", "hkex"))},
@@ -84,6 +114,43 @@ async def summary(market: ResearchMarket, code: str, response: Response):
     response.headers["Cache-Control"] = "public, max-age=30"
     async with result():
         return await center.summary(market, code)
+
+
+@router.get("/instruments/{market}/{code}/earnings-preview")
+async def earnings_preview(market: ResearchMarket, code: str, response: Response):
+    require("f10")
+    require("earnings_preview")
+    response.headers["Cache-Control"] = "no-store"
+    async with result():
+        return await earnings.preview(market, finance.code_for(market, code), finance.utcnow())
+
+
+@router.get("/reviews/daily")
+async def daily_review(response: Response, market: Literal["CN"] = "CN", session_date: date | None = None):
+    if not daily.enabled():
+        raise HTTPException(404, "feature_disabled")
+    response.headers["Cache-Control"] = "no-store"
+    async with result():
+        day = session_date or daily.active_day(finance.utcnow())
+        if not 0 <= (finance.utcnow().astimezone(daily.ZONE).date()-day).days <= 730:
+            raise ValueError("invalid_review_day")
+        return await daily.collect(day)
+
+
+@router.get("/industry-workflow")
+async def industry_topics():
+    require("industry_workflow")
+    return {"items": industry.catalog()}
+
+
+@router.get("/industry-workflow/{topic}")
+async def industry_context(topic: str, response: Response):
+    require("industry_workflow")
+    if topic not in industry.TOPICS:
+        raise HTTPException(404, "industry_topic_not_found")
+    response.headers["Cache-Control"] = "no-store"
+    async with result():
+        return await asyncio.to_thread(industry.context, topic)
 
 
 @router.get("/instruments/{market}/{code}/financials")
@@ -131,12 +198,15 @@ async def events(
     start: Annotated[date | None, Query(alias="from")] = None, end: Annotated[date | None, Query(alias="to")] = None,
     regions: Annotated[str, Query(max_length=20)] = "CN,HK,US", kinds: Annotated[str, Query(max_length=80)] = "earnings,dividend,macro,ipo",
     status: Literal["tentative", "confirmed", "rescheduled", "cancelled", "released"] | None = None,
-    watchlist_only: bool = False, limit: LIMIT = 50, cursor: Cursor = None,
+    watchlist_only: bool = False, portfolio_id: UUID | None = None, limit: LIMIT = 50, cursor: Cursor = None,
 ):
     require("calendar")
-    if watchlist_only and not user:
-        raise HTTPException(401, "Authentication required.")
-    response.headers["Cache-Control"] = "private, no-store" if watchlist_only else "public, max-age=60"
+    private = watchlist_only or portfolio_id is not None
+    if private and not user:
+        raise HTTPException(401, "Authentication required.", headers={"Cache-Control": "private, no-store"})
+    if portfolio_id and (not workflow_policy.enabled() or "portfolio_ledger" not in finance.features()):
+        raise HTTPException(404, "feature_disabled")
+    response.headers["Cache-Control"] = "private, no-store" if private else "public, max-age=60"
     async with result():
         default_start, default_end = calendar.default_range(timezone)
         if start and not 1900 <= start.year <= 2099 or end and not 1900 <= end.year <= 2099:
@@ -146,17 +216,25 @@ async def events(
         market_set, kind_set = set(regions.split(",")), set(kinds.split(","))
         if end < start or (end - start).days > 92 or market_set - {"CN", "HK", "US"} or kind_set - {"earnings", "dividend", "macro", "ipo"}:
             raise ValueError("invalid_calendar_query")
-        scope = json.dumps([start.isoformat(), end.isoformat(), timezone, regions, kinds, status, user.id if watchlist_only else None, center.source_scope()])
+        scope_parts = [start.isoformat(), end.isoformat(), timezone, regions, kinds, status,
+                       user.id if private else None, center.source_scope()]
+        if portfolio_id:
+            scope_parts.append(str(portfolio_id))
+        scope = json.dumps(scope_parts)
         if cursor:
             key, offset = center.cursor_parts(cursor)
             payload = await asyncio.to_thread(store.snapshot, key, "calendar.page", scope)
         else:
             watched = await asyncio.to_thread(cloud_workspace.flatten_watchlist, user.id) if watchlist_only else []
             watched = [(row.market, row.code) if not isinstance(row, dict) else (row["market"], row["code"]) for row in watched]
-            if not watchlist_only:
+            if portfolio_id:
+                book = await asyncio.to_thread(portfolios.view, user.id, portfolio_id, limit=0)
+                watched.extend((row["market"], row["code"]) for row in book["positions"])
+                watched = list(dict.fromkeys(watched))
+            if not private:
                 from app.core.config import settings
                 watched = [tuple(item.split(":", 1)) for item in settings.research_center_refresh_symbols.split(",") if ":" in item]
-            rows, coverage = await calendar.calendar(start, end, timezone, market_set, kind_set, watched, watchlist_only)
+            rows, coverage = await calendar.calendar(start, end, timezone, market_set, kind_set, watched, private)
             if status:
                 rows = [row for row in rows if row["status"] == status]
             payload = {"rows": rows, "coverage": center.packed(coverage)}
@@ -168,14 +246,26 @@ async def events(
 @router.post("/screen", dependencies=[Depends(require_workspace_header)])
 async def run_screen(body: ScreenRequest, request: Request, response: Response, user: OptionalUser):
     require("screen")
+    if body.explain:
+        require("screen_explain")
+    private_pools = {"watchlist", "holdings"} & set(body.universes)
+    if private_pools and not user:
+        raise HTTPException(401, "Authentication required.")
+    if (private_pools and not body.explain) or ("holdings" in body.universes) != (body.portfolio_id is not None):
+        raise HTTPException(422, "invalid_owner_universe")
+    if body.portfolio_id and (not workflow_policy.enabled() or "portfolio_ledger" not in finance.features()):
+        raise HTTPException(404, "feature_disabled")
     scope, key = screen_identity(request, user)
     lease = await asyncio.to_thread(acquire_scan, anonymous_owner(request, user), user.tier if user else "FREE")
-    if not body.technical_factors:
+    if body.explain or not body.technical_factors:
         try:
             response.headers["Cache-Control"] = "private, no-store"
             set_screen_cookie(response, request, key)
-            async with result(), aclosing(screen.search(body, scope, user.id if user else None)) as stream:
-                return await anext(stream)
+            async with result():
+                if body.explain:
+                    return await screen.explain(body, scope, user.id if user else None)
+                async with aclosing(screen.search(body, scope, user.id if user else None)) as stream:
+                    return await anext(stream)
         finally:
             await asyncio.to_thread(release_scan, lease)
 

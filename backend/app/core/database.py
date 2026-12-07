@@ -858,6 +858,10 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY(owner_id) REFERENCES users(id)
             );
+            CREATE TABLE IF NOT EXISTS research_owner_purges (
+                owner_id TEXT PRIMARY KEY,
+                requested_at TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS library_files (
                 id TEXT PRIMARY KEY,

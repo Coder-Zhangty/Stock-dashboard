@@ -46,12 +46,16 @@ def init_scheduler():
     from app.services.research_center_screen import refresh_financial_audits, refresh_symbols
     from app.services.market_sentiment import refresh_markets
     from app.services.autopilot_risk import monitor
+    from app.services.research_workflow import daily
 
     if features() - {""}:
         scheduler.add_job(refresh_symbols, IntervalTrigger(minutes=15), id="research_center_refresh",
                           next_run_time=datetime.now(timezone.utc) + timedelta(seconds=30), replace_existing=True, max_instances=1)
     if "sentiment" in features():
         scheduler.add_job(refresh_markets, IntervalTrigger(hours=1), id="market_sentiment_refresh",
+                          replace_existing=True, max_instances=1, coalesce=True)
+    if daily.enabled():
+        scheduler.add_job(daily.refresh, IntervalTrigger(minutes=5), id="daily_research_review",
                           replace_existing=True, max_instances=1, coalesce=True)
     if "institutional" in features() and settings.research_center_auto_audit:
         scheduler.add_job(refresh_financial_audits, IntervalTrigger(minutes=15), id="financial_audit_refresh",

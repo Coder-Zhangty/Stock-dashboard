@@ -58,7 +58,7 @@ import FutuDataDialog from './components/FutuDataDialog'
 import { latestFutuQuote, useFutuQuoteStream } from '../../hooks/useFutuQuoteStream'
 import { futuCode, MACRO_CODE } from './futuSymbols'
 import { desktopViewportKey, parseWorkspaceSymbol, readWorkspacePreferences, saveWorkspacePreferences, toWorkspaceMarket, workspaceSymbolKey, type ChartStyle, type WorkspaceSymbol } from './workspacePreferences'
-import { f10Target, INSTITUTIONAL_API, MODULES, useResearchCapabilities, useResource, type EventRow, type Module, type Target } from '../researchCenter/contracts'
+import { f10Target, INSTITUTIONAL_API, MODULES, researchModuleEnabled, useResearchCapabilities, useResource, type EventRow, type Module, type Target } from '../researchCenter/contracts'
 
 const KnowledgeLibrary = lazy(() => import('../knowledge/KnowledgeLibrary'))
 const ResearchCenter = lazy(() => import('../researchCenter/ResearchCenter'))
@@ -447,7 +447,7 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
     positioningRevision)
   const f10Enabled = capabilities?.features.f10
   const entry = (!activeStock || !f10Enabled) && capabilities && MODULES.find((module) =>
-    module !== 'f10' && capabilities.features[module] && (module !== 'institutional' || !!activeStock))
+    module !== 'f10' && researchModuleEnabled(capabilities, module) && (module !== 'institutional' || !!activeStock))
   const openF10 = useCallback((item: WorkspaceSymbol, kind?: string) => {
     const target = f10Target(item, kind)
     if (target) setResearchModal({ initial: 'f10', symbol: target })
@@ -1185,8 +1185,8 @@ function WorkspaceChart({ symbol, onSelectSymbol, onOpenDetails, onOpenScreener,
        </div>
          {marketDataOpen && providerSymbol && <FutuDataDialog code={providerSymbol} kind={identity.kind} name={title} quote={quote}
            onOpen={onSelectSymbol} onClose={() => setMarketDataOpen(false)} />}
-         {researchModal && capabilities?.features[researchModal.initial] && <Suspense fallback={null}>
-           <ResearchCenter {...researchModal} cryptoCode={activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ? activeSymbol.code : undefined}
+          {researchModal && capabilities && researchModuleEnabled(capabilities, researchModal.initial) && <Suspense fallback={null}>
+            <ResearchCenter key={userId ?? 'guest'} {...researchModal} cryptoCode={activeSymbol.market === 'CRYPTO' && !activeSymbol.expression ? activeSymbol.code : undefined}
              capabilities={capabilities} watchlist={watchlist} signedIn={!!userId} model={activeModel}
              signIn={() => { setResearchModal(undefined); onToggleChat() }}
              close={() => setResearchModal(undefined)}

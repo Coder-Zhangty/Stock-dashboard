@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AwareDatetime, Field
 
@@ -115,7 +116,7 @@ class FundamentalFilter(Contract):
 
 
 class ScreenRequest(Contract):
-    universes: list[Literal["cn_all", "hk_listed", "sp500", "nasdaq100", "custom"]] = Field(min_length=1, max_length=5)
+    universes: list[Literal["cn_all", "hk_listed", "sp500", "nasdaq100", "custom", "watchlist", "holdings"]] = Field(min_length=1, max_length=7)
     symbols: list[Target] = Field(default_factory=list, max_length=100)
     industry_ids: list[str] = Field(default_factory=list, max_length=20)
     fundamental_filters: list[FundamentalFilter] = Field(default_factory=list, max_length=12)
@@ -123,3 +124,5 @@ class ScreenRequest(Contract):
     timeframe: Literal["5m", "15m", "30m", "1H", "1D"] = "1D"
     sort: Literal["symbol", "pe_ttm", "pb", "dividend_yield", "roe", "revenue_yoy", "net_income_yoy"] = "symbol"
     descending: bool = False
+    explain: bool = False
+    portfolio_id: UUID | None = None

@@ -20,7 +20,7 @@ from app.api.routes import client_gateway
 from app.api.routes import market, news, watchlist, ws as ws_routes
 from app.api.routes import cross_market, analysis, market_series, drawings, indicator, indicator_studio, replay, workspace_alerts, canvas_agent
 from app.api.routes import cloud_workspace, delta_sync, futu_market, grounded_report, knowledge, realtime_market, research, microstructure, trading
-from app.api.routes import autopilot, institutional, research_center
+from app.api.routes import autopilot, institutional, portfolio_ledger, research_center, research_criteria, research_library, research_workflow
 from app.api.routes import auth, chat, conversations, library
 from app.services import market_service, hk_market_service, us_market_service
 from app.services.auth_service import AuthService
@@ -67,12 +67,13 @@ async def lifespan(app: FastAPI):
     from app.services.llm_profiles import migrate as migrate_ai_profiles
     from app.services.realtime_market import Gateway
     from app.services.realtime_studies import StudyPool
+    from app.services.research_workflow.store import lifespan as research_lifespan
     app.state.market_stream = Gateway()
     app.state.market_stream.futu_data = futu_market.MarketData(app.state.market_stream.futu_quotes)
     app.state.live_studies = StudyPool()
     stock_lists = asyncio.create_task(_init_stock_list_bg())
     try:
-        async with indicator_workers(), knowledge_lifespan(), autopilot_lifespan(), daemon_lifespan():
+        async with indicator_workers(), knowledge_lifespan(), autopilot_lifespan(), daemon_lifespan(), research_lifespan():
             try:
                 await asyncio.to_thread(migrate_ai_profiles)
             except KnowledgeUnavailable:
@@ -116,16 +117,20 @@ app = FastAPI(title="Trade Dashboard", version="0.2.0", lifespan=lifespan)
 async def verify_workspace_owner(request: Request, call_next):
     owner = request.headers.get("x-workspace-user")
     path = request.url.path
+    private = research_workflow.is_private_path(path) or (
+        path == "/api/v1/research-center/events" and ("portfolio_id" in request.query_params
+                                                       or request.query_params.get("watchlist_only") not in (None, "false")))
+    private_headers = research_workflow.PRIVATE if private else None
     if request.headers.get("early-data") == "1" and (request.method not in {"GET", "HEAD"} or path.startswith("/api/auth/")):
         return JSONResponse({"detail": "Retry after the secure connection is established."},
                             status_code=425, headers={"Cache-Control": "no-store"})
     if owner and path.startswith("/api/"):
         user = await asyncio.to_thread(access_user, request)
         if user is None:
-            return JSONResponse({"detail": "Authentication required."}, status_code=401)
+            return JSONResponse({"detail": "Authentication required."}, status_code=401, headers=private_headers)
         if user.id != owner:
             return JSONResponse({"detail": "The browser account changed."}, status_code=409,
-                                headers={"X-Workspace-Account-Changed": "1"})
+                                headers={"X-Workspace-Account-Changed": "1", **(private_headers or {})})
     response = await call_next(request)
     if settings.auth_web_memory_enabled and path in {"/", "/index.html"}:
         ws_origin = settings.auth_public_url.replace("https://", "wss://", 1).rstrip("/")
@@ -141,7 +146,9 @@ async def verify_workspace_owner(request: Request, call_next):
                                           or path.startswith(("/assets/", "/intro"))):
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
         response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    if owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/v1/ai/providers", "/api/drawings", "/api/watchlist")):
+    if private:
+        response.headers.update(research_workflow.PRIVATE)
+    elif owner or path.startswith(("/api/cloud-workspace", "/api/v1/sync", "/api/v1/ai/providers", "/api/drawings", "/api/watchlist")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -172,6 +179,12 @@ app.include_router(replay.router)
 app.include_router(workspace_alerts.router)
 app.include_router(research.router)
 app.include_router(research_center.router)
+app.include_router(research_workflow.router)
+app.include_router(research_workflow.event_router)
+app.include_router(research_workflow.backtest_router)
+app.include_router(research_criteria.router)
+app.include_router(research_criteria.notes_router)
+app.include_router(portfolio_ledger.router)
 app.include_router(institutional.router)
 app.include_router(microstructure.router)
 app.include_router(trading.router)
@@ -189,6 +202,7 @@ app.include_router(auth.router, prefix="/api", tags=["auth"])
 app.include_router(chat.router, prefix="/api", tags=["chat"])
 app.include_router(conversations.router, prefix="/api", tags=["conversations"])
 app.include_router(library.router, prefix="/api", tags=["library"])
+app.include_router(research_library.router)
 
 
 @app.get("/api/health")

@@ -159,7 +159,7 @@ async def _deliver(client, job, provider=None):
     if payload is None:
         return
     delivered = set(json.loads(job["delivered_json"]))
-    delivered, retryable = await _deliver_to_devices(client, job["user_id"], notification(payload[0]), delivered, provider)
+    delivered, retryable = await deliver_to_devices(client, job["user_id"], notification(payload[0]), delivered, provider)
     attempts = job["attempts"] + 1
     retry = attempts < 5 and retryable
     state = "waiting" if retry else "mobile" if delivered else "undelivered"
@@ -168,7 +168,7 @@ async def _deliver(client, job, provider=None):
                      (state, attempts, now_ms() + 5_000 * 2 ** attempts, json.dumps(sorted(delivered)), job["event_id"], job["lease"]))
 
 
-async def _deliver_to_devices(client, owner, notice, delivered, provider=None):
+async def deliver_to_devices(client, owner, notice, delivered, provider=None):
     with get_db() as conn:
         targets = conn.execute(
             """SELECT id,push_channel,push_token_enc FROM user_sessions WHERE user_id=? AND revoked_at IS NULL
@@ -230,7 +230,7 @@ async def _deliver_risk(client, job, provider):
     notice = {"type": "DAILY_KILL_SWITCH", "severity": "CRITICAL", "event_id": job["id"],
               "title": f"{job['broker']} · 日内风控熔断", "message": "未成交挂单已撤销，账户当日新开仓已锁定。",
               "deep_link": "app://chart"}
-    delivered, retryable = await _deliver_to_devices(client, job["user_id"], notice, set(json.loads(job["delivered_json"])), provider)
+    delivered, retryable = await deliver_to_devices(client, job["user_id"], notice, set(json.loads(job["delivered_json"])), provider)
     attempts = job["attempts"] + 1
     with get_db() as conn:
         conn.execute("""UPDATE autopilot_notice_delivery SET done=?,attempts=?,next_at=?,lease=NULL,delivered_json=?
@@ -259,7 +259,7 @@ def _intel_notice(job):
 
 async def _deliver_intel(client, job, provider):
     payload = _intel_notice(job)
-    delivered, retry = await _deliver_to_devices(client, job["user_id"], payload, set(json.loads(job["delivered_json"])), provider)
+    delivered, retry = await deliver_to_devices(client, job["user_id"], payload, set(json.loads(job["delivered_json"])), provider)
     attempts = job["push_attempts"] + 1
     with get_db() as conn:
         conn.execute("""UPDATE autopilot_intelligence SET push_next_at=?,push_attempts=?,push_lease=NULL,delivered_json=?

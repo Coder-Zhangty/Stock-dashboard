@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+import re
 from typing import Annotated, Literal
 from urllib.parse import urlparse
 
@@ -11,7 +12,8 @@ Source = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,31}$")]
 Scope = Annotated[str, Field(pattern=r"^(?:US|CN|HK|CRYPTO)(?::[A-Z0-9][A-Z0-9.-]{0,20})?$")]
 Dataset = Literal["segments", "ownership", "pledges", "lockups", "consensus", "ratings", "classifications",
                   "etf_flows", "convertibles", "option_sweeps", "dragon_tiger", "positioning", "sentiment_factors",
-                  "social", "financial_extras", "earnings_schedule"]
+                   "social", "financial_extras", "earnings_schedule", "session_review", "industry_flows", "valuation_inputs",
+                   "valuation_history"]
 
 
 class Evidence(Contract):
@@ -49,8 +51,46 @@ class Record(Evidence):
         if self.dataset == "sentiment_factors" and (self.period is None or set(self.numbers) != {"value"}):
             raise ValueError("Factors require one raw value and an observation date")
         if self.dataset == "earnings_schedule" and (self.event_date is None or self.labels.get("status") not in
-                {"confirmed", "rescheduled", "cancelled"}):
-            raise ValueError("An earnings schedule requires an event date and confirmed status")
+                {"estimated", "confirmed", "rescheduled", "cancelled"}):
+            raise ValueError("An earnings schedule requires an event date and a recognized status")
+        if self.dataset == "session_review":
+            fields = {"turnover_cny", "margin_balance_cny", "up", "down", "flat", "unknown", "universe_count"}
+            if (self.scope != "CN" or not self.event_date or self.currency != "CNY"
+                    or self.labels.get("universe") != "sh_sz_a_shares" or not self.labels.get("method_version")
+                    or not self.numbers or self.numbers.keys() - fields or min(self.numbers.values()) < 0):
+                raise ValueError("Session review requires a dated Shanghai/Shenzhen A-share CNY observation")
+            for key in {"up", "down", "flat", "unknown", "universe_count"} & self.numbers.keys():
+                if self.numbers[key] != self.numbers[key].to_integral_value():
+                    raise ValueError("Market breadth must use integer counts")
+        if self.dataset == "industry_flows" and (
+            self.scope != "CN" or not self.event_date or self.currency != "CNY" or not self.labels.get("industry_id")
+            or not self.labels.get("method_version") or "net_flow_cny" not in self.numbers
+        ):
+            raise ValueError("Industry flows require an industry, method, effective date and CNY net flow")
+        if self.dataset == "valuation_inputs":
+            kind = self.labels.get("kind")
+            if kind not in {"market_cap", "net_income_ttm", "fx"} or set(self.numbers) != {"value"}:
+                raise ValueError("Valuation input requires one typed value")
+            if kind == "fx":
+                base, quote = self.labels.get("base", ""), self.labels.get("quote", "")
+                if (not self.event_date or base == quote or not all(re.fullmatch(r"[A-Z]{3}", value) for value in (base, quote))
+                        or self.numbers["value"] <= 0 or self.currency is not None):
+                    raise ValueError("FX input requires an explicit base, quote, valuation date and positive rate")
+            elif (":" not in self.scope or not self.currency or not self.labels.get("issuer")
+                  or self.labels.get("basis") != "issuer_total"):
+                raise ValueError("Market cap and earnings require a verified issuer-wide basis")
+            elif kind == "market_cap" and (not self.event_date or self.numbers["value"] <= 0):
+                raise ValueError("Market cap requires a valuation date and positive amount")
+            elif kind == "net_income_ttm" and (not self.period or not self.labels.get("period_start")):
+                raise ValueError("Trailing attributable profit requires the actual fiscal interval")
+        if self.dataset == "valuation_history" and (
+            ":" not in self.scope or not self.event_date or self.currency is not None
+            or self.labels.get("method") != "issuer_cap_over_attributable_ttm_v1"
+            or self.labels.get("timing") != "as_published" or not self.labels.get("issuer")
+            or self.labels.get("basis") != "issuer_total"
+            or set(self.numbers) != {"value"} or self.numbers["value"] <= 0
+        ):
+            raise ValueError("Valuation history requires dated positive issuer-wide multiples on an as-published basis")
         if self.dataset == "social":
             probabilities = {"prob_positive", "prob_neutral", "prob_negative"}
             if probabilities - self.numbers.keys() or abs(sum(self.numbers[key] for key in probabilities) - 1) > Decimal("0.001"):

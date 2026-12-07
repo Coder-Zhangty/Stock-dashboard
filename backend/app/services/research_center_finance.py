@@ -169,6 +169,16 @@ def parse_sec_filings(cik, rows):
     return result
 
 
+def verified_per_share_basis(market, metadata):
+    if not metadata.get("single_class"):
+        return False
+    if market == "CN":
+        return True
+    # An SEC listing alone cannot establish the conversion between an ADR and issuer EPS.
+    return market == "US" and any(row["title"].partition(" · ")[0] in {"10-K", "10-Q"} and not row["amended"]
+                                  for row in metadata.get("filings", ()))
+
+
 async def _cn_report(report, code):
     return await json_at("https://datacenter-web.eastmoney.com/api/data/v1/get", {
         "reportName": report, "columns": "ALL", "filter": f'(SECURITY_CODE="{code}")',
@@ -655,6 +665,11 @@ async def eastmoney_actions(code, since):
     return cn_distributions(result.get("data") or [], code, since)
 
 
+def quote_scope(info):
+    extended = info.market == "US" and "institutional" in features()
+    return f"{info.market}:{info.code}:{int('yahoo' in sources())}:{int('eastmoney' in sources())}:{int(extended)}:f10v3"
+
+
 async def quote_data(info):
     if info.market == "HK":
         return missing("HKEX / Futu", reason="hk_disclosure_versions_unverified")
@@ -711,9 +726,7 @@ async def quote_data(info):
                 payload.pop("dividends", None)
         return payload
 
-    extended = info.market == "US" and "institutional" in features()
-    return await refresh("valuation", f"{info.market}:{info.code}:{int('yahoo' in sources())}:{int('eastmoney' in sources())}:{int(extended)}:f10v3",
-                         "Market gateway", 300, load, timeout=9)
+    return await refresh("valuation", quote_scope(info), "Market gateway", 300, load, timeout=9)
 
 
 def yahoo_closes(response, market):

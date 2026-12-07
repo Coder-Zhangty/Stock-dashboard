@@ -9,11 +9,14 @@ import { cache, cached } from './workspaceSync'
 
 export type LLMProtocol = 'openai_compatible' | 'anthropic_messages' | 'gemini_native' | 'openai_responses'
 export type Capability = 'tools' | 'reasoning' | 'vision'
-export type Role = 'chart_agent' | 'multi_agent_debate' | 'autopilot_daemon'
+export type Role = 'chart_agent' | 'multi_agent_debate' | 'autopilot_daemon' | 'company_research'
 export type RouteMode = 'AUTO' | 'SERVER_PROXY' | 'CLIENT_DIRECT'
 export type ModelItem = { id: string; displayName?: string; capabilities: Capability[] }
 export type Health = { ok: boolean; latencyMs?: number; supportsToolCalling?: boolean; status?: number;
-  errorMessage?: string; checkedAt?: number; model?: string }
+  errorMessage?: string; checkedAt?: number; model?: string; research?: {
+    method: string; model: string; protocol: string; checks: { structured: boolean | null; correction: boolean | null }
+    durationMs: number; checkedAt: number; expiresAt: number; profileRevision: number; issue?: string | null
+  } }
 export type SecretValues = { apiKeys: string[]; customHeaders: Record<string, string> }
 export type ProfileDraft = { profileName: string; color: string; protocol: LLMProtocol; baseUrl: string;
   timeoutSeconds: number; routeMode: RouteMode; models: ModelItem[] }

@@ -37,8 +37,8 @@ def coverage(batch, has_data, incomplete=False):
     return value
 
 
-async def gather(market, code, as_of=None, *, price=True):
-    company, metadata = await finance.company(market, code)
+async def gather(market, code, as_of=None, *, price=True, identity=None):
+    company, metadata = identity or await finance.company(market, code)
     financial, quotes = await asyncio.gather(finance.financials(company, metadata),
                                            finance.quote_data(company) if price else asyncio.sleep(0, result=store.missing("Market gateway")))
     cutoff = as_of or finance.utcnow()
@@ -49,7 +49,8 @@ async def gather(market, code, as_of=None, *, price=True):
 
 
 async def build_summary(market, code):
-    company, financial, quotes, observations, series, latest, as_of = await gather(market, code)
+    identity = await finance.company(market, code)
+    company, financial, quotes, observations, series, latest, as_of = await gather(market, code, identity=identity)
     metrics, overview = await asyncio.gather(
         asyncio.to_thread(finance.latest_metrics, observations, "quarter", as_of),
         asyncio.to_thread(overview_data, observations, as_of),
@@ -64,6 +65,8 @@ async def build_summary(market, code):
                                                                                            for row in fresh.values()}})
     document = {
         "as_of": as_of.isoformat(), "financials": financial.id, "quotes": quotes.id,
+        "instrument": company.model_dump(mode="json"), "quote_scope": finance.quote_scope(company),
+        "verified_per_share_basis": finance.verified_per_share_basis(company.market, identity[1]),
         "financial_dataset": "finance.sec.deep" if company.market == "US" and "institutional" in finance.features()
         else "finance.sec" if company.market == "US" else finance.CN_DATASET,
         "research_facts": packed(row for row in shown if financial.coverage.state == "ready"),

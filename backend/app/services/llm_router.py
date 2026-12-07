@@ -410,6 +410,36 @@ class UniversalLLMRouter:
         async with aclosing(self.dispatch(body)) as source:
             return await anext(source)
 
+    async def research_probe(self, model):
+        """Exercise research output using only a public, synthetic control fact."""
+        protocol = self.primary["protocol"]
+        messages = [
+            {"role": "system", "content": 'Return only JSON with "answer": "amber" or "violet", '
+             'and "citation": "probe-fact". Use the latest correction to the fact.'},
+            {"role": "user", "content": "Synthetic evidence probe-fact: the color is amber. Give the color and citation."},
+        ]
+        scoped = UniversalLLMRouter({**self.primary, "model": model})
+        started = monotonic()
+        checks = {"structured": None, "correction": None}
+        issue = None
+        try:
+            async with asyncio.timeout(30):
+                response = await scoped.completion({"messages": messages, "max_tokens": 96})
+                checks["structured"] = json.loads(response["content"]) == {"answer": "amber", "citation": "probe-fact"}
+                if checks["structured"]:
+                    follow_up = [*messages, {"role": "assistant", "content": response["content"]},
+                                 {"role": "user", "content": "Correction to probe-fact: the color is violet. Return the corrected response."}]
+                    response = await scoped.completion({"messages": follow_up, "max_tokens": 96})
+                    checks["correction"] = json.loads(response["content"]) == {"answer": "violet", "citation": "probe-fact"}
+        except TimeoutError:
+            issue = "timeout"
+        except ProviderFailure as exc:
+            issue = "timeout" if exc.status == 504 else "provider_failure"
+        except (KeyError, TypeError, ValueError):
+            checks["correction" if checks["structured"] else "structured"] = False
+        return {"method": "research-json-probe-v1", "model": model, "protocol": protocol, "checks": checks,
+                "durationMs": round((monotonic()-started)*1000), "issue": issue}
+
     async def models(self):
         address = httpx.URL(models_url(self.primary))
         protocol = self.primary["protocol"]

@@ -24,7 +24,8 @@ const presets: [string, LLMProtocol, string][] = [
 ]
 const abilities = [['tools', '画布操控', 'Canvas tools'], ['reasoning', '深度推理', 'Reasoning'], ['vision', '识图', 'Vision']] as const
 const roles: [Role, string, string][] = [['chart_agent', '图表对话与画布操控', 'Chart agent and canvas'],
-  ['multi_agent_debate', '多智能体辩论与 F10 排雷', 'Debate and F10 review'], ['autopilot_daemon', '盘中异动自动归因', 'Autopilot attribution']]
+  ['multi_agent_debate', '多智能体辩论与 F10 排雷', 'Debate and F10 review'], ['autopilot_daemon', '盘中异动自动归因', 'Autopilot attribution'],
+  ['company_research', '个股深度研究解读', 'Company research interpretation']]
 const blank: ProfileDraft = { profileName: '', color: '#2962FF', protocol: 'openai_compatible', baseUrl: '',
   timeoutSeconds: 30, routeMode: 'AUTO', models: [] }
 type Translate = (zh: string, en: string) => string
@@ -384,6 +385,8 @@ export default function AIProvidersSettings({ owner }: { owner: string }) {
       {(error || store.error != null) && <p className="ai-diagnostic" role="alert">{error || toErrorMessage(store.error)}</p>}
       <div className="ai-provider-grid">{profiles.map((profile) => {
         const status = profile.healthStatus
+        const research = status?.research
+        const cloudResearch = !store.local && !isDeviceDirect(profile) && !!profile.models.length
         return <article key={profile.profileId} className="ai-provider-card" data-primary={profile.isActivePrimary} data-swiped={swiped === profile.profileId}
           onTouchStart={(event) => { swipe.current = { x: event.touches[0].clientX, y: event.touches[0].clientY } }}
           onTouchEnd={(event) => {
@@ -400,10 +403,37 @@ export default function AIProvidersSettings({ owner }: { owner: string }) {
           <p className="ai-profile-url" title={profile.baseUrl}>{protocolNames[profile.protocol]} · {profile.baseUrl}</p>
           <p>{profile.apiKeyMask || tr('无密钥', 'No key')} · {profile.keyCount} Key · {profile.models.length} {tr('模型', 'models')}</p>
           <p className="ai-provider-status" data-ok={status?.ok}><i />
-            {status ? status.ok ? `${tr('已连通', 'Connected')} ${status.latencyMs ?? '—'} ms · ${status.supportsToolCalling ?
+            {typeof status?.ok === 'boolean' ? status.ok ? `${tr('已连通', 'Connected')} ${status.latencyMs ?? '—'} ms · ${status.supportsToolCalling ?
               tr('支持画布操控', 'Canvas tools supported') : tr('仅支持文本研报', 'Text only')}` : tr('连接失败', 'Connection failed') :
               tr('尚未测速', 'Not tested')}</p>
-          {status && !status.ok && <p className="ai-diagnostic">{diagnostic(status, tr)}</p>}
+          {status?.ok === false && <p className="ai-diagnostic">{diagnostic(status, tr)}</p>}
+          {cloudResearch && <details>
+            <summary>{tr('研究能力实测', 'Research capability check')}</summary>
+            <p>{tr('发送两轮内置合成样例，检查结构化引用和纠错；不会发送研究或账号资料。', 'Send a built-in synthetic example to check structured citations and correction.')}</p>
+            <form className="ai-chips" onSubmit={(event) => {
+              event.preventDefault()
+              const model = String(new FormData(event.currentTarget).get('model') ?? '')
+              void run(`research:${profile.profileId}`, () => store.request('/test-research', 'POST', { profileId: profile.profileId, model }))
+            }}>
+              <select name="model" aria-label={tr('用于实测的模型', 'Model to test')} disabled={!!running}>
+                {profile.models.map((model) => <option key={model.id} value={model.id}>{model.displayName || model.id}</option>)}
+              </select>
+              <button type="submit" className="workspace-tool" disabled={!!running}>
+                {running === `research:${profile.profileId}` ? tr('测试中…', 'Testing…') : tr('确认测试', 'Run check')}</button>
+            </form>
+            {research ? <>
+              <p>{research.model} · {research.protocol} · {new Date(research.checkedAt).toLocaleString(locale)} · {research.durationMs} ms
+                {(research.profileRevision !== profile.revision || Date.now() >= research.expiresAt) &&
+                  <> · {tr('记录已过期', 'Expired check')}</>}</p>
+              <ul>{([
+                [tr('结构化引用', 'Structured citation'), research.checks.structured],
+                [tr('多轮纠错', 'Multi-turn correction'), research.checks.correction],
+                [tr('函数调用（常规测试）', 'Function calling (connection test)'), status?.model === research.model ? status.supportsToolCalling : undefined],
+              ] as const).map(([name, ok]) => <li key={name}>{name}: {ok == null ? tr('未测', 'Not checked') :
+                ok ? tr('通过', 'Passed') : tr('未通过', 'Failed')}</li>)}</ul>
+              {research.issue && <small>{research.issue === 'timeout' ? tr('连接超时', 'Timed out') : tr('供应商请求失败', 'Provider request failed')}</small>}
+            </> : <p>{tr('尚无研究实测记录。', 'No research check recorded.')}</p>}
+          </details>}
           <div className="ai-chips">
             {!profile.isActivePrimary && <button className="workspace-tool" disabled={!!running} onClick={() => activate(profile, true)}>
               <Radio size={13} />{tr('设为当前主力', 'Make primary')}</button>}

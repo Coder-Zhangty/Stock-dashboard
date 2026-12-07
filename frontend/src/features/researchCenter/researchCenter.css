@@ -167,3 +167,25 @@
   .f10-panel { padding: 8px; }
   .f10-trend text { font-size: 16px; }
 }
+.deep-research {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+}
+
+.deep-research-stage-list {
+  display: grid;
+  gap: 0.75rem;
+  padding-inline-start: 1.25rem;
+}
+
+.deep-research-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-block: 0.5rem;
+}
+
+.deep-research-proof {
+  overflow-wrap: anywhere;
+}

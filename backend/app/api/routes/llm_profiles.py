@@ -138,6 +138,22 @@ async def test_provider(body: Probe, user: User, request: Request, response: Res
         return await run_in_threadpool(store.health, user.id, body.profileId, data["revision"], result)
 
 
+@router.post("/test-research", dependencies=browser_write)
+async def test_research(body: Probe, user: User, request: Request, response: Response):
+    from starlette.concurrency import run_in_threadpool
+    auth_identity.throttle(request, "ai_research_test", 6, seconds=60, target=user.id)
+    with errors(response):
+        data = await run_in_threadpool(store.read, user.id, body.profileId)
+        if is_device_direct(data):
+            raise ValueError("Research probes require a server-proxy profile")
+        models = [item["id"] for item in data["models"]]
+        model = body.model or next(iter(models), None)
+        if model not in models:
+            raise ValueError("Select a model belonging to this profile")
+        result = await UniversalLLMRouter(data).research_probe(model)
+        return await run_in_threadpool(store.research_health, user.id, body.profileId, data["revision"], result)
+
+
 @router.put("/{profile_id}/device-health", dependencies=browser_write)
 def device_health(profile_id: UUID, body: DeviceHealth, user: User, response: Response):
     with errors(response):

@@ -5,10 +5,16 @@ import { viewForFutu } from '../dashboard/futuSymbols'
 
 export const RESEARCH_API = '/api/v1/research-center'
 export const INSTITUTIONAL_API = '/api/v1/institutional'
-export const MODULES = ['f10', 'calendar', 'screen', 'macro', 'institutional', 'sentiment'] as const
+export const MODULES = ['f10', 'calendar', 'screen', 'macro', 'institutional', 'sentiment', 'portfolio', 'research_library',
+  'daily_review', 'industry_workflow', 'archive'] as const
 export type Module = typeof MODULES[number]
 export type Market = 'CN' | 'HK' | 'US'
 export type Target = { market: Market; code: string }
+export type ArchiveKind = 'company' | 'debate' | 'event_study' | 'backtest' | 'note' | 'criterion'
+export type ArchiveEntry = {
+  record_id: string; kind: ArchiveKind; created_at: string; status: string; tags: string[]
+  market: Market | null; code: string | null; title: string | null; topic: string | null; archive_removed_reason: string | null
+}
 export type Coverage = { state: string; source: string; reason?: string | null; data_as_of?: string | null }
 export type Company = Target & { name: string; currency: string; industry?: string; industry_id?: string; industry_system?: string; description?: string }
 export type Observation = {
@@ -17,9 +23,17 @@ export type Observation = {
   standard?: string; revision?: string; method?: string; reason?: string
 }
 export type Capabilities = {
-  features: Record<Module, boolean>
+  features: Record<Exclude<Module, 'archive'>, boolean>
   markets: Record<Market, { financials: boolean; filings: boolean; availability: string }>
   report_markets: Market[]
+  screen_explain?: boolean
+  industry_workflow?: boolean
+  earnings_preview?: boolean
+  workflow?: { api_version: number; enabled: boolean; archive?: boolean; markets: Market[]; event_study_markets?: Market[];
+    model_analysis?: boolean; debate?: boolean; share_cards?: boolean; document_model?: boolean; document_ocr?: boolean
+    document_embeddings?: boolean
+    criteria?: boolean; criteria_push?: boolean
+    backtest_markets?: Market[]; backtest_model?: boolean; unlock_study?: boolean; reason?: string | null }
 }
 export type Summary = {
   instrument: Company; as_of: string; snapshot_id: string; financials: Observation[]; valuation: Observation[]
@@ -67,20 +81,30 @@ export function f10Target(symbol: WorkspaceSymbol, kind?: string): Target | unde
 }
 export const INSTRUMENT = (symbol: Target) => `${RESEARCH_API}/instruments/${symbol.market}/${encodeURIComponent(symbol.code)}`
 
-export function useResource<T>(url: string | null, revision = 0) {
+export function researchModuleEnabled(capabilities: Capabilities, module: Module) {
+  if (module === 'archive') return !!capabilities.workflow?.archive
+  if (module === 'industry_workflow') return !!capabilities.industry_workflow
+  return capabilities.features[module]
+}
+
+export function useResource<T>(url: string | null, revision = 0, privateRead = false) {
   const key = url ? `${url}:${revision}` : ''
   const [result, setResult] = useState<{ key: string; data?: T; error?: string; status?: number }>()
   useEffect(() => {
     if (!url) return
     const request = new AbortController()
-    void requestJson<T>(url, { signal: request.signal }).then((data) => {
+    void requestJson<T>(url, { signal: request.signal, ...(privateRead ? { cache: 'no-store' } : {}) }).then((data) => {
       if (!request.signal.aborted) setResult({ key, data })
     }).catch((error: unknown) => {
       if (!request.signal.aborted) setResult({ key, error: toErrorMessage(error), status: error instanceof ApiError ? error.status : undefined })
     })
     return () => request.abort()
-  }, [key, url])
+  }, [key, url, privateRead])
   return result?.key === key ? result : undefined
+}
+
+export function usePrivateResource<T>(url: string | null, revision = 0) {
+  return useResource<T>(url, revision, true)
 }
 
 export function useResearchCapabilities() {

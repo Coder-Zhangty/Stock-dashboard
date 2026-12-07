@@ -7,7 +7,7 @@ from app.schemas.cloud_workspace import Contract
 
 Protocol = Literal["openai_compatible", "anthropic_messages", "gemini_native", "openai_responses"]
 RouteMode = Literal["AUTO", "SERVER_PROXY", "CLIENT_DIRECT"]
-Role = Literal["chart_agent", "multi_agent_debate", "autopilot_daemon"]
+Role = Literal["chart_agent", "multi_agent_debate", "autopilot_daemon", "company_research"]
 Capability = Literal["tools", "reasoning", "vision"]
 ModelID = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128, pattern=r"^[^\s\x00-\x1f\x7f]+$")]
 

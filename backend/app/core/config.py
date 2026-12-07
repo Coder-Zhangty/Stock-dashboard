@@ -214,6 +214,19 @@ class Settings(BaseSettings):
     research_center_fred_api_key: str = ""
     research_center_auto_audit: bool = False
     research_center_refresh_symbols: str = ""
+    research_workflow_database_url: str = ""
+    research_workflow_retained_sources: str = ""
+    research_workflow_source_rules: str = ""
+    research_workflow_retention_days: int = Field(default=365, ge=1, le=3650)
+    research_document_ocr_executable: str = ""
+    research_document_ocr_languages: str = "eng"
+    research_document_embedding_model: str = ""
+    research_document_embedding_path: str = ""
+    research_document_embedding_revision: str = ""
+    research_workflow_export_sources: str = ""
+    research_workflow_markets: str = ""
+    research_workflow_eastmoney_pool_token: str = ""
+    research_workflow_queue_limit: int = 200
     autopilot_enabled: bool = False
     autopilot_risk_url: str = ""
     autopilot_risk_token: str = ""

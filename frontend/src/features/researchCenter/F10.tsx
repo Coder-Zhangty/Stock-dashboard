@@ -13,7 +13,10 @@ import { Financials, Overview, Valuations } from './F10Charts'
 import { marketToday, observedValue, sessionReturn, type DailyPrice } from './F10NormalizedAdapter'
 
 const GroundedResearchPanel = lazy(() => import('../knowledge/GroundedResearchPanel'))
-const F10_TABS = ['overview', 'financials', 'valuation', 'filings', 'peers', 'report'] as const
+const DeepResearchPanel = lazy(() => import('./DeepResearchPanel'))
+const EventStudyPanel = lazy(() => import('./EventStudyPanel'))
+const BacktestPanel = lazy(() => import('./BacktestPanel'))
+const F10_TABS = ['overview', 'financials', 'valuation', 'filings', 'peers', 'report', 'deep', 'eventStudy', 'backtest'] as const
 const COMPARE = ['pe_ttm', 'pb', 'roe', 'dividend_yield', 'revenue_yoy', 'net_income_yoy', 'revenue', 'net_income_attributable', 'market_cap']
 
 function AnnouncementImpact({ target, filing, open }: { target: Target; filing: Filing; open: OpenEvent }) {
@@ -50,6 +53,45 @@ function AnnouncementImpact({ target, filing, open }: { target: Target; filing: 
 }
 
 type OpenEvent = (target: Target, event: EventRow) => void
+
+type EarningsPreview = {
+  local_timezone: string
+  schedule: { event_date: string; source: string; url: string; labels: { status: string } } | null
+  expected_eps: { low: string; high: string; median: string; currency: string; period: string; firms: number; sources: string[] } | null
+  actual_eps: Observation | null
+  alternative_dates: string[]
+  surprise: { estimate: string; difference: string; firms: number; result: 'BEAT' | 'MISS' | 'INLINE' } | null
+}
+
+function EarningsOutlook({ url, revision }: { url: string; revision: number }) {
+  const { tr } = useResearchText()
+  const result = useResource<EarningsPreview>(`${url}/earnings-preview`, revision)
+  const data = result?.data
+  const release = data?.schedule
+  const expected = data?.expected_eps
+  const surprise = data?.surprise
+  return <section className="deep-research-proof">
+    <h4>{tr('财报前瞻与预期差', 'Earnings outlook and surprise')}</h4>
+    {!result && <p role="status">{tr('正在读取财报日程…', 'Loading earnings schedule…')}</p>}
+    {result?.error && <p>{tr('财报日程来源暂不可用。', 'Earnings schedule sources are unavailable.')}</p>}
+    {data && <>
+      {release ? <p>{release.labels.status === 'estimated' ? tr('预计发布', 'Estimated release') :
+        release.labels.status === 'rescheduled' ? tr('已确认改期', 'Confirmed new date') : tr('已确认发布日', 'Confirmed release')} ·{' '}
+        <time dateTime={release.event_date}>{release.event_date}</time> ({data.local_timezone}) ·{' '}
+        <a href={release.url} target="_blank" rel="noopener noreferrer">{release.source}</a>
+        {!!data.alternative_dates.length && <> · {tr('来源日期有分歧', 'Sources disagree on the date')}: {data.alternative_dates.join(', ')}</>}
+      </p> : <p>{tr('没有可核对的下次发布日期。', 'No verifiable next release date.')}</p>}
+      {expected ? <p>{tr('稀释每股收益预期', 'Diluted EPS estimate')} · {expected.period} · {expected.low} ～ {expected.high} {expected.currency}
+        {' · '}{tr('中位数', 'Median')} {expected.median} · {expected.firms} {tr('家机构', 'firms')} · {expected.sources.join(', ')}</p> :
+        <p>{tr('同财期同口径的预期样本不足。', 'Too few estimates on the same period and basis.')}</p>}
+      {data.actual_eps && <p>{tr('最近首披稀释每股收益', 'Latest first-reported diluted EPS')} ·{' '}
+        {data.actual_eps.period_end} · <NumberCell observation={data.actual_eps} /></p>}
+      {surprise && <p>{tr('发布前中位数', 'Pre-release median')} {surprise.estimate} ({surprise.firms} {tr('家机构', 'firms')}) ·{' '}
+        {surprise.result === 'BEAT' ? tr('高于预期', 'Beat estimate') : surprise.result === 'MISS' ?
+          tr('低于预期', 'Missed estimate') : tr('符合预期', 'In line')} · Δ {surprise.difference}</p>}
+    </>}
+  </section>
+}
 
 function Announcements({ url, target, open }: { url: string; target: Target; open: OpenEvent }) {
   const { tr, reportTime } = useResearchText()
@@ -195,12 +237,13 @@ function Peers({ symbol, watchlist, industry }: { symbol: Target; watchlist: Wat
   </>
 }
 
-export default function F10({ symbol, capabilities, watchlist, signedIn, signIn, model, open }: {
+export default function F10({ symbol, capabilities, watchlist, signedIn, signIn, model, open, archivedRun }: {
   symbol: Target; capabilities: Capabilities; watchlist: WatchlistItem[]; signedIn: boolean; signIn: () => void; model?: string | null; open: OpenEvent
+  archivedRun?: { id: string; tab: 'deep' | 'eventStudy' | 'backtest' }
 }) {
   const { tr } = useResearchText()
   const canvas = useCanvasAgentContext()
-  const [tab, setTab] = useState<typeof F10_TABS[number]>('overview')
+  const [tab, setTab] = useState<typeof F10_TABS[number]>(archivedRun?.tab ?? 'overview')
   const [focusMetric, setFocusMetric] = useState<string>()
   const [revision, setRevision] = useState(0)
   const jumpToChart = useRef(false)
@@ -208,12 +251,22 @@ export default function F10({ symbol, capabilities, watchlist, signedIn, signIn,
   const names = {
     overview: tr('概览', 'Overview'), financials: tr('财务', 'Financials'), valuation: tr('估值', 'Valuation'),
     filings: tr('公告', 'Filings'), peers: tr('同业对比', 'Peer comparison'), report: tr('数据锚定研报', 'Grounded report'),
+    deep: tr('深度研究', 'Deep research'),
+    eventStudy: tr('事件回看', 'Event study'),
+    backtest: tr('策略回测', 'Backtest'),
   }
   const url = INSTRUMENT(symbol)
-  const outcome = useResource<Summary>(`${url}/summary`, revision)
+  const outcome = useResource<Summary>(capabilities.features.f10 ? `${url}/summary` : null, revision)
   const summary = outcome?.data
   const refresh = () => setRevision(revision + 1)
-  const tabs = F10_TABS.filter((entry) => entry !== 'report' || capabilities.report_markets.includes(symbol.market))
+  const canStart = (entry: typeof F10_TABS[number]) => {
+    if (entry === 'report') return capabilities.features.f10 && capabilities.report_markets.includes(symbol.market)
+    if (entry === 'deep') return capabilities.workflow?.enabled && capabilities.workflow.markets.includes(symbol.market)
+    if (entry === 'eventStudy') return capabilities.workflow?.event_study_markets?.includes(symbol.market)
+    if (entry === 'backtest') return capabilities.workflow?.backtest_markets?.includes(symbol.market)
+    return capabilities.features.f10
+  }
+  const tabs = F10_TABS.filter((entry) => entry === archivedRun?.tab || canStart(entry))
   const input = (): FactInput | null => {
     if (!summary?.snapshot_id) return null
     const active = canvas?.factInput()
@@ -250,10 +303,13 @@ export default function F10({ symbol, capabilities, watchlist, signedIn, signIn,
         onClick={() => { jumpToChart.current = false; setFocusMetric(undefined); setTab(entry) }}>{names[entry]}</button>)}
     </nav>
     <div ref={content} className="f10-content">
-      {tab === 'overview' && <ResourceState result={outcome} retry={refresh}>
-        {summary && <Overview summary={summary} target={symbol} url={url} reload={refresh} institutional={capabilities.features.institutional}
-          jump={(next, id) => { jumpToChart.current = true; setFocusMetric(id); setTab(next) }} />}
-      </ResourceState>}
+      {tab === 'overview' && <>
+        {capabilities.earnings_preview && <EarningsOutlook url={url} revision={revision} />}
+        <ResourceState result={outcome} retry={refresh}>
+          {summary && <Overview summary={summary} target={symbol} url={url} reload={refresh} institutional={capabilities.features.institutional}
+            jump={(next, id) => { jumpToChart.current = true; setFocusMetric(id); setTab(next) }} />}
+        </ResourceState>
+      </>}
       {tab === 'financials' && <Financials {...chartProps} roePeriods={focusMetric === 'roe' ? summary?.overview?.periods : undefined} />}
       {tab === 'valuation' && <Valuations {...chartProps} latest={summary?.valuation ?? []}
         peReason={summary?.overview?.pe_reason} initial={focusMetric} />}
@@ -262,6 +318,20 @@ export default function F10({ symbol, capabilities, watchlist, signedIn, signIn,
       {tab === 'report' && (signedIn ? <ResourceState result={outcome} retry={refresh}><Suspense fallback={null}>
         <GroundedResearchPanel current={input} model={model} /></Suspense></ResourceState> :
         <button type="button" className="workspace-tool" onClick={signIn}>{tr('登录以生成研报', 'Sign in to generate a report')}</button>)}
+      {tab === 'deep' && tabs.includes('deep') && (signedIn ? <Suspense fallback={<p role="status">{tr('正在加载研究记录…', 'Loading research…')}</p>}>
+        <DeepResearchPanel symbol={symbol} modelAvailable={capabilities.workflow?.model_analysis} debateAvailable={capabilities.workflow?.debate}
+          exportAvailable={capabilities.workflow?.share_cards} initialRun={archivedRun?.tab === tab ? archivedRun.id : undefined}
+          readOnly={!canStart(tab)} />
+      </Suspense> : <button type="button" className="workspace-tool" onClick={signIn}>
+        {tr('登录以开始深度研究', 'Sign in to run deep research')}</button>)}
+      {tab === 'eventStudy' && tabs.includes('eventStudy') && (signedIn ? <Suspense fallback={null}>
+        <EventStudyPanel symbol={symbol} open={open} unlockAvailable={capabilities.workflow?.unlock_study}
+          initialRun={archivedRun?.tab === tab ? archivedRun.id : undefined} readOnly={!canStart(tab)} />
+      </Suspense> : <button type="button" className="workspace-tool" onClick={signIn}>{tr('登录以回看事件', 'Sign in to study events')}</button>)}
+      {tab === 'backtest' && tabs.includes('backtest') && (signedIn ? <Suspense fallback={null}>
+        <BacktestPanel symbol={symbol} initialRun={archivedRun?.tab === tab ? archivedRun.id : undefined} readOnly={!canStart(tab)}
+          allowDraft={capabilities.workflow?.backtest_model} />
+      </Suspense> : <button type="button" className="workspace-tool" onClick={signIn}>{tr('登录以运行回测', 'Sign in to backtest')}</button>)}
     </div>
   </>
 }

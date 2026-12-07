@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { fetchWithSession, getApiBaseUrl, requestJson, toErrorMessage, WORKSPACE_HEADERS } from '../../services/api'
-import { RESEARCH_API, TARGET_KEY, useResource, type Industry, type Observation, type Page, type Target } from './contracts'
+import { RESEARCH_API, TARGET_KEY, usePrivateResource, useResource, type Industry, type Observation, type Page, type Target } from './contracts'
 import { NumberCell, useResearchText } from './shared'
 
-const POOLS = ['cn_all', 'hk_listed', 'sp500', 'nasdaq100', 'custom'] as const
+const POOLS = ['cn_all', 'hk_listed', 'sp500', 'nasdaq100', 'custom', 'watchlist', 'holdings'] as const
 const FIELDS = ['pe_ttm', 'pb', 'dividend_yield', 'roe', 'revenue_yoy', 'net_income_yoy'] as const
 const OPERATORS = ['gte', 'gt', 'lte', 'lt'] as const
 type Filter = { key: number; metric_id: typeof FIELDS[number]; operator: typeof OPERATORS[number]; value: string }
-type Row = Target & { name: string; industry?: string; metrics: Record<string, Observation>; currency: string; confirmed_at?: number; values: (number | boolean)[] }
+type CheckState = 'pass' | 'fail' | 'unknown'
+type Check = { id: string; metric_id: string; state: CheckState; value: string | number | boolean | null; operator?: string;
+  threshold?: string | number | boolean | string[]; source?: string; available_at?: string; reason?: string }
+type Row = Target & { name: string; industry?: string; metrics: Record<string, Observation>; currency: string; confirmed_at?: number;
+  values: (number | boolean)[]; result?: CheckState; checks?: Check[] }
 type Scan = Page<Row> & { status?: string; snapshot_id: string; universe_total: number; unavailable: number; excluded_by_filter: number; matched: number; as_of: string;
-  missing_metrics: Record<string, number>; pools: { id: string; count: number; source: string }[]; processed?: number; candidates?: number }
+  missing_metrics: Record<string, number>; pools: { id: string; count: number; source: string }[]; processed?: number; candidates?: number; explain?: boolean }
 
 async function submit(body: object, signal: AbortSignal, update: (result: Scan) => void) {
   const response = await fetchWithSession(getApiBaseUrl(), `${RESEARCH_API}/screen`, {
@@ -42,8 +46,8 @@ async function submit(body: object, signal: AbortSignal, update: (result: Scan) 
   }
 }
 
-export default function Screener({ target, signedIn, industry, open, add }: {
-  target?: Target; signedIn: boolean; industry?: string
+export default function Screener({ target, signedIn, industry, explainAvailable, portfolioAvailable, open, add }: {
+  target?: Target; signedIn: boolean; industry?: string; explainAvailable?: boolean; portfolioAvailable?: boolean
   open: (target: Target, research?: boolean) => void; add: (target: Target, name: string) => Promise<void>
 }) {
   const { tr, metric, reportTime } = useResearchText()
@@ -53,6 +57,8 @@ export default function Screener({ target, signedIn, industry, open, add }: {
   const [filters, setFilters] = useState<Filter[]>([])
   const [sort, setSort] = useState('symbol')
   const [descending, setDescending] = useState(false)
+  const [explain, setExplain] = useState(false)
+  const [portfolio, setPortfolio] = useState('')
   const [rsi, setRsi] = useState('')
   const [macd, setMacd] = useState(false)
   const [timeframe, setTimeframe] = useState('1D')
@@ -65,9 +71,15 @@ export default function Screener({ target, signedIn, industry, open, add }: {
   const controller = useRef<AbortController | null>(null)
   const nextFilter = useRef(0)
   const industryList = useResource<{ items: Industry[] }>(`${RESEARCH_API}/industries`)?.data?.items ?? []
+  const canSelectOwnerPools = signedIn && !!explainAvailable && explain
+  const portfolios = usePrivateResource<{ items: { portfolio_id: string; name: string }[] }>(
+    canSelectOwnerPools && portfolioAvailable && pools.includes('holdings') ? '/api/v1/portfolios' : null)
   useEffect(() => () => controller.current?.abort(), [])
   const names = { cn_all: tr('A 股目录', 'Mainland listed'), hk_listed: tr('港股目录', 'Hong Kong listed'),
-    sp500: 'S&P 500', nasdaq100: 'NASDAQ 100', custom: tr('自定义', 'Custom') }
+    sp500: 'S&P 500', nasdaq100: 'NASDAQ 100', custom: tr('自定义', 'Custom'), watchlist: tr('自选', 'Watchlist'),
+    holdings: tr('组合持仓', 'Portfolio holdings') }
+  const states = { pass: tr('满足', 'Pass'), fail: tr('不满足', 'Fail'), unknown: tr('缺数据', 'Unknown') }
+  const operators: Record<string, string> = { gt: '>', gte: '≥', lt: '<', lte: '≤' }
 
   function start() {
     controller.current?.abort()
@@ -79,6 +91,8 @@ export default function Screener({ target, signedIn, industry, open, add }: {
       return { market, code }
     }) : []
     const request = { universes: pools, symbols: targets, timeframe, sort, descending,
+      ...(explain && explainAvailable ? { explain: true } : {}),
+      ...(pools.includes('holdings') ? { portfolio_id: portfolio } : {}),
       industry_ids: sector ? [sector] : [], fundamental_filters: filters.map(({ key: _key, ...filter }) => filter),
       technical_factors: [
         ...(rsi !== '' ? [{ indicator_id: 'rsi', plot_id: 'rsi', operator: 'gte', threshold: Number(rsi), params: {} }] : []),
@@ -94,7 +108,8 @@ export default function Screener({ target, signedIn, industry, open, add }: {
     controller.current?.abort(); controller.current = active
     setPending(true)
     try {
-      const data = await requestJson<Scan>(`${RESEARCH_API}/screen/${result.snapshot_id}?${new URLSearchParams({ cursor })}`, { signal: active.signal })
+      const data = await requestJson<Scan>(`${RESEARCH_API}/screen/${result.snapshot_id}?${new URLSearchParams({ cursor })}`,
+        { signal: active.signal, cache: 'no-store' })
       if (!active.signal.aborted) setResult(data)
     } catch (cause) {
       if (!active.signal.aborted) setError(toErrorMessage(cause))
@@ -116,12 +131,16 @@ export default function Screener({ target, signedIn, industry, open, add }: {
   return <>
     <form onSubmit={(event) => { event.preventDefault(); start() }}>
       <div className="research-center-controls">
-        {POOLS.map((pool) => <label key={pool}><input type="checkbox" checked={pools.includes(pool)} onChange={(event) => {
+        {POOLS.filter((pool) => pool === 'watchlist' ? canSelectOwnerPools : pool === 'holdings' ? canSelectOwnerPools && portfolioAvailable : true)
+          .map((pool) => <label key={pool}><input type="checkbox" checked={pools.includes(pool)} onChange={(event) => {
           setPools(event.target.checked ? [...pools, pool] : pools.filter((item) => item !== pool))
         }} /> {names[pool]}</label>)}
       </div>
       <div className="research-center-controls">
         {pools.includes('custom') && <label>{tr('代码', 'Symbols')} <input placeholder="US:AAPL, HK:00700" required value={symbols} onChange={(e) => setSymbols(e.target.value)} /></label>}
+        {pools.includes('holdings') && <label>{tr('选择组合', 'Choose portfolio')} <select value={portfolio} required
+          onChange={(event) => setPortfolio(event.currentTarget.value)}><option value="">—</option>{portfolios?.data?.items.map((row) =>
+            <option value={row.portfolio_id} key={row.portfolio_id}>{row.name}</option>)}</select></label>}
         <label>{tr('行业', 'Industry')} <select value={sector} onChange={(e) => setSector(e.target.value)}>
           <option value="">{tr('全部', 'All')}</option>
           {sector && !industryList.some((item) => item.id === sector) && <option>{sector}</option>}
@@ -129,6 +148,11 @@ export default function Screener({ target, signedIn, industry, open, add }: {
         <label>{tr('排序', 'Sort')} <select value={sort} onChange={(e) => setSort(e.target.value)}>
           <option value="symbol">{tr('代码', 'Symbol')}</option>{FIELDS.map((id) => <option value={id} key={id}>{metric(id)}</option>)}</select></label>
         <label><input type="checkbox" checked={descending} onChange={(e) => setDescending(e.target.checked)} /> {tr('降序', 'Descending')}</label>
+        {explainAvailable && <label><input type="checkbox" checked={explain} onChange={(event) => {
+          setExplain(event.target.checked)
+          if (!event.target.checked) setPools((current) => current.filter((pool) => pool !== 'holdings' && pool !== 'watchlist'))
+        }} />
+          {tr('逐条核对并显示缺失项', 'Explain each condition, including missing data')}</label>}
       </div>
       {filters.map((filter) => <div className="research-center-controls" key={filter.key}>
         <select value={filter.metric_id} aria-label={tr('财务指标', 'Fundamental metric')} onChange={(e) => patch(filter.key, { metric_id: e.target.value as Filter['metric_id'] })}>
@@ -158,7 +182,8 @@ export default function Screener({ target, signedIn, industry, open, add }: {
       {Object.entries(result.missing_metrics).map(([key, count]) => <p key={key}>{metric(key)}: {tr('缺失', 'Missing')} {count}</p>)}
       <div className="research-center-scroll"><table><thead><tr>
         <th scope="col">{tr('代码', 'Symbol')}</th><th scope="col">{tr('最近确认 K 线', 'Last confirmed bar')}</th>
-        {FIELDS.map((id) => <th scope="col" key={id}>{metric(id)}</th>)}<th scope="col">F10</th>
+        {FIELDS.map((id) => <th scope="col" key={id}>{metric(id)}</th>)}
+        {result.explain && <th scope="col">{tr('条件核对', 'Conditions')}</th>}<th scope="col">F10</th>
       </tr></thead><tbody>{result.items.map((row) => <tr key={TARGET_KEY(row)}>
         <td>{signedIn && <input type="checkbox" aria-label={`${tr('选择', 'Select')} ${row.code}`} checked={selected.some((item) => TARGET_KEY(item) === TARGET_KEY(row))}
           onChange={(e) => setSelected(e.target.checked ? [...selected, row] : selected.filter((item) => TARGET_KEY(item) !== TARGET_KEY(row)))} />}
@@ -166,6 +191,15 @@ export default function Screener({ target, signedIn, industry, open, add }: {
           <small>{row.industry} {row.currency}</small></td>
         <td>{row.confirmed_at == null ? '—' : reportTime(new Date(row.confirmed_at).toISOString())}{row.values.length ? ` · ${row.values.join(', ')}` : ''}</td>
         {FIELDS.map((id) => <td key={id}><NumberCell observation={row.metrics[id]} /></td>)}
+        {result.explain && <td><details>
+          <summary>{row.result ? states[row.result] : '—'}</summary>
+          <ul>{row.checks?.map((check) => <li key={check.id}>
+            {metric(check.metric_id)} · {states[check.state]} · {check.value == null ? '—' : String(check.value)}
+            {check.operator && ` ${operators[check.operator] ?? check.operator} ${check.threshold ?? ''}`}
+            {check.source && <small> · {check.source}</small>}{check.available_at && <small> · {reportTime(check.available_at)}</small>}
+            {check.reason && <small> · {tr('此条件没有可用数据', 'Data unavailable for this condition')}</small>}
+          </li>)}</ul>
+        </details></td>}
         <td><button type="button" className="workspace-tool" onClick={() => open(row, true)}>F10</button></td>
       </tr>)}</tbody></table></div>
       {signedIn && <button type="button" className="workspace-tool" disabled={!selected.length || adding} onClick={() => void addSelected()}>
